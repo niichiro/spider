@@ -1,0 +1,100 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { AppData, Actions, SidePanel } from "state.slint";
+import { SignInScreen } from "components/sign-in.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { ChatView } from "components/chat-view.slint";
+import { ThreadPanel } from "components/thread-panel.slint";
+import { MembersPanel } from "components/members-panel.slint";
+import { ProfilePanel } from "components/profile-panel.slint";
+
+// Only what this file re-exports reaches the Rust host.
+export { AppData, Actions, SidePanel } from "state.slint";
+export {
+    AvatarData,
+    Conversation,
+    ConversationKind,
+    Emoji,
+    Member,
+    Message,
+    Presence,
+    Reaction,
+    Workspace,
+} from "model.slint";
+
+export component AppWindow inherits Window {
+    title: "Spider";
+    icon: Icons.spider;
+
+    // The smallest window the three-column layout is designed for.
+    min-width: 1024px;
+    min-height: 768px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+
+    forward-focus: keys;
+
+    keys := FocusScope {
+        // Runs before whatever has focus, so Esc closes overlays even from a text field.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (AppData.profile-open) {
+                    Actions.close-profile();
+                    return accept;
+                }
+                if (AppData.side-panel != SidePanel.none) {
+                    Actions.close-side-panel();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        if !AppData.signed-in: SignInScreen { }
+
+        if AppData.signed-in: desk := Rectangle {
+            // The profile is an overlay on the right. In a window wide enough,
+            // the chat and the side panel make room for it; in a narrow one it
+            // takes the side panel's place instead of covering a thread halfway.
+            property <length> profile-dock-from: Theme.sidebar-width + Theme.side-panel-width + Theme.profile-width + 520px;
+            property <bool> profile-docked: AppData.profile-open && self.width >= self.profile-dock-from;
+
+            HorizontalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                Sidebar { width: Theme.sidebar-width; }
+                Rectangle { width: 1px; background: Theme.sidebar-border; }
+                ChatView { horizontal-stretch: 1; }
+
+                if AppData.side-panel != SidePanel.none: Rectangle { width: 1px; background: Theme.border; }
+                if AppData.side-panel == SidePanel.thread: ThreadPanel {
+                    width: Theme.side-panel-width;
+                    visible: !AppData.profile-open || desk.profile-docked;
+                }
+                if AppData.side-panel == SidePanel.members: MembersPanel {
+                    width: Theme.side-panel-width;
+                    visible: !AppData.profile-open || desk.profile-docked;
+                }
+
+                // The stretch the docked profile is drawn over.
+                if desk.profile-docked: Rectangle { width: Theme.profile-width; }
+            }
+
+            // Profile overlay: a click anywhere behind it closes it.
+            if AppData.profile-open: TouchArea {
+                clicked => { Actions.close-profile(); }
+            }
+            if AppData.profile-open: ProfilePanel {
+                x: parent.width - self.width;
+                y: 0;
+                height: 100%;
+                width: AppData.side-panel != SidePanel.none && !desk.profile-docked
+                    ? Theme.side-panel-width : Theme.profile-width;
+            }
+        }
+    }
+}

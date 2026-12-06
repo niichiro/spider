@@ -1,0 +1,281 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Workspace } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { PrimaryButton } from "button.slint";
+import { CheckIcon, SpiderMark } from "../icons.slint";
+
+component WorkspaceRow inherits Rectangle {
+    in property <Workspace> workspace;
+    in property <bool> selected;
+    callback choose();
+
+    height: 54px;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: root.selected ? Theme.accent-soft : tap.has-hover ? Theme.bg-subtle : Theme.bg;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: "Workspace \{root.workspace.name}";
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.choose(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: Theme.radius;
+            background: Theme.accent;
+
+            SpiderMark {
+                tint: Theme.text-inverse;
+                width: 18px;
+                height: 18px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+
+            Text {
+                text: root.workspace.name;
+                color: Theme.text;
+                font-weight: 700;
+                accessible-role: none;
+            }
+            Text {
+                text: "\{root.workspace.member-count} members";
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                accessible-role: none;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if root.selected: CheckIcon {
+            tint: Theme.accent;
+            width: 18px;
+            height: 18px;
+        }
+    }
+}
+
+// One of the accounts the mock backend lets in.
+component AccountChip inherits Rectangle {
+    in property <string> account;
+    callback pick(account: string);
+
+    width: account-label.preferred-width + 20px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: tap.has-hover ? Theme.bg-subtle : Theme.bg;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: "Use the account \{root.account}";
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(root.account); }
+    }
+
+    account-label := Text {
+        x: 10px;
+        text: root.account;
+        color: Theme.accent;
+        font-size: 13px;
+        accessible-role: none;
+    }
+}
+
+component FormLabel inherits VerticalLayout {
+    in property <string> text;
+
+    padding-top: 20px;
+    padding-bottom: 8px;
+
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+    }
+}
+
+// Sign-in by email. The access scope of a workspace lives on the backend:
+// an email that is not in it is turned away with an error.
+export component SignInScreen inherits Rectangle {
+    background: Theme.bg;
+
+    in-out property <string> selected-workspace: "";
+    in-out property <string> email: "";
+
+    init => {
+        if (root.selected-workspace == "" && AppData.workspaces.length > 0) {
+            root.selected-workspace = AppData.workspaces[0].id;
+        }
+    }
+
+    function submit(text: string) {
+        root.email = text;
+        Actions.sign-in(text, root.selected-workspace != "" ? root.selected-workspace : AppData.workspaces[0].id);
+    }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                alignment: center;
+
+                VerticalLayout {
+                    width: min(480px, parent.width - 48px);
+                    alignment: center;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        padding-bottom: 20px;
+                        alignment: center;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+
+                        SpiderMark {
+                            tint: Theme.sidebar-bg;
+                            width: 30px;
+                            height: 30px;
+                        }
+                        Text {
+                            text: "spider";
+                            color: Theme.sidebar-bg;
+                            font-size: Theme.font-title;
+                            font-weight: 700;
+                        }
+                    }
+
+                    Text {
+                        text: "Sign in to Spider";
+                        color: Theme.text;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 4px;
+
+                        Text {
+                            text: "We suggest using the email address you use at work.";
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    FormLabel { text: "Choose a workspace"; }
+
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        for w in AppData.workspaces: WorkspaceRow {
+                            workspace: w;
+                            selected: w.id == root.selected-workspace;
+                            choose => {
+                                root.selected-workspace = w.id;
+                                AppData.sign-in-error = "";
+                            }
+                        }
+                    }
+
+                    FormLabel { text: "Email"; }
+
+                    email-input := LineEdit {
+                        text <=> root.email;
+                        placeholder-text: "name@work-email.com";
+                        edited => { AppData.sign-in-error = ""; }
+                        accepted(text) => { root.submit(text); }
+                    }
+
+                    if AppData.sign-in-error != "": VerticalLayout {
+                        padding-top: 14px;
+
+                        Rectangle {
+                            border-radius: Theme.radius;
+                            border-width: 1px;
+                            border-color: Theme.danger;
+                            background: Theme.danger-soft;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: AppData.sign-in-error;
+                                    color: Theme.danger;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Ask a workspace admin for an invite, or choose another workspace.";
+                                    color: Theme.text-secondary;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding-top: 20px;
+
+                        PrimaryButton {
+                            text: "Sign in";
+                            enabled: root.email != "";
+                            clicked => { root.submit(root.email); }
+                        }
+                    }
+
+                    if AppData.demo-accounts.length > 0: VerticalLayout {
+                        padding-top: 24px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Demo build: the backend is mocked, pick one of these accounts.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-small;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            for account in AppData.demo-accounts: AccountChip {
+                                account: account;
+                                pick(a) => {
+                                    root.email = a;
+                                    AppData.sign-in-error = "";
+                                    email-input.focus();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

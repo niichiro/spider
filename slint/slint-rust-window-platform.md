@@ -652,6 +652,23 @@ pub enum Error {  // derive(Debug, Display)
 Источник: internal/core/items/system_tray.rs
 rustdoc: https://docs.slint.dev/latest/docs/rust/slint/
 
+
+## Синтетический ввод и снимки окна на практике (1.19.1, winit)
+
+Проверено в `examples/screenshots.rs` проекта spider — без настоящей мыши и клавиатуры.
+
+- `window.dispatch_event(WindowEvent::PointerMoved { position })`, `PointerPressed { position, button: PointerEventButton::Left }`, `PointerReleased { .. }`. Координаты логические: `LogicalPosition::new(x, y)`, тип не дженерик. Клик — `Moved`, `Pressed`, `Released` в одной точке: доходит до `TouchArea`, `clicked` срабатывает. `dispatch_event_with_result` возвращает `Ok(Accepted | Rejected)`.
+- Клавиши: `KeyPressed` / `KeyReleased { text }`; Enter — `Key::Return`, синонима `Enter` нет.
+- Hover с `animate` виден только после длительности анимации: снимок делайте тиком позже либо повторите `PointerMoved` прямо перед снимком.
+- Только что показанный `PopupWindow.show()` нельзя кликнуть в том же тике — нужна рамка; клик в следующем тике работает.
+- `Window::take_snapshot()` рендерит окно вне экрана и **включает попапы**. Вызывать из `Timer`, а не из `set_rendering_notifier` (там паника «RefCell already borrowed»). У `SharedPixelBuffer<Rgba8Pixel>` есть `as_slice()`, поля пикселя — `r`, `g`, `b`, `a` (тип `rgb::Rgba<u8>`).
+- `slint::quit_event_loop()` из `Timer` закрывает окно сам: `run()` возвращается через миллисекунды, ввод не нужен. При провале проверки внутри цикла событий — `std::process::exit(1)`, а не `panic!`.
+- Настоящий `CursorMoved` бэкенд буферизует и досылает в `about_to_wait` (`buffer_mouse_move` / `flush_pending_mouse_move` в `i-slint-backend-winit`); `dispatch_event` идёт напрямую.
+
+Порядок обхода элементов при hit-testing — в [slint-window-layouts](slint-window-layouts.md).
+
+Источник: `i-slint-core-1.19.1/api.rs`, `window.rs`, `items/input_items.rs`; `i-slint-backend-winit-1.19.1/lib.rs`, `event_loop.rs`; прогоны в проекте spider.
+
 ## Источники
 
 - internal/core/platform.rs — Platform, set_platform, Clipboard, EventLoopProxy, WindowEvent, WindowEventDispatchResult, InternalEvent

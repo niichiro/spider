@@ -1,0 +1,171 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Member, Presence } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Avatar, PresenceDot } from "avatar.slint";
+import { IconButton } from "icon-button.slint";
+import { PrimaryButton } from "button.slint";
+import { Icons } from "../icons.slint";
+
+component SectionTitle inherits VerticalLayout {
+    in property <string> title;
+
+    padding-top: 22px;
+    padding-bottom: 4px;
+
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+        accessible-role: none;
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    padding-top: 6px;
+    padding-bottom: 6px;
+    spacing: 1px;
+
+    Text {
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: Theme.font-small;
+        accessible-role: none;
+    }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+}
+
+// Member card: yours or anybody else's in the workspace. It is an overlay
+// drawn over the right of the window, on top of an open thread if there is one,
+// and goes away with its close button, Esc or a click outside.
+export component ProfilePanel inherits Rectangle {
+    width: Theme.profile-width;
+    background: Theme.bg;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-x: -2px;
+    drop-shadow-color: #33000000;
+
+    private property <Member> member: AppData.profile-member;
+
+    pure function presence-label(presence: Presence) -> string {
+        return presence == Presence.active ? "Active" : presence == Presence.away ? "Away" : "Offline";
+    }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            height: Theme.header-height;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "Profile";
+                    color: Theme.text;
+                    font-weight: 700;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    icon: Icons.x;
+                    label: "Close";
+                    clicked => { Actions.close-profile(); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                padding: 20px;
+                padding-bottom: 28px;
+                spacing: 0px;
+
+                Avatar {
+                    width: 72px;
+                    height: 72px;
+                    data: root.member.avatar;
+                    show-presence: true;
+                    presence: root.member.presence;
+                }
+
+                HorizontalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 2px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    PresenceDot {
+                        presence: root.member.presence;
+                        size: 12px;
+                    }
+                    Text {
+                        text: root.member.full-name;
+                        color: Theme.text;
+                        font-size: 20px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    padding-bottom: 4px;
+                    spacing: 1px;
+
+                    Text {
+                        text: root.member.title;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: presence-label(root.member.presence);
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-small;
+                    }
+                }
+
+                VerticalLayout {
+                    padding-top: 18px;
+
+                    if !root.member.is-me: PrimaryButton {
+                        text: "Message";
+                        clicked => { Actions.message-member(root.member.id); }
+                    }
+                    if root.member.is-me: PrimaryButton {
+                        text: "Sign out";
+                        destructive: true;
+                        clicked => { Actions.sign-out(); }
+                    }
+                }
+
+                SectionTitle { title: "Contact information"; }
+                Field {
+                    label: "Email";
+                    value: root.member.email;
+                }
+                SectionTitle { title: "About"; }
+                Field {
+                    label: "Local time";
+                    value: root.member.local-time;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,39 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+// A vertical ScrollView that keeps its end in view while new content arrives,
+// until the user scrolls away from it.
+export component StickyScroll inherits Rectangle {
+    // False once the user scrolled up; the view then stops following new rows.
+    in-out property <bool> follow-tail: true;
+
+    clip: true;
+
+    function scroll-to-end() {
+        scroll.content-y = min(0px, scroll.height - scroll.content-height);
+    }
+
+    // Jump to the end and resume following.
+    public function resume-following() {
+        root.follow-tail = true;
+        root.scroll-to-end();
+    }
+
+    scroll := ScrollView {
+        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+
+        changed content-height => {
+            if (root.follow-tail) { root.scroll-to-end(); }
+        }
+        changed height => {
+            if (root.follow-tail) { root.scroll-to-end(); }
+        }
+        scrolled => {
+            root.follow-tail = scroll.content-y >= min(0px, scroll.height - scroll.content-height) - 8px;
+        }
+
+        @children
+    }
+}

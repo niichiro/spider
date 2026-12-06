@@ -1,0 +1,255 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Conversation, ConversationKind } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Avatar } from "avatar.slint";
+import { Icons, HashIcon, LockIcon, StarIcon, SpiderMark } from "../icons.slint";
+
+component SectionHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> starred: false;
+
+    height: 38px;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        if root.starred: StarIcon {
+            tint: Theme.sidebar-text-dim;
+            width: 14px;
+            height: 14px;
+        }
+        Text {
+            text: root.title;
+            color: Theme.sidebar-text-dim;
+            font-size: Theme.font-body;
+            font-weight: 600;
+            accessible-role: none;
+        }
+    }
+}
+
+export component ConversationItem inherits Rectangle {
+    in property <Conversation> conversation;
+    in property <bool> active;
+    callback open();
+    callback toggle-favorite();
+    callback toggle-muted();
+
+    private property <bool> unread: root.conversation.unread > 0;
+    private property <color> fg: root.active || root.unread ? Theme.sidebar-text-bright : Theme.sidebar-text;
+
+    height: 32px;
+    border-radius: Theme.radius-lg;
+    background: root.active ? Theme.sidebar-active : tap.has-hover ? Theme.sidebar-hover : transparent;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: (root.conversation.kind == ConversationKind.channel ? "#" : "") + root.conversation.name;
+
+    // Slack keeps channel actions in the context menu: favorites and muting live here.
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: root.conversation.favorite ? "Remove from favorites" : "Add to favorites";
+                activated => { root.toggle-favorite(); }
+            }
+            MenuItem {
+                title: root.conversation.muted ? "Unmute" : "Mute";
+                activated => { root.toggle-muted(); }
+            }
+        }
+
+        tap := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 6px;
+            cross-axis-alignment: center;
+
+            if root.conversation.kind == ConversationKind.channel: Rectangle {
+                width: 20px;
+                height: 20px;
+                if root.conversation.is-private: LockIcon {
+                    tint: root.fg;
+                    x: 2px;
+                    y: 2px;
+                }
+                if !root.conversation.is-private: HashIcon {
+                    tint: root.fg;
+                    x: 2px;
+                    y: 2px;
+                }
+            }
+            if root.conversation.kind == ConversationKind.direct: Avatar {
+                width: 20px;
+                height: 20px;
+                data: root.conversation.avatar;
+            }
+
+            Text {
+                text: root.conversation.name;
+                color: root.fg;
+                font-size: Theme.font-body;
+                font-weight: root.unread || root.active ? 700 : 400;
+                opacity: root.conversation.muted && !root.active ? 0.55 : 1;
+                accessible-role: none;
+            }
+
+            if root.conversation.mentions > 0: Rectangle {
+                width: 22px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.sidebar-text-bright;
+
+                Text {
+                    text: root.conversation.mentions > 9 ? "9+" : "\{root.conversation.mentions}";
+                    color: Theme.sidebar-bg;
+                    font-size: Theme.font-small;
+                    font-weight: 700;
+                    width: 100%;
+                    height: 100%;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
+
+// Left column: workspace, the three chat lists (channels, direct messages,
+// favorites) and the current user.
+export component Sidebar inherits Rectangle {
+    background: Theme.sidebar-bg;
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        // Workspace name
+        Rectangle {
+            height: Theme.header-height;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                SpiderMark {
+                    tint: Theme.sidebar-text-bright;
+                    width: 18px;
+                    height: 18px;
+                }
+                Text {
+                    text: AppData.workspace-name;
+                    color: Theme.sidebar-text-bright;
+                    font-size: Theme.font-header;
+                    font-weight: 700;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.sidebar-border; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+
+                SectionHeader { title: "Channels"; }
+                for c in AppData.channels: ConversationItem {
+                    conversation: c;
+                    active: c.id == AppData.active-conversation-id;
+                    open => { Actions.open-conversation(c.id); }
+                    toggle-favorite => { Actions.toggle-favorite(c.id); }
+                    toggle-muted => { Actions.toggle-muted(c.id); }
+                }
+
+                SectionHeader { title: "Direct messages"; }
+                for c in AppData.directs: ConversationItem {
+                    conversation: c;
+                    active: c.id == AppData.active-conversation-id;
+                    open => { Actions.open-conversation(c.id); }
+                    toggle-favorite => { Actions.toggle-favorite(c.id); }
+                    toggle-muted => { Actions.toggle-muted(c.id); }
+                }
+
+                SectionHeader {
+                    title: "Favorites";
+                    starred: true;
+                }
+                for c in AppData.favorites: ConversationItem {
+                    conversation: c;
+                    active: c.id == AppData.active-conversation-id;
+                    open => { Actions.open-conversation(c.id); }
+                    toggle-favorite => { Actions.toggle-favorite(c.id); }
+                    toggle-muted => { Actions.toggle-muted(c.id); }
+                }
+                if AppData.favorites.length == 0: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    Text {
+                        text: "Right-click a chat and choose “Add to favorites”.";
+                        color: Theme.sidebar-text-dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.sidebar-border; }
+
+        // Current user: opens the own profile.
+        Rectangle {
+            height: 56px;
+            background: tap.has-hover ? Theme.sidebar-hover : transparent;
+            animate background { duration: 100ms; }
+
+            accessible-role: button;
+            accessible-label: "View your profile";
+
+            tap := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Actions.show-profile(AppData.me.id); }
+            }
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                Avatar {
+                    width: 32px;
+                    height: 32px;
+                    data: AppData.me.avatar;
+                    show-presence: true;
+                    presence: AppData.me.presence;
+                    outline: Theme.sidebar-bg;
+                }
+                Text {
+                    text: AppData.me.name;
+                    color: Theme.sidebar-text-bright;
+                    font-size: Theme.font-body;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,122 @@
+import { Theme } from "../theme.slint";
+import { Reaction } from "../model.slint";
+import { AppData } from "../state.slint";
+
+component EmojiButton inherits Rectangle {
+    in property <string> emoji;
+    in property <string> label;
+    callback picked(emoji: string);
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius;
+    background: area.has-hover ? Theme.bg-sunken : transparent;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.emoji); }
+    }
+
+    Text {
+        text: root.emoji;
+        font-size: 18px;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// Slack's reaction palette, trimmed down to the quick set.
+export component ReactionPicker inherits PopupWindow {
+    callback picked(emoji: string);
+
+    width: 256px;
+    height: 112px;
+    close-policy: PopupClosePolicy.close-on-click-outside;
+
+    Rectangle {
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-lg;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #22000000;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+
+            Text {
+                text: "Quick reactions";
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                font-weight: 600;
+                horizontal-alignment: center;
+                accessible-role: none;
+            }
+
+            // Wraps the 28px buttons into rows of eight at the width above.
+            FlexboxLayout {
+                spacing: 2px;
+
+                for e in AppData.quick-reactions: EmojiButton {
+                    emoji: e.glyph;
+                    label: e.label;
+                    picked(glyph) => { root.picked(glyph); }
+                }
+            }
+        }
+    }
+}
+
+// One "emoji + count" pill under a message. Highlighted when the current user
+// is among the people who reacted.
+export component ReactionChip inherits Rectangle {
+    in property <Reaction> reaction;
+    callback clicked();
+
+    width: content.preferred-width;
+    height: 22px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.reaction.mine ? Theme.accent : Theme.border;
+    background: root.reaction.mine ? Theme.accent-soft
+        : area.has-hover ? Theme.bg-subtle : Theme.bg;
+    animate background { duration: 120ms; }
+
+    accessible-role: button;
+    accessible-label: "\{root.reaction.label}, \{root.reaction.count}";
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    content := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+
+        Text {
+            text: root.reaction.emoji;
+            font-size: 14px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.reaction.count;
+            color: root.reaction.mine ? Theme.accent-strong : Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

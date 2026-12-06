@@ -1,0 +1,81 @@
+import { Theme } from "../theme.slint";
+import { Member } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Avatar } from "avatar.slint";
+import { SidePanel } from "side-panel.slint";
+import { StickyScroll } from "sticky-scroll.slint";
+
+component MemberRow inherits Rectangle {
+    in property <Member> member;
+    callback open();
+
+    height: 48px;
+    border-radius: Theme.radius;
+    background: tap.has-hover ? Theme.bg-subtle : transparent;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: "View profile of \{root.member.name}";
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        Avatar {
+            width: 32px;
+            height: 32px;
+            data: root.member.avatar;
+            show-presence: true;
+            presence: root.member.presence;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+
+            Text {
+                text: root.member.is-me ? "\{root.member.name} (you)" : root.member.name;
+                color: Theme.text;
+                font-size: Theme.font-body;
+                font-weight: 700;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: root.member.title;
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// Directory of the workspace; every row opens the member's profile.
+export component MembersPanel inherits SidePanel {
+    title: "Members";
+    subtitle: "\{AppData.members.length} people in \{AppData.workspace-name}";
+
+    close => { Actions.close-side-panel(); }
+
+    StickyScroll {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+
+            for m in AppData.members: MemberRow {
+                member: m;
+                open => { Actions.show-profile(m.id); }
+            }
+        }
+    }
+}

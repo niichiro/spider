@@ -1,0 +1,80 @@
+// Data shapes shared by the UI and the Rust host. The host builds these values
+// (see `src/presenter.rs`) and pushes them through the globals in `state.slint`.
+
+export enum Presence { active, away, offline }
+
+export enum ConversationKind { channel, direct }
+
+export struct AvatarData {
+    initials: string,
+    tint: color,
+}
+
+export struct Workspace {
+    id: string,
+    name: string,
+    member-count: int,
+}
+
+export struct Member {
+    id: string,
+    name: string,
+    full-name: string,
+    title: string,
+    email: string,
+    local-time: string,
+    presence: Presence,
+    is-me: bool,
+    avatar: AvatarData,
+}
+
+export struct Conversation {
+    id: string,
+    kind: ConversationKind,
+    name: string,
+    // Channel topic, or the job title of the person on the other end of a DM.
+    topic: string,
+    partner-id: string,
+    member-count: int,
+    unread: int,
+    mentions: int,
+    muted: bool,
+    favorite: bool,
+    is-private: bool,
+    presence: Presence,
+    avatar: AvatarData,
+}
+
+export struct Reaction {
+    emoji: string,
+    label: string,
+    count: int,
+    mine: bool,
+}
+
+// One entry of the reaction picker.
+export struct Emoji {
+    glyph: string,
+    label: string,
+}
+
+export struct Message {
+    id: string,
+    // Parent message id for thread replies, "" for channel messages.
+    thread-id: string,
+    author-id: string,
+    author-name: string,
+    author: AvatarData,
+    time: string,
+    // Day label used to place separators, e.g. "March 8".
+    date: string,
+    text: styled-text,
+    edited: bool,
+    // True when the message continues the previous one by the same author,
+    // in which case the avatar and byline are folded away.
+    compact: bool,
+    reply-count: int,
+    reply-authors: [AvatarData],
+    reply-preview: string,
+    reactions: [Reaction],
+}

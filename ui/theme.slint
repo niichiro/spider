@@ -1,0 +1,56 @@
+// Design tokens. Spider takes after Slack: an aubergine sidebar, a white
+// content area, a blue accent for links and a green primary button.
+// Every color and metric in the UI should come from here.
+export global Theme {
+    // Sidebar
+    out property <color> sidebar-bg: #3f0e40;
+    out property <color> sidebar-hover: #350d36;
+    out property <color> sidebar-active: #1164a3;
+    out property <color> sidebar-text: #cfc3cf;
+    out property <color> sidebar-text-dim: #a08caa;
+    out property <color> sidebar-text-bright: #ffffff;
+    out property <color> sidebar-border: #2b0a2c;
+
+    // Surfaces
+    out property <color> bg: #ffffff;
+    out property <color> bg-subtle: #f8f8f8;
+    out property <color> bg-sunken: #f0f0f0;
+    out property <color> border: #dddddd;
+    out property <color> border-light: #e8e8e8;
+
+    // Text
+    out property <color> text: #1d1c1d;
+    out property <color> text-secondary: #616061;
+    out property <color> text-muted: #a0a0a0;
+    out property <color> text-inverse: #ffffff;
+    out property <color> icon: #616061;
+    out property <color> icon-hover: #1d1c1d;
+
+    // Accents
+    out property <color> accent: #1264a3;
+    out property <color> accent-strong: #0b4c8c;
+    out property <color> accent-soft: #e8f5fa;
+    out property <color> primary: #007a5a;
+    out property <color> primary-hover: #00654a;
+    out property <color> primary-disabled: #9cb3ab;
+    out property <color> danger: #e01e5a;
+    out property <color> danger-soft: #fdf2f5;
+    out property <color> success: #2bac76;
+    out property <color> away: #ecb22e;
+    out property <color> offline: #b9bbbd;
+
+    // Metrics
+    out property <length> sidebar-width: 240px;
+    out property <length> side-panel-width: 360px;
+    out property <length> profile-width: 320px;
+    out property <length> header-height: 49px;
+    out property <length> avatar-size: 36px;
+    out property <length> radius: 4px;
+    out property <length> radius-lg: 8px;
+
+    // Type scale
+    out property <length> font-body: 15px;
+    out property <length> font-small: 12px;
+    out property <length> font-header: 18px;
+    out property <length> font-title: 26px;
+}

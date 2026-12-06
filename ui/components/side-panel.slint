@@ -1,0 +1,58 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { IconButton } from "icon-button.slint";
+
+// Frame shared by the panels on the right of the chat: a header with a title
+// and a close button, then whatever the concrete panel puts in the body.
+export component SidePanel inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    callback close();
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            height: Theme.header-height;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+
+                    Text {
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 700;
+                        accessible-role: none;
+                    }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-small;
+                        accessible-role: none;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    icon: Icons.x;
+                    label: "Close";
+                    clicked => { root.close(); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        @children
+    }
+}

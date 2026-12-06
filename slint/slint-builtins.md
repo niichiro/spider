@@ -608,6 +608,26 @@ timer := Timer {
 
 ---
 
+## Практика: ввод и Markdown (проверено на 1.19.1, femtovg, Windows)
+
+**`StyledText` перехватывает мышь.** В сборке с фичей `shared-parley` (есть при femtovg) `StyledText` принимает события `Moved`, `Pressed` и `Released` по всей своей площади — меняет курсор над ссылками и ловит клик по ссылке (`EventAccepted`). Принявший элемент прекращает обход, поэтому `TouchArea`, объявлённый **под** текстом (раньше по дереву), не получает hover, пока указатель над текстом. Обычный `Text` события не принимает.
+
+Решение — сделать `TouchArea` **родителем** текста: его `input_event_filter_before_children` ставит `has-hover` до того, как событие уйдёт детям, и возвращает `ForwardAndInterceptGrab`, так что ссылки остаются кликабельными:
+
+```slint
+area := TouchArea {
+    StyledText { text: @markdown("…"); }
+}
+```
+
+**Markdown в `@markdown`:** блоки кода в тройных кавычках не поддерживаются (ошибка компиляции «Markdown code blocks are not supported»); нумерованный список рендерится с «1.» отдельной строкой; строковые литералы рядом склеиваются без `+`. Динамический текст приходит из Rust: `slint::StyledText::from_markdown(str)` / `from_plain_text(str)`.
+
+**Эмодзи:** цветные эмодзи в `Text` и `StyledText` рисуются системным шрифтом (на Windows — Segoe UI Emoji); базовый шрифт выглядит как Segoe UI.
+
+Источник: `i-slint-core-1.19.1/items/text.rs` (`impl Item for StyledTextItem`, `items/input_items.rs`) и прогоны в проекте spider (зонд со `StyledText` в строке сообщения, `examples/screenshots.rs`).
+
+---
+
 ## Источники
 
 Generated reference (релиз 1.19.1); первоисточник всех свойств/callback'ов — internal/compiler/builtin_elements.rs в slint-ui/slint (master, c841fb4):

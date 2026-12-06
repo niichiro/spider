@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- Spider mark: monochrome, tinted at run time with `colorize`. -->
+  <g fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.2 10.4 5.2 7.2 4 2.8"/>
+    <path d="M7.8 12.4 3 11 1.4 7.4"/>
+    <path d="M7.8 14.8 3.2 16 1.6 20"/>
+    <path d="M9.2 16.6 6.6 20 7 23"/>
+    <path d="M14.8 10.4 18.8 7.2 20 2.8"/>
+    <path d="M16.2 12.4 21 11 22.6 7.4"/>
+    <path d="M16.2 14.8 20.8 16 22.4 20"/>
+    <path d="M14.8 16.6 17.4 20 17 23"/>
+  </g>
+  <circle cx="12" cy="14" r="4.4" fill="#000"/>
+  <circle cx="12" cy="6.6" r="2.4" fill="#000"/>
+</svg>

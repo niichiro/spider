@@ -772,6 +772,36 @@ export component Foo inherits Window {
 
 ---
 
+## Правила box-раскладки и доставки событий (проверено на 1.19.1 по исходникам и зондами)
+
+Действует для `HorizontalLayout` и `VerticalLayout`. Первоисточник — `i-slint-core-1.19.1/layout.rs`: `box_layout_info`, `box_layout_info_ortho`, `solve_box_layout`, `solve_box_layout_ortho` и `LayoutInfo::merge`.
+
+| Ось | `min` | `max` | `preferred` | `stretch` |
+|---|---|---|---|---|
+| Главная (направление раскладки) | сумма по ячейкам | сумма по ячейкам (с насыщением) | сумма | сумма |
+| Поперечная | `max` по ячейкам | **`min` по ячейкам** | `max` по ячейкам | **`min` по ячейкам** |
+
+- Ячейка без явного размера (обычный `Rectangle`, `TouchArea`) имеет `LayoutInfo { min: 0, max: ∞, preferred: 0, stretch: 1 }` — видно в сгенерированном коде. Ячейка с явным `width`/`height` получает `min = max = значение` и не растёт и не сжимается.
+- **Следствие 1.** Один ребёнок с конечным `max` ограничивает всю раскладку по поперечной оси. Ряд чипов фиксированной ширины внутри `VerticalLayout` зажимал колонку текста над ним до ширины этого ряда. Лечение — заполнитель без размера: `Rectangle { horizontal-stretch: 1; }` (его `max = ∞`).
+- **Следствие 2.** При `alignment: stretch` (по умолчанию) ячейки без явного размера растут в свободное место; при `start`/`center`/`end` и свободном месте каждая получает свой preferred-размер. Чтобы строка «обнимала» содержимое, задайте ей явный `height: body.preferred-height`.
+- Поперечная ось: `cross-axis-alignment: stretch` (по умолчанию) — ячейка получает весь размер (в пределах своих `min`/`max`) и встаёт у padding'а; `center` — preferred-размер и центр.
+
+**Доставка событий указателя** (`internal/core/input.rs`, `send_mouse_event_to_item`):
+
+1. Если точка лежит в геометрии элемента (или элемент клипает детей), вызывается его `input_event_filter_before_children` — у `TouchArea` именно он ставит `has-hover` и `mouse-x`/`mouse-y`; иначе результат `ForwardAndIgnore`.
+2. Событие уходит детям в порядке `FrontToBack`: последний объявленный ребёнок первым, экземпляры `for` — от последнего к первому (`model/repeater.rs`).
+3. Только если ни один ребёнок не принял событие, вызывается собственный `input_event` элемента.
+
+Принявший элемент (`EventAccepted`, `GrabMouse`) прекращает обход. Ребёнок, вылезший за границы родителя, **получает** события там, где вылез: в простом зонде тулбар следующей строки с `y: -12px` забирал hover у строки над ним, и клик по нему срабатывал.
+
+**Практический вывод для тулбара по hover.** Тулбар, который виден только пока наведена своя строка и при этом свешивается на соседнюю, ведёт себя нестабильно. В зонде, повторяющем журнал (`ScrollView` с прокруткой, обёртки `VerticalLayout`, внутри тулбара подложка `TouchArea`, кнопка и закрытый `PopupWindow`), после ухода указателя в свисающую часть hover получала строка над ним, а клик по кнопке не доходил. Надёжное решение — держать такой тулбар внутри прямоугольника своей строки: в spider под него отведена полоса `headroom` в верхней части строки.
+
+Устройство событий изнутри — в [slint-internals](slint-internals.md); синтетические события из Rust — в [slint-rust-window-platform](slint-rust-window-platform.md).
+
+Источник: исходники крейтов `i-slint-core-1.19.1` (`layout.rs`, `input.rs`, `item_tree.rs`, `model/repeater.rs`) из `~/.cargo/registry`; сгенерированный код `target/debug/build/spider-*/out/app.rs`; зонды на `slint!` и сцены `examples/screenshots.rs` проекта spider.
+
+---
+
 ## Источники
 
 - https://docs.slint.dev/latest/docs/slint/reference/window/window.md (файл reference_window_window.md)

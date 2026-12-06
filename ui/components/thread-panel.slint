@@ -1,0 +1,75 @@
+import { Theme } from "../theme.slint";
+import { ConversationKind } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Composer } from "composer.slint";
+import { MessageItem } from "message.slint";
+import { SidePanel } from "side-panel.slint";
+import { StickyScroll } from "sticky-scroll.slint";
+
+// Thread panel: the message the thread hangs on, the replies, and a composer
+// that answers in the thread. It reuses the same message component as the log.
+export component ThreadPanel inherits SidePanel {
+    title: "Thread";
+    subtitle: AppData.active-conversation.kind == ConversationKind.channel
+        ? "# \{AppData.active-conversation.name}" : AppData.active-conversation.name;
+
+    property <string> root-id: AppData.thread-root.id;
+
+    // Another thread was opened: show its latest reply.
+    changed root-id => { log.resume-following(); }
+
+    close => { Actions.close-side-panel(); }
+
+    log := StickyScroll {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            padding-bottom: 12px;
+            spacing: 0px;
+
+            MessageItem {
+                message: AppData.thread-root;
+                in-thread: true;
+                force-expanded: true;
+                toggle-reaction(id, emoji) => { Actions.toggle-reaction(id, emoji); }
+                show-profile(id) => { Actions.show-profile(id); }
+            }
+
+            Rectangle {
+                height: 34px;
+                background: Theme.bg-subtle;
+
+                Text {
+                    x: 16px;
+                    text: AppData.thread-root.reply-count == 1 ? "1 reply" : "\{AppData.thread-root.reply-count} replies";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+
+            for reply in AppData.thread-replies: MessageItem {
+                message: reply;
+                in-thread: true;
+                toggle-reaction(id, emoji) => { Actions.toggle-reaction(id, emoji); }
+                show-profile(id) => { Actions.show-profile(id); }
+            }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border; }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 0px;
+
+        Composer {
+            placeholder: "Reply…";
+            send(text) => {
+                log.resume-following();
+                Actions.send-message(AppData.active-conversation-id, AppData.thread-root.id, text);
+            }
+        }
+    }
+}

@@ -1,0 +1,246 @@
+import { Theme } from "../theme.slint";
+import { ConversationKind } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Avatar } from "avatar.slint";
+import { Icons, LockIcon } from "../icons.slint";
+import { Composer } from "composer.slint";
+import { DateDivider, MessageItem } from "message.slint";
+import { StickyScroll } from "sticky-scroll.slint";
+
+// Icon with an optional text, used for the actions on the right of the header.
+component HeaderButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+
+    width: content.preferred-width;
+    height: 28px;
+    border-radius: Theme.radius;
+    background: tap.has-hover ? Theme.bg-sunken : transparent;
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    content := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            colorize: Theme.icon;
+            accessible-role: none;
+        }
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: 13px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+component ChatHeader inherits Rectangle {
+    height: Theme.header-height;
+    background: Theme.bg;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        if AppData.active-conversation-id == "": Text {
+            text: "Spider";
+            color: Theme.text-secondary;
+            font-size: Theme.font-body;
+        }
+
+        if AppData.active-conversation.kind == ConversationKind.channel: Text {
+            text: "# \{AppData.active-conversation.name}";
+            color: Theme.text;
+            font-size: Theme.font-header;
+            font-weight: 700;
+        }
+        if AppData.active-conversation.kind == ConversationKind.channel && AppData.active-conversation.is-private: LockIcon {
+            width: 14px;
+            height: 14px;
+            tint: Theme.text-secondary;
+        }
+        if AppData.active-conversation.kind == ConversationKind.channel: Rectangle {
+            width: 1px;
+            height: 18px;
+            background: Theme.border;
+        }
+        if AppData.active-conversation.kind == ConversationKind.channel: Text {
+            text: AppData.active-conversation.topic;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+
+        if AppData.active-conversation.kind == ConversationKind.direct: Avatar {
+            width: 24px;
+            height: 24px;
+            data: AppData.active-conversation.avatar;
+            show-presence: true;
+            presence: AppData.active-conversation.presence;
+        }
+        if AppData.active-conversation.kind == ConversationKind.direct: Text {
+            text: AppData.active-conversation.name;
+            color: Theme.text;
+            font-size: Theme.font-header;
+            font-weight: 700;
+        }
+        if AppData.active-conversation.kind == ConversationKind.direct: Rectangle {
+            width: 1px;
+            height: 18px;
+            background: Theme.border;
+        }
+        if AppData.active-conversation.kind == ConversationKind.direct: Text {
+            text: AppData.active-conversation.topic;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if AppData.active-conversation.kind == ConversationKind.channel: HeaderButton {
+            icon: Icons.users;
+            label: "\{AppData.active-conversation.member-count}";
+            clicked => { Actions.show-members(); }
+        }
+        if AppData.active-conversation.kind == ConversationKind.direct: HeaderButton {
+            icon: Icons.info;
+            label: "View profile";
+            clicked => { Actions.show-profile(AppData.active-conversation.partner-id); }
+        }
+    }
+}
+
+// Center column: header, the message log and the composer of the active chat.
+export component ChatView inherits Rectangle {
+    background: Theme.bg;
+
+    property <string> conversation-id: AppData.active-conversation-id;
+
+    // Another chat was opened: start over, pinned to its latest message.
+    changed conversation-id => { log.resume-following(); }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        ChatHeader { }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            log := StickyScroll {
+                VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 12px;
+                    spacing: 0px;
+
+                    if AppData.active-conversation-id == "": VerticalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 24px;
+                        Text {
+                            text: "Choose a conversation on the left, or start one from a member's profile.";
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    for msg[index] in AppData.messages: VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+
+                        if index == 0 || AppData.messages[index - 1].date != msg.date: DateDivider {
+                            date: msg.date;
+                        }
+                        MessageItem {
+                            message: msg;
+                            threads-enabled: AppData.active-conversation.kind == ConversationKind.channel;
+                            toggle-reaction(id, emoji) => { Actions.toggle-reaction(id, emoji); }
+                            open-thread(id) => { Actions.show-thread(id); }
+                            show-profile(id) => { Actions.show-profile(id); }
+                        }
+                    }
+                }
+            }
+
+            // Shown when the user scrolled away from the newest messages.
+            if !log.follow-tail: Rectangle {
+                x: parent.width - self.width - 20px;
+                y: parent.height - self.height - 12px;
+                width: jump.preferred-width;
+                height: 32px;
+                border-radius: Theme.radius-lg;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg;
+                drop-shadow-blur: 8px;
+                drop-shadow-offset-y: 1px;
+                drop-shadow-color: #1e000000;
+
+                accessible-role: button;
+                accessible-label: "Jump to the latest message";
+
+                jump-tap := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { log.resume-following(); }
+                }
+                jump := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    Image {
+                        source: Icons.chevron-down;
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.accent;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: "New messages";
+                        color: Theme.accent;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 0px;
+
+            Composer {
+                placeholder: AppData.active-conversation.kind == ConversationKind.channel
+                    ? "Message #\{AppData.active-conversation.name}"
+                    : "Message \{AppData.active-conversation.name}";
+                send(text) => {
+                    log.resume-following();
+                    Actions.send-message(AppData.active-conversation-id, "", text);
+                }
+            }
+        }
+    }
+}

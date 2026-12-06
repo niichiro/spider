@@ -1,0 +1,110 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { IconButton } from "icon-button.slint";
+import { Icons } from "../icons.slint";
+
+// Message input. Enter sends, Shift+Enter breaks the line, the text is
+// markdown and is rendered by the message component.
+export component Composer inherits Rectangle {
+    in property <string> placeholder: "Message";
+    callback send(text: string);
+
+    private property <bool> can-send: input.text != "";
+    // Follows the text up to a cap, then the text area scrolls.
+    private property <length> text-area-height: min(180px, max(32px, input.preferred-height + 12px));
+
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-radius: Theme.radius;
+    background: Theme.bg;
+    animate border-color { duration: 120ms; }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        Rectangle {
+            height: root.text-area-height;
+
+            scroll := ScrollView {
+                vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    padding-left: 8px;
+                    padding-right: 4px;
+
+                    input := TextInput {
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.text-inverse;
+                        key-pressed(event) => {
+                            if (event.text == Key.Return && !event.modifiers.shift) {
+                                root.submit();
+                                return accept;
+                            }
+                            reject
+                        }
+                        cursor-position-changed(cpos) => {
+                            if (cpos.y + scroll.content-y > scroll.visible-height - 26px) {
+                                scroll.content-y = 26px - scroll.visible-height - cpos.y;
+                            } else if (cpos.y + scroll.content-y < 6px) {
+                                scroll.content-y = 6px - cpos.y;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if input.text == "": Text {
+                x: 14px;
+                y: 12px;
+                text: root.placeholder;
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+                accessible-role: none;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            padding-left: 4px;
+            padding-right: 2px;
+
+            Text {
+                text: "Markdown: **bold**  *italic*  ~~strike~~  `code`";
+                color: Theme.text-muted;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            IconButton {
+                icon: Icons.send;
+                label: "Send now";
+                enabled: root.can-send;
+                tint: Theme.primary;
+                hover-tint: Theme.primary-hover;
+                size: 30px;
+                glyph: 18px;
+                clicked => { root.submit(); }
+            }
+        }
+    }
+
+    public function submit() {
+        if (input.text == "") { return; }
+        root.send(input.text);
+        input.text = "";
+        scroll.content-y = 0px;
+    }
+
+    public function focus-input() { input.focus(); }
+}

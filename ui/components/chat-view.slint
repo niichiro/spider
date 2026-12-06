@@ -1,23 +1,24 @@
 import { Theme } from "../theme.slint";
-import { ConversationKind } from "../model.slint";
+import { Conversation, ConversationKind } from "../model.slint";
 import { AppData, Actions } from "../state.slint";
 import { Avatar } from "avatar.slint";
 import { Icons, LockIcon } from "../icons.slint";
 import { Composer } from "composer.slint";
 import { DateDivider, MessageItem } from "message.slint";
+import { Rule, VerticalRule } from "rule.slint";
 import { StickyScroll } from "sticky-scroll.slint";
 
-// Icon with an optional text, used for the actions on the right of the header.
+// Icon with a count or a label, for the actions on the right of the header.
 component HeaderButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     callback clicked();
 
     width: content.preferred-width;
-    height: 28px;
+    height: Theme.control-size;
     border-radius: Theme.radius;
     background: tap.has-hover ? Theme.bg-sunken : transparent;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -34,15 +35,15 @@ component HeaderButton inherits Rectangle {
 
         Image {
             source: root.icon;
-            width: 16px;
-            height: 16px;
+            width: Theme.icon-size;
+            height: Theme.icon-size;
             colorize: Theme.icon;
             accessible-role: none;
         }
         Text {
             text: root.label;
             color: Theme.text-secondary;
-            font-size: 13px;
+            font-size: Theme.font-label;
             vertical-alignment: center;
             accessible-role: none;
         }
@@ -50,11 +51,15 @@ component HeaderButton inherits Rectangle {
 }
 
 component ChatHeader inherits Rectangle {
+    // The chat the header describes: a channel or a direct chat.
+    private property <Conversation> chat: AppData.active-conversation;
+    private property <bool> is-channel: root.chat.kind == ConversationKind.channel;
+
     height: Theme.header-height;
     background: Theme.bg;
 
     HorizontalLayout {
-        padding-left: 16px;
+        padding-left: Theme.padding;
         padding-right: 12px;
         spacing: 8px;
         cross-axis-alignment: center;
@@ -65,63 +70,55 @@ component ChatHeader inherits Rectangle {
             font-size: Theme.font-body;
         }
 
-        if AppData.active-conversation.kind == ConversationKind.channel: Text {
-            text: "# \{AppData.active-conversation.name}";
+        if root.is-channel: Text {
+            text: "# \{root.chat.name}";
             color: Theme.text;
             font-size: Theme.font-header;
             font-weight: 700;
         }
-        if AppData.active-conversation.kind == ConversationKind.channel && AppData.active-conversation.is-private: LockIcon {
-            width: 14px;
-            height: 14px;
+        if root.is-channel && root.chat.is-private: LockIcon {
+            width: Theme.icon-size-small;
+            height: Theme.icon-size-small;
             tint: Theme.text-secondary;
         }
-        if AppData.active-conversation.kind == ConversationKind.channel: Rectangle {
-            width: 1px;
-            height: 18px;
-            background: Theme.border;
-        }
-        if AppData.active-conversation.kind == ConversationKind.channel: Text {
-            text: AppData.active-conversation.topic;
+        if root.is-channel: VerticalRule { height: 18px; }
+        if root.is-channel: Text {
+            text: root.chat.topic;
             color: Theme.text-secondary;
             overflow: elide;
         }
 
-        if AppData.active-conversation.kind == ConversationKind.direct: Avatar {
-            width: 24px;
-            height: 24px;
-            data: AppData.active-conversation.avatar;
+        if !root.is-channel: Avatar {
+            width: Theme.avatar-size-medium;
+            height: Theme.avatar-size-medium;
+            data: root.chat.avatar;
             show-presence: true;
-            presence: AppData.active-conversation.presence;
+            presence: root.chat.presence;
         }
-        if AppData.active-conversation.kind == ConversationKind.direct: Text {
-            text: AppData.active-conversation.name;
+        if !root.is-channel: Text {
+            text: root.chat.name;
             color: Theme.text;
             font-size: Theme.font-header;
             font-weight: 700;
         }
-        if AppData.active-conversation.kind == ConversationKind.direct: Rectangle {
-            width: 1px;
-            height: 18px;
-            background: Theme.border;
-        }
-        if AppData.active-conversation.kind == ConversationKind.direct: Text {
-            text: AppData.active-conversation.topic;
+        if !root.is-channel: VerticalRule { height: 18px; }
+        if !root.is-channel: Text {
+            text: root.chat.topic;
             color: Theme.text-secondary;
             overflow: elide;
         }
 
         Rectangle { horizontal-stretch: 1; }
 
-        if AppData.active-conversation.kind == ConversationKind.channel: HeaderButton {
+        if root.is-channel: HeaderButton {
             icon: Icons.users;
-            label: "\{AppData.active-conversation.member-count}";
+            label: "\{root.chat.member-count}";
             clicked => { Actions.show-members(); }
         }
-        if AppData.active-conversation.kind == ConversationKind.direct: HeaderButton {
+        if !root.is-channel: HeaderButton {
             icon: Icons.info;
             label: "View profile";
-            clicked => { Actions.show-profile(AppData.active-conversation.partner-id); }
+            clicked => { Actions.show-profile(root.chat.partner-id); }
         }
     }
 }
@@ -140,7 +137,7 @@ export component ChatView inherits Rectangle {
         spacing: 0px;
 
         ChatHeader { }
-        Rectangle { height: 1px; background: Theme.border; }
+        Rule { }
 
         Rectangle {
             vertical-stretch: 1;
@@ -192,7 +189,7 @@ export component ChatView inherits Rectangle {
                 background: Theme.bg;
                 drop-shadow-blur: 8px;
                 drop-shadow-offset-y: 1px;
-                drop-shadow-color: #1e000000;
+                drop-shadow-color: Theme.shadow-raised;
 
                 accessible-role: button;
                 accessible-label: "Jump to the latest message";
@@ -209,15 +206,15 @@ export component ChatView inherits Rectangle {
 
                     Image {
                         source: Icons.chevron-down;
-                        width: 14px;
-                        height: 14px;
+                        width: Theme.icon-size-small;
+                        height: Theme.icon-size-small;
                         colorize: Theme.accent;
                         accessible-role: none;
                     }
                     Text {
                         text: "New messages";
                         color: Theme.accent;
-                        font-size: 13px;
+                        font-size: Theme.font-label;
                         font-weight: 700;
                         vertical-alignment: center;
                         accessible-role: none;
@@ -226,7 +223,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.border; }
+        Rule { }
 
         VerticalLayout {
             padding: 10px;

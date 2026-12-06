@@ -3,7 +3,8 @@ import { Theme } from "../theme.slint";
 import { Conversation, ConversationKind } from "../model.slint";
 import { AppData, Actions } from "../state.slint";
 import { Avatar } from "avatar.slint";
-import { Icons, HashIcon, LockIcon, StarIcon, SpiderMark } from "../icons.slint";
+import { HashIcon, LockIcon, SpiderMark, StarIcon } from "../icons.slint";
+import { Rule } from "rule.slint";
 
 component SectionHeader inherits Rectangle {
     in property <string> title;
@@ -19,8 +20,8 @@ component SectionHeader inherits Rectangle {
 
         if root.starred: StarIcon {
             tint: Theme.sidebar-text-dim;
-            width: 14px;
-            height: 14px;
+            width: Theme.icon-size-small;
+            height: Theme.icon-size-small;
         }
         Text {
             text: root.title;
@@ -45,12 +46,12 @@ export component ConversationItem inherits Rectangle {
     height: 32px;
     border-radius: Theme.radius-lg;
     background: root.active ? Theme.sidebar-active : tap.has-hover ? Theme.sidebar-hover : transparent;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: (root.conversation.kind == ConversationKind.channel ? "#" : "") + root.conversation.name;
 
-    // Slack keeps channel actions in the context menu: favorites and muting live here.
+    // Slack keeps the actions of a chat in its context menu: favorites and muting live here.
     ContextMenuArea {
         Menu {
             MenuItem {
@@ -75,22 +76,14 @@ export component ConversationItem inherits Rectangle {
             cross-axis-alignment: center;
 
             if root.conversation.kind == ConversationKind.channel: Rectangle {
-                width: 20px;
-                height: 20px;
-                if root.conversation.is-private: LockIcon {
-                    tint: root.fg;
-                    x: 2px;
-                    y: 2px;
-                }
-                if !root.conversation.is-private: HashIcon {
-                    tint: root.fg;
-                    x: 2px;
-                    y: 2px;
-                }
+                width: Theme.avatar-size-small;
+                height: Theme.avatar-size-small;
+                if root.conversation.is-private: LockIcon { tint: root.fg; }
+                if !root.conversation.is-private: HashIcon { tint: root.fg; }
             }
             if root.conversation.kind == ConversationKind.direct: Avatar {
-                width: 20px;
-                height: 20px;
+                width: Theme.avatar-size-small;
+                height: Theme.avatar-size-small;
                 data: root.conversation.avatar;
             }
 
@@ -125,8 +118,26 @@ export component ConversationItem inherits Rectangle {
     }
 }
 
-// Left column: workspace, the three chat lists (channels, direct messages,
-// favorites) and the current user.
+// One of the chat lists of the sidebar: a header and the chats under it, as
+// close together as the lists are to each other.
+component ChatList inherits VerticalLayout {
+    in property <string> title;
+    in property <bool> starred: false;
+    in property <[Conversation]> chats;
+
+    spacing: 2px;
+
+    SectionHeader { title: root.title; starred: root.starred; }
+    for c in root.chats: ConversationItem {
+        conversation: c;
+        active: c.id == AppData.active-conversation-id;
+        open => { Actions.open-conversation(c.id); }
+        toggle-favorite => { Actions.toggle-favorite(c.id); }
+        toggle-muted => { Actions.toggle-muted(c.id); }
+    }
+}
+
+// Left column: workspace, the three chat lists and the current user.
 export component Sidebar inherits Rectangle {
     background: Theme.sidebar-bg;
 
@@ -134,20 +145,19 @@ export component Sidebar inherits Rectangle {
         padding: 0px;
         spacing: 0px;
 
-        // Workspace name
         Rectangle {
             height: Theme.header-height;
 
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                padding-left: Theme.padding;
+                padding-right: Theme.padding;
                 spacing: 10px;
                 cross-axis-alignment: center;
 
                 SpiderMark {
                     tint: Theme.sidebar-text-bright;
-                    width: 18px;
-                    height: 18px;
+                    width: Theme.icon-size-large;
+                    height: Theme.icon-size-large;
                 }
                 Text {
                     text: AppData.workspace-name;
@@ -158,7 +168,7 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.sidebar-border; }
+        Rule { background: Theme.sidebar-border; }
 
         ScrollView {
             vertical-stretch: 1;
@@ -169,35 +179,9 @@ export component Sidebar inherits Rectangle {
                 padding: 8px;
                 spacing: 2px;
 
-                SectionHeader { title: "Channels"; }
-                for c in AppData.channels: ConversationItem {
-                    conversation: c;
-                    active: c.id == AppData.active-conversation-id;
-                    open => { Actions.open-conversation(c.id); }
-                    toggle-favorite => { Actions.toggle-favorite(c.id); }
-                    toggle-muted => { Actions.toggle-muted(c.id); }
-                }
-
-                SectionHeader { title: "Direct messages"; }
-                for c in AppData.directs: ConversationItem {
-                    conversation: c;
-                    active: c.id == AppData.active-conversation-id;
-                    open => { Actions.open-conversation(c.id); }
-                    toggle-favorite => { Actions.toggle-favorite(c.id); }
-                    toggle-muted => { Actions.toggle-muted(c.id); }
-                }
-
-                SectionHeader {
-                    title: "Favorites";
-                    starred: true;
-                }
-                for c in AppData.favorites: ConversationItem {
-                    conversation: c;
-                    active: c.id == AppData.active-conversation-id;
-                    open => { Actions.open-conversation(c.id); }
-                    toggle-favorite => { Actions.toggle-favorite(c.id); }
-                    toggle-muted => { Actions.toggle-muted(c.id); }
-                }
+                ChatList { title: "Channels"; chats: AppData.channels; }
+                ChatList { title: "Direct messages"; chats: AppData.directs; }
+                ChatList { title: "Favorites"; chats: AppData.favorites; starred: true; }
                 if AppData.favorites.length == 0: VerticalLayout {
                     padding-left: 12px;
                     padding-right: 8px;
@@ -212,13 +196,13 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.sidebar-border; }
+        Rule { background: Theme.sidebar-border; }
 
-        // Current user: opens the own profile.
+        // The current user; opens the own profile.
         Rectangle {
             height: 56px;
             background: tap.has-hover ? Theme.sidebar-hover : transparent;
-            animate background { duration: 100ms; }
+            animate background { duration: Theme.hover-duration; }
 
             accessible-role: button;
             accessible-label: "View your profile";
@@ -229,14 +213,14 @@ export component Sidebar inherits Rectangle {
             }
 
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                padding-left: Theme.padding;
+                padding-right: Theme.padding;
                 spacing: 10px;
                 cross-axis-alignment: center;
 
                 Avatar {
-                    width: 32px;
-                    height: 32px;
+                    width: Theme.avatar-size-large;
+                    height: Theme.avatar-size-large;
                     data: AppData.me.avatar;
                     show-presence: true;
                     presence: AppData.me.presence;

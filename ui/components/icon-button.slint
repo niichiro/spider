@@ -5,20 +5,17 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     in property <color> tint: Theme.icon;
     in property <color> hover-tint: Theme.icon-hover;
-    // Fill behind the icon on hover; transparent for buttons that sit in a
-    // bordered container and only need their own outline.
-    in property <color> hover-background: Theme.bg-sunken;
     in property <bool> enabled: true;
-    in property <length> size: 28px;
-    in property <length> glyph: 16px;
+    in property <length> size: Theme.control-size;
+    in property <length> glyph: Theme.icon-size;
     callback clicked();
 
     width: root.size;
     height: root.size;
     border-radius: Theme.radius;
-    background: area.has-hover ? root.hover-background : transparent;
+    background: area.has-hover ? Theme.bg-sunken : transparent;
     opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -35,7 +32,7 @@ export component IconButton inherits Rectangle {
         width: root.glyph;
         height: root.glyph;
         colorize: area.has-hover ? root.hover-tint : root.tint;
-        animate colorize { duration: 120ms; }
+        animate colorize { duration: Theme.hover-duration; }
         accessible-role: none;
     }
 }

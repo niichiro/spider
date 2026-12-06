@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AppData, Actions, SidePanel } from "state.slint";
+import { VerticalRule } from "components/rule.slint";
 import { SignInScreen } from "components/sign-in.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { ChatView } from "components/chat-view.slint";
@@ -56,10 +57,10 @@ export component AppWindow inherits Window {
         if !AppData.signed-in: SignInScreen { }
 
         if AppData.signed-in: desk := Rectangle {
-            // The profile is an overlay on the right. In a window wide enough,
-            // the chat and the side panel make room for it; in a narrow one it
-            // takes the side panel's place instead of covering a thread halfway.
-            property <length> profile-dock-from: Theme.sidebar-width + Theme.side-panel-width + Theme.profile-width + 520px;
+            // Wide enough, the chat and the side panel make room for a docked
+            // profile; narrower, it takes the place of the side panel instead
+            // of covering a thread halfway.
+            property <length> profile-dock-from: Theme.sidebar-width + Theme.side-panel-width + Theme.profile-width + Theme.chat-min-width;
             property <bool> profile-docked: AppData.profile-open && self.width >= self.profile-dock-from;
 
             HorizontalLayout {
@@ -67,10 +68,10 @@ export component AppWindow inherits Window {
                 spacing: 0px;
 
                 Sidebar { width: Theme.sidebar-width; }
-                Rectangle { width: 1px; background: Theme.sidebar-border; }
+                VerticalRule { background: Theme.sidebar-border; }
                 ChatView { horizontal-stretch: 1; }
 
-                if AppData.side-panel != SidePanel.none: Rectangle { width: 1px; background: Theme.border; }
+                if AppData.side-panel != SidePanel.none: VerticalRule { }
                 if AppData.side-panel == SidePanel.thread: ThreadPanel {
                     width: Theme.side-panel-width;
                     visible: !AppData.profile-open || desk.profile-docked;
@@ -84,8 +85,7 @@ export component AppWindow inherits Window {
                 if desk.profile-docked: Rectangle { width: Theme.profile-width; }
             }
 
-            // Profile overlay: a click outside closes it. The panel keeps clicks
-            // on itself, so only what is not on it gets here.
+            // A click outside the profile closes it; the panel keeps clicks on itself.
             if AppData.profile-open: TouchArea {
                 clicked => { Actions.close-profile(); }
             }

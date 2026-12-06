@@ -15,7 +15,7 @@ component WorkspaceRow inherits Rectangle {
     border-width: 1px;
     border-color: root.selected ? Theme.accent : Theme.border;
     background: root.selected ? Theme.accent-soft : tap.has-hover ? Theme.bg-subtle : Theme.bg;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: "Workspace \{root.workspace.name}";
@@ -39,8 +39,8 @@ component WorkspaceRow inherits Rectangle {
 
             SpiderMark {
                 tint: Theme.text-inverse;
-                width: 18px;
-                height: 18px;
+                width: Theme.icon-size-large;
+                height: Theme.icon-size-large;
             }
         }
 
@@ -66,8 +66,8 @@ component WorkspaceRow inherits Rectangle {
 
         if root.selected: CheckIcon {
             tint: Theme.accent;
-            width: 18px;
-            height: 18px;
+            width: Theme.icon-size-large;
+            height: Theme.icon-size-large;
         }
     }
 }
@@ -78,12 +78,12 @@ component AccountChip inherits Rectangle {
     callback pick(account: string);
 
     width: account-label.preferred-width + 20px;
-    height: 28px;
-    border-radius: 14px;
+    height: Theme.control-size;
+    border-radius: self.height / 2;
     border-width: 1px;
     border-color: Theme.border;
     background: tap.has-hover ? Theme.bg-subtle : Theme.bg;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: "Use the account \{root.account}";
@@ -97,7 +97,7 @@ component AccountChip inherits Rectangle {
         x: 10px;
         text: root.account;
         color: Theme.accent;
-        font-size: 13px;
+        font-size: Theme.font-label;
         accessible-role: none;
     }
 }
@@ -111,13 +111,13 @@ component FormLabel inherits VerticalLayout {
     Text {
         text: root.text;
         color: Theme.text;
-        font-size: 13px;
+        font-size: Theme.font-label;
         font-weight: 700;
     }
 }
 
-// Sign-in by email. The access scope of a workspace lives on the backend:
-// an email that is not in it is turned away with an error.
+// Sign-in by email. The access scope of a workspace lives on the backend: an
+// email that is not in it is turned away with an error.
 export component SignInScreen inherits Rectangle {
     background: Theme.bg;
 
@@ -235,7 +235,7 @@ export component SignInScreen inherits Rectangle {
                                 Text {
                                     text: "Ask a workspace admin for an invite, or choose another workspace.";
                                     color: Theme.text-secondary;
-                                    font-size: 13px;
+                                    font-size: Theme.font-label;
                                     wrap: word-wrap;
                                 }
                             }

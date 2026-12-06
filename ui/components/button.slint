@@ -4,18 +4,19 @@ import { Theme } from "../theme.slint";
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
-    // Red variant for destructive actions such as signing out.
+    // Red, for destructive actions such as signing out.
     in property <bool> destructive: false;
     callback clicked();
 
     private property <brush> fill: root.destructive ? Theme.danger : Theme.primary;
     private property <brush> fill-hover: root.destructive ? Theme.danger.darker(12%) : Theme.primary-hover;
 
+    // Taller than the compact controls: it is the one action of a form.
     min-height: 44px;
     border-radius: Theme.radius;
     background: !root.enabled ? Theme.primary-disabled
         : area.pressed || area.has-hover ? root.fill-hover : root.fill;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: root.text;

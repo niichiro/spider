@@ -1,19 +1,16 @@
-// Icons: monochrome SVG glyphs under `assets/icons`, tinted with `colorize`
-// so a single asset serves every surface.
-
 import { Theme } from "theme.slint";
 
+// A monochrome glyph under `assets/icons`, tinted so that one asset serves every surface.
 export component Icon inherits Image {
     in property <color> tint: Theme.icon;
-    width: 16px;
-    height: 16px;
+    width: Theme.icon-size;
+    height: Theme.icon-size;
     colorize: root.tint;
     accessible-role: none;
 }
 
-// Raw sources, for widgets that take the glyph as a property.
+// Every glyph under `assets/icons`, for widgets that take the source as a property.
 export global Icons {
-    out property <image> hash: @image-url("assets/icons/hash.svg");
     out property <image> star: @image-url("assets/icons/star.svg");
     out property <image> send: @image-url("assets/icons/send.svg");
     out property <image> smile: @image-url("assets/icons/smile.svg");
@@ -27,19 +24,11 @@ export global Icons {
     out property <image> log-out: @image-url("assets/icons/log-out.svg");
     out property <image> check: @image-url("assets/icons/check.svg");
     out property <image> spider: @image-url("assets/logo.svg");
+    out property <image> hash: @image-url("assets/icons/hash.svg");
 }
 
-export component HashIcon inherits Icon { source: @image-url("assets/icons/hash.svg"); }
-export component StarIcon inherits Icon { source: @image-url("assets/icons/star.svg"); }
-export component SendIcon inherits Icon { source: @image-url("assets/icons/send.svg"); }
-export component SmileIcon inherits Icon { source: @image-url("assets/icons/smile.svg"); }
-export component ReplyIcon inherits Icon { source: @image-url("assets/icons/reply.svg"); }
-export component ChevronDownIcon inherits Icon { source: @image-url("assets/icons/chevron-down.svg"); }
-export component XIcon inherits Icon { source: @image-url("assets/icons/x.svg"); }
-export component InfoIcon inherits Icon { source: @image-url("assets/icons/info.svg"); }
-export component UsersIcon inherits Icon { source: @image-url("assets/icons/users.svg"); }
-export component LockIcon inherits Icon { source: @image-url("assets/icons/lock.svg"); }
-export component EditIcon inherits Icon { source: @image-url("assets/icons/edit.svg"); }
-export component LogOutIcon inherits Icon { source: @image-url("assets/icons/log-out.svg"); }
-export component CheckIcon inherits Icon { source: @image-url("assets/icons/check.svg"); }
-export component SpiderMark inherits Icon { source: @image-url("assets/logo.svg"); }
+export component HashIcon inherits Icon { source: Icons.hash; }
+export component StarIcon inherits Icon { source: Icons.star; }
+export component LockIcon inherits Icon { source: Icons.lock; }
+export component CheckIcon inherits Icon { source: Icons.check; }
+export component SpiderMark inherits Icon { source: Icons.spider; }

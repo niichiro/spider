@@ -7,11 +7,11 @@ component EmojiButton inherits Rectangle {
     in property <string> label;
     callback picked(emoji: string);
 
-    width: 28px;
-    height: 28px;
+    width: Theme.control-size;
+    height: Theme.control-size;
     border-radius: Theme.radius;
     background: area.has-hover ? Theme.bg-sunken : transparent;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -32,7 +32,7 @@ component EmojiButton inherits Rectangle {
     }
 }
 
-// Slack's reaction palette, trimmed down to the quick set.
+// The quick set of reactions, trimmed down from Slack's.
 export component ReactionPicker inherits PopupWindow {
     callback picked(emoji: string);
 
@@ -47,7 +47,7 @@ export component ReactionPicker inherits PopupWindow {
         border-radius: Theme.radius-lg;
         drop-shadow-blur: 12px;
         drop-shadow-offset-y: 2px;
-        drop-shadow-color: #22000000;
+        drop-shadow-color: Theme.shadow-popup;
 
         VerticalLayout {
             padding: 8px;
@@ -62,7 +62,7 @@ export component ReactionPicker inherits PopupWindow {
                 accessible-role: none;
             }
 
-            // Wraps the 28px buttons into rows of eight at the width above.
+            // Wraps the buttons into rows of eight at the width above.
             FlexboxLayout {
                 spacing: 2px;
 
@@ -76,8 +76,8 @@ export component ReactionPicker inherits PopupWindow {
     }
 }
 
-// One "emoji + count" pill under a message. Highlighted when the current user
-// is among the people who reacted.
+// One "emoji + count" pill under a message, highlighted when the current user
+// is among those who reacted.
 export component ReactionChip inherits Rectangle {
     in property <Reaction> reaction;
     callback clicked();
@@ -89,7 +89,7 @@ export component ReactionChip inherits Rectangle {
     border-color: root.reaction.mine ? Theme.accent : Theme.border;
     background: root.reaction.mine ? Theme.accent-soft
         : area.has-hover ? Theme.bg-subtle : Theme.bg;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: "\{root.reaction.label}, \{root.reaction.count}";
@@ -113,7 +113,7 @@ export component ReactionChip inherits Rectangle {
         Text {
             text: root.reaction.count;
             color: root.reaction.mine ? Theme.accent-strong : Theme.text;
-            font-size: 13px;
+            font-size: Theme.font-label;
             font-weight: 600;
             vertical-alignment: center;
             accessible-role: none;

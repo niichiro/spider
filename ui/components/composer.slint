@@ -3,24 +3,32 @@ import { Theme } from "../theme.slint";
 import { IconButton } from "icon-button.slint";
 import { Icons } from "../icons.slint";
 
-// Message input. Enter sends, Shift+Enter breaks the line, the text is
-// markdown and is rendered by the message component.
+// Message input. Enter sends, Shift+Enter breaks the line; the text is
+// markdown, rendered by the message component.
 export component Composer inherits Rectangle {
     in property <string> placeholder: "Message";
     callback send(text: string);
 
     private property <bool> can-send: input.text != "";
-    // Follows the text up to a cap, then the text area scrolls.
-    private property <length> text-area-height: min(180px, max(32px, input.preferred-height + 12px));
+
+    // The frame around everything, and the margin of the text inside its scroll area.
+    private property <length> frame-padding: 6px;
+    private property <length> text-padding: 6px;
+    // What has to stay visible around the cursor: its line and the margin below.
+    private property <length> line-height: 20px;
+    // The text area follows the text between these heights; past the upper one the text scrolls.
+    private property <length> min-text-height: 32px;
+    private property <length> max-text-height: 180px;
+    private property <length> text-area-height: min(root.max-text-height, max(root.min-text-height, input.preferred-height + 2 * root.text-padding));
 
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.border;
     border-radius: Theme.radius;
     background: Theme.bg;
-    animate border-color { duration: 120ms; }
+    animate border-color { duration: Theme.hover-duration; }
 
     VerticalLayout {
-        padding: 6px;
+        padding: root.frame-padding;
         spacing: 4px;
 
         Rectangle {
@@ -32,8 +40,8 @@ export component Composer inherits Rectangle {
                 content-width: self.visible-width;
 
                 VerticalLayout {
-                    padding-top: 6px;
-                    padding-bottom: 6px;
+                    padding-top: root.text-padding;
+                    padding-bottom: root.text-padding;
                     padding-left: 8px;
                     padding-right: 4px;
 
@@ -51,11 +59,12 @@ export component Composer inherits Rectangle {
                             }
                             reject
                         }
+                        // Keep the line the cursor is on in view.
                         cursor-position-changed(cpos) => {
-                            if (cpos.y + scroll.content-y > scroll.visible-height - 26px) {
-                                scroll.content-y = 26px - scroll.visible-height - cpos.y;
-                            } else if (cpos.y + scroll.content-y < 6px) {
-                                scroll.content-y = 6px - cpos.y;
+                            if (cpos.y + scroll.content-y > scroll.visible-height - root.line-height - root.text-padding) {
+                                scroll.content-y = root.line-height + root.text-padding - scroll.visible-height - cpos.y;
+                            } else if (cpos.y + scroll.content-y < root.text-padding) {
+                                scroll.content-y = root.text-padding - cpos.y;
                             }
                         }
                     }
@@ -63,8 +72,8 @@ export component Composer inherits Rectangle {
             }
 
             if input.text == "": Text {
-                x: 14px;
-                y: 12px;
+                x: root.frame-padding + 8px;
+                y: root.frame-padding + root.text-padding;
                 text: root.placeholder;
                 color: Theme.text-muted;
                 font-size: Theme.font-body;
@@ -93,7 +102,7 @@ export component Composer inherits Rectangle {
                 tint: Theme.primary;
                 hover-tint: Theme.primary-hover;
                 size: 30px;
-                glyph: 18px;
+                glyph: Theme.icon-size-large;
                 clicked => { root.submit(); }
             }
         }
@@ -105,6 +114,4 @@ export component Composer inherits Rectangle {
         input.text = "";
         scroll.content-y = 0px;
     }
-
-    public function focus-input() { input.focus(); }
 }

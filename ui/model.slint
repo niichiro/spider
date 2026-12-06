@@ -1,5 +1,4 @@
-// Data shapes shared by the UI and the Rust host. The host builds these values
-// (see `src/presenter.rs`) and pushes them through the globals in `state.slint`.
+// Data shapes the host builds (`src/presenter.rs`) and pushes through the globals in `state.slint`.
 
 export enum Presence { active, away, offline }
 
@@ -52,7 +51,6 @@ export struct Reaction {
     mine: bool,
 }
 
-// One entry of the reaction picker.
 export struct Emoji {
     glyph: string,
     label: string,
@@ -60,18 +58,16 @@ export struct Emoji {
 
 export struct Message {
     id: string,
-    // Parent message id for thread replies, "" for channel messages.
-    thread-id: string,
     author-id: string,
     author-name: string,
     author: AvatarData,
     time: string,
-    // Day label used to place separators, e.g. "March 8".
+    // Day label the separators are placed by, e.g. "March 8".
     date: string,
     text: styled-text,
     edited: bool,
-    // True when the message continues the previous one by the same author,
-    // in which case the avatar and byline are folded away.
+    // The message continues the previous one of the same author: its avatar
+    // and byline are folded away.
     compact: bool,
     reply-count: int,
     reply-authors: [AvatarData],

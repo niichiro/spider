@@ -1,0 +1,13 @@
+import { Theme } from "../theme.slint";
+
+// Hairlines between two areas, for layouts. A different color is set at the
+// place of use.
+export component Rule inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component VerticalRule inherits Rectangle {
+    width: 1px;
+    background: Theme.border;
+}

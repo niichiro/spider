@@ -1,21 +1,17 @@
-// The seam between the UI and the Rust host.
-//
-// `AppData` is state the host pushes in; `Actions` is what the UI asks the host
-// to do. Components never mutate data themselves, they only forward intents.
+// `AppData` is the state the host pushes in, `Actions` what the UI asks the
+// host to do. Components never mutate data themselves, they only forward intents.
 
 import { Workspace, Member, Conversation, Message, Emoji } from "model.slint";
 
 export enum SidePanel { none, thread, members }
 
 export global AppData {
-    // Session
     in-out property <bool> signed-in: false;
     in-out property <string> sign-in-error;
     in property <[Workspace]> workspaces;
-    // Accounts that can enter the mock backend, shown as a hint on the sign-in form.
+    // Only the mock backend suggests accounts; a real one leaves this empty.
     in property <[string]> demo-accounts;
 
-    // Workspace
     in property <string> workspace-name;
     in property <Member> me;
     in property <[Member]> members;
@@ -26,15 +22,12 @@ export global AppData {
     in property <Conversation> active-conversation;
     in property <[Message]> messages;
 
-    // What the reaction picker offers.
     in property <[Emoji]> quick-reactions;
 
-    // Thread panel
     in-out property <SidePanel> side-panel: none;
     in property <Message> thread-root;
     in property <[Message]> thread-replies;
 
-    // Profile overlay
     in-out property <bool> profile-open: false;
     in property <Member> profile-member;
 }
@@ -52,6 +45,6 @@ export global Actions {
     callback close-side-panel();
     callback show-profile(member-id: string);
     callback close-profile();
-    // Opens the direct chat with a member (the "Message" button on a profile).
+    // The "Message" button on a profile.
     callback message-member(member-id: string);
 }

@@ -5,6 +5,7 @@ import { AppData, Actions } from "../state.slint";
 import { Avatar, PresenceDot } from "avatar.slint";
 import { IconButton } from "icon-button.slint";
 import { PrimaryButton } from "button.slint";
+import { Rule } from "rule.slint";
 import { Icons } from "../icons.slint";
 
 component SectionTitle inherits VerticalLayout {
@@ -16,7 +17,7 @@ component SectionTitle inherits VerticalLayout {
     Text {
         text: root.title;
         color: Theme.text;
-        font-size: 13px;
+        font-size: Theme.font-label;
         font-weight: 700;
         accessible-role: none;
     }
@@ -43,15 +44,14 @@ component Field inherits VerticalLayout {
     }
 }
 
-// Member card: yours or anybody else's in the workspace. It is an overlay
-// drawn over the right of the window, on top of an open thread if there is one,
-// and goes away with its close button, Esc or a click outside.
+// Member card, yours or anybody else's: an overlay over the right of the
+// window, on top of an open thread if there is one.
 export component ProfilePanel inherits Rectangle {
     width: Theme.profile-width;
     background: Theme.bg;
     drop-shadow-blur: 20px;
     drop-shadow-offset-x: -2px;
-    drop-shadow-color: #33000000;
+    drop-shadow-color: Theme.shadow-panel;
 
     private property <Member> member: AppData.profile-member;
 
@@ -59,11 +59,10 @@ export component ProfilePanel inherits Rectangle {
         return presence == Presence.active ? "Active" : presence == Presence.away ? "Away" : "Offline";
     }
 
-    // Keeps pointer input for the panel. A click goes to the front-most element
-    // that accepts it, and the background, the texts and the ScrollView do not:
-    // without this area a click on them goes through the panel to the backdrop
-    // behind it, which closes the profile. A wheel goes the same way, to
-    // whatever lies behind, so it is kept here too.
+    // Keeps pointer input for the panel. A click goes to the front-most
+    // element that accepts it, and the background, the texts and the
+    // ScrollView do not: without this area they would reach the backdrop
+    // behind the panel, which closes the profile. The wheel goes the same way.
     TouchArea {
         scroll-event(event) => { return accept; }
     }
@@ -76,7 +75,7 @@ export component ProfilePanel inherits Rectangle {
             height: Theme.header-height;
 
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: Theme.padding;
                 padding-right: 12px;
                 spacing: 8px;
                 cross-axis-alignment: center;
@@ -95,7 +94,7 @@ export component ProfilePanel inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.border; }
+        Rule { }
 
         ScrollView {
             vertical-stretch: 1;

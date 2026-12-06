@@ -3,11 +3,12 @@ import { ConversationKind } from "../model.slint";
 import { AppData, Actions } from "../state.slint";
 import { Composer } from "composer.slint";
 import { MessageItem } from "message.slint";
+import { Rule } from "rule.slint";
 import { SidePanel } from "side-panel.slint";
 import { StickyScroll } from "sticky-scroll.slint";
 
-// Thread panel: the message the thread hangs on, the replies, and a composer
-// that answers in the thread. It reuses the same message component as the log.
+// The message a thread hangs on, its replies and a composer that answers in
+// the thread, all on the same message component as the log.
 export component ThreadPanel inherits SidePanel {
     title: "Thread";
     subtitle: AppData.active-conversation.kind == ConversationKind.channel
@@ -35,15 +36,16 @@ export component ThreadPanel inherits SidePanel {
                 show-profile(id) => { Actions.show-profile(id); }
             }
 
+            // The band that counts the replies.
             Rectangle {
                 height: 34px;
                 background: Theme.bg-subtle;
 
                 Text {
-                    x: 16px;
+                    x: Theme.padding;
                     text: AppData.thread-root.reply-count == 1 ? "1 reply" : "\{AppData.thread-root.reply-count} replies";
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: Theme.font-label;
                     font-weight: 700;
                     accessible-role: none;
                 }
@@ -58,7 +60,7 @@ export component ThreadPanel inherits SidePanel {
         }
     }
 
-    Rectangle { height: 1px; background: Theme.border; }
+    Rule { }
 
     VerticalLayout {
         padding: 10px;

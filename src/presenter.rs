@@ -213,7 +213,6 @@ impl<'a> MessageView<'a> {
 
         Message {
             id: message.id.clone().into(),
-            thread_id: message.thread_root_id.clone().unwrap_or_default().into(),
             author_id: message.author_id.clone().into(),
             author_name: author
                 .map_or_else(|| "Unknown".into(), |author| author.name.clone().into()),

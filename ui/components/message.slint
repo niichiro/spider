@@ -3,6 +3,7 @@ import { Message } from "../model.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton } from "icon-button.slint";
 import { ReactionChip, ReactionPicker } from "reaction.slint";
+import { Rule } from "rule.slint";
 import { Icons } from "../icons.slint";
 
 // Day label between two rules, shown whenever the day changes.
@@ -11,12 +12,12 @@ export component DateDivider inherits HorizontalLayout {
 
     padding-top: 18px;
     padding-bottom: 12px;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: Theme.padding;
+    padding-right: Theme.padding;
     spacing: 12px;
     cross-axis-alignment: center;
 
-    Rectangle { height: 1px; background: Theme.border; horizontal-stretch: 1; }
+    Rule { horizontal-stretch: 1; }
     Text {
         text: root.date;
         color: Theme.text-muted;
@@ -24,7 +25,7 @@ export component DateDivider inherits HorizontalLayout {
         font-weight: 600;
         accessible-role: none;
     }
-    Rectangle { height: 1px; background: Theme.border; horizontal-stretch: 1; }
+    Rule { horizontal-stretch: 1; }
 }
 
 // "2 replies · Last reply 5 minutes ago · View thread" under a message that
@@ -33,10 +34,13 @@ component ThreadFooter inherits Rectangle {
     in property <Message> message;
     callback open();
 
+    // Each further avatar sits this far from the one before it.
+    private property <length> avatar-step: 13px;
+
     height: 26px;
     border-radius: Theme.radius;
     background: tap.has-hover ? Theme.bg-sunken : transparent;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: "Open thread, \{root.message.reply-count} replies";
@@ -50,15 +54,15 @@ component ThreadFooter inherits Rectangle {
         spacing: 6px;
         cross-axis-alignment: center;
 
-        // Avatars of the people who replied, overlapping.
         Rectangle {
-            width: 33px;
-            height: 20px;
+            // Room for the first avatar and the visible slice of the second.
+            width: root.avatar-step + Theme.avatar-size-small;
+            height: Theme.avatar-size-small;
             for a[index] in root.message.reply-authors: Avatar {
-                x: index * 13px;
+                x: index * root.avatar-step;
                 y: 0;
-                width: 20px;
-                height: 20px;
+                width: Theme.avatar-size-small;
+                height: Theme.avatar-size-small;
                 data: a;
                 border-width: 2px;
                 border-color: Theme.bg;
@@ -67,14 +71,14 @@ component ThreadFooter inherits Rectangle {
         Text {
             text: root.message.reply-count == 1 ? "1 reply" : "\{root.message.reply-count} replies";
             color: Theme.text;
-            font-size: 13px;
+            font-size: Theme.font-label;
             font-weight: 600;
             accessible-role: none;
         }
         Text {
             text: root.message.reply-preview;
             color: Theme.text-secondary;
-            font-size: 13px;
+            font-size: Theme.font-label;
             overflow: elide;
             accessible-role: none;
         }
@@ -82,15 +86,14 @@ component ThreadFooter inherits Rectangle {
         Text {
             text: "View thread";
             color: Theme.accent;
-            font-size: 13px;
+            font-size: Theme.font-label;
             accessible-role: none;
         }
     }
 }
 
-// The one message component. It is used in the channel log, as the root of a
-// thread and for every thread reply; `in-thread` and `force-expanded` are the
-// only knobs the different placements need.
+// The one message component, used in the log, as the root of a thread and for
+// every thread reply.
 export component MessageItem inherits Rectangle {
     in property <Message> message;
     // Inside the thread panel: no thread footer and no reply button.
@@ -105,46 +108,46 @@ export component MessageItem inherits Rectangle {
     callback show-profile(member-id: string);
 
     private property <bool> compact: !root.force-expanded && root.message.compact;
-    // Space above the content where the hover toolbar shows up. It is part of
-    // the row on purpose: Slint delivers pointer events only to what lies
-    // inside every one of its ancestors, so a toolbar hanging over the
-    // previous message could not be clicked where it hangs.
+    // Room above the content where the hover toolbar shows up. It belongs to
+    // the row on purpose: a toolbar hanging over the previous row could not be
+    // clicked where it hangs.
     private property <length> headroom: root.compact ? 7px : 12px;
+    // Between the avatar and the text.
+    private property <length> gutter-gap: 8px;
+    // How far the hover toolbar stays from the right edge of the row.
+    private property <length> toolbar-gap: 56px;
 
-    // Hug the content. Left to a layout, a row would grow into spare space and
-    // scatter short logs over the whole height of the window.
+    // Hugs the content: left to the layout, a row would grow into spare space
+    // and scatter a short log over the whole height of the window.
     height: body.preferred-height + root.headroom;
 
     background: area.has-hover ? Theme.bg-subtle : transparent;
-    animate background { duration: 80ms; }
+    animate background { duration: Theme.hover-duration; }
 
     // The hover area is the parent of everything in the row, not a layer under
     // it: a StyledText keeps pointer events to itself, because it changes the
-    // cursor over links, so a TouchArea underneath the text would never be
-    // hovered while the pointer is on the text.
+    // cursor over links.
     area := TouchArea {
         body := HorizontalLayout {
             y: root.headroom;
             height: body.preferred-height;
-            padding-left: 16px;
-            padding-right: 16px;
-            // No room above the content (see `headroom`), and none below: the
-            // next row brings its own.
+            padding-left: Theme.padding;
+            padding-right: Theme.padding;
+            // No room above the content, that is the headroom, and none below:
+            // the next row brings its own.
             padding-top: 0px;
             padding-bottom: root.compact ? 1px : 0px;
             spacing: 0px;
 
-                // Gutter: the avatar, or the time on hover for folded messages.
-                Rectangle {
-                    width: Theme.avatar-size + 8px;
+            Rectangle {
+                width: Theme.avatar-size + root.gutter-gap;
 
-                    // `y` is spelled out: an element with a size of its own but no
-                    // position is centered in its parent, and the avatar belongs to
-                    // the first line, not to the middle of the message.
-                    if !root.compact: Rectangle {
-                        y: 0px;
-                        width: Theme.avatar-size;
-                        height: Theme.avatar-size;
+                // `y` is spelled out: an element with a size but no position is
+                // centered, and the avatar belongs to the first line.
+                if !root.compact: Rectangle {
+                    y: 0px;
+                    width: Theme.avatar-size;
+                    height: Theme.avatar-size;
                     accessible-role: button;
                     accessible-label: "View profile of \{root.message.author-name}";
 
@@ -159,12 +162,11 @@ export component MessageItem inherits Rectangle {
                     }
                 }
 
-                // "12:46 PM" is wider than the gutter, so the time reaches into
-                // the margin on the left.
+                // The time is wider than the gutter: it reaches into the margin on the left.
                 if root.compact && area.has-hover: Text {
-                    x: -16px;
+                    x: -Theme.padding;
                     y: 1px;
-                    width: parent.width + 16px;
+                    width: parent.width + Theme.padding;
                     text: root.message.time;
                     color: Theme.text-muted;
                     font-size: Theme.font-small;
@@ -177,14 +179,13 @@ export component MessageItem inherits Rectangle {
                 spacing: 2px;
                 alignment: start;
 
-                // Byline: author, time, "(edited)".
                 if !root.compact: HorizontalLayout {
                     spacing: 6px;
                     cross-axis-alignment: center;
 
-                    // The author's name leads to the profile. The clickable area is
-                    // an overlay: as a cell of the row it would claim the space and
-                    // push the name away from the avatar.
+                    // The name leads to the profile. Its touch area is inside a
+                    // rectangle sized to the name: as a cell of the row of its
+                    // own it would take space and push the name to the right.
                     Rectangle {
                         width: name.preferred-width;
                         height: name.preferred-height;
@@ -216,7 +217,7 @@ export component MessageItem inherits Rectangle {
                         font-size: Theme.font-small;
                         accessible-role: none;
                     }
-                    // Same as for the reactions: keeps the column uncapped.
+                    // Keeps the column uncapped: a box layout is only as wide as its narrowest child.
                     Rectangle { horizontal-stretch: 1; }
                 }
 
@@ -236,9 +237,7 @@ export component MessageItem inherits Rectangle {
                         reaction: r;
                         clicked => { root.toggle-reaction(root.message.id, r.emoji); }
                     }
-                    // A box layout never grows wider than its narrowest child allows,
-                    // and the chips have fixed widths: without this filler the text
-                    // column above would be capped at the width of the row of chips.
+                    // Same as above: keeps the column uncapped.
                     Rectangle { horizontal-stretch: 1; }
                 }
 
@@ -249,21 +248,21 @@ export component MessageItem inherits Rectangle {
             }
         }
 
-        // Hover toolbar. It is always instantiated so that an open reaction
-        // picker can keep it on screen. It sits in the row's headroom.
+        // Hover toolbar, always instantiated so that an open reaction picker
+        // can keep it on screen. It sits in the headroom of the row.
         toolbar := Rectangle {
             visible: area.has-hover || tool-area.has-hover || picker.is-open;
-            x: max(16px, parent.width - self.width - 56px);
+            x: max(Theme.padding, parent.width - self.width - root.toolbar-gap);
             y: 0px;
             width: tools.preferred-width;
-            height: 28px;
+            height: Theme.control-size;
             border-radius: Theme.radius;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.bg;
             drop-shadow-blur: 6px;
             drop-shadow-offset-y: 1px;
-            drop-shadow-color: #1e000000;
+            drop-shadow-color: Theme.shadow-raised;
 
             tool-area := TouchArea { }
 
@@ -284,7 +283,6 @@ export component MessageItem inherits Rectangle {
                 }
             }
 
-            // Coordinates are relative to the toolbar, its parent element.
             picker := ReactionPicker {
                 x: 0px;
                 y: toolbar.height + 4px;

@@ -1,9 +1,10 @@
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { IconButton } from "icon-button.slint";
+import { Rule } from "rule.slint";
 
-// Frame shared by the panels on the right of the chat: a header with a title
-// and a close button, then whatever the concrete panel puts in the body.
+// Frame of the panels on the right of the chat: a header with a title and a
+// close button, then whatever the concrete panel puts in the body.
 export component SidePanel inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
@@ -19,7 +20,7 @@ export component SidePanel inherits Rectangle {
             height: Theme.header-height;
 
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: Theme.padding;
                 padding-right: 12px;
                 spacing: 8px;
                 cross-axis-alignment: center;
@@ -51,7 +52,7 @@ export component SidePanel inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: Theme.border; }
+        Rule { }
 
         @children
     }

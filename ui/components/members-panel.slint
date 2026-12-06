@@ -12,7 +12,7 @@ component MemberRow inherits Rectangle {
     height: 48px;
     border-radius: Theme.radius;
     background: tap.has-hover ? Theme.bg-subtle : transparent;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.hover-duration; }
 
     accessible-role: button;
     accessible-label: "View profile of \{root.member.name}";
@@ -29,8 +29,8 @@ component MemberRow inherits Rectangle {
         cross-axis-alignment: center;
 
         Avatar {
-            width: 32px;
-            height: 32px;
+            width: Theme.avatar-size-large;
+            height: Theme.avatar-size-large;
             data: root.member.avatar;
             show-presence: true;
             presence: root.member.presence;

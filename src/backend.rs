@@ -1,18 +1,16 @@
 //! What the client needs from a server. `MockBackend` implements it in memory
 //! until the real one exists.
 
-use std::fmt;
-
 use crate::model::{Conversation, Member, Message, Preference, Session, Workspace};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum SignInError {
     /// The address is well-formed, but it is not in the access scope of the workspace.
-    NotMember {
-        email: String,
-        workspace: String,
-    },
+    #[error("{email} is not a member of {workspace}")]
+    NotMember { email: String, workspace: String },
+    #[error("unknown workspace {0}")]
     UnknownWorkspace(String),
+    #[error("invalid email {0}")]
     InvalidEmail(String),
 }
 
@@ -71,17 +69,3 @@ pub trait Backend {
     /// The direct chat of the two members, created on first use.
     fn open_direct(&mut self, workspace_id: &str, user_id: &str, partner_id: &str) -> Conversation;
 }
-
-impl fmt::Display for SignInError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotMember { email, workspace } => {
-                write!(f, "{email} is not a member of {workspace}")
-            }
-            Self::UnknownWorkspace(id) => write!(f, "unknown workspace {id}"),
-            Self::InvalidEmail(email) => write!(f, "invalid email {email}"),
-        }
-    }
-}
-
-impl std::error::Error for SignInError {}

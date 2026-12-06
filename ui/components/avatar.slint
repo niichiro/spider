@@ -3,7 +3,7 @@ import { AvatarData, Presence } from "../model.slint";
 
 export component PresenceDot inherits Rectangle {
     in property <Presence> presence;
-    // Color of the surface behind the dot: it closes the ring of hollow states.
+    // The surface behind the dot: it closes the ring of the hollow states.
     in property <color> outline: Theme.bg;
     in property <length> size: 10px;
 
@@ -18,12 +18,15 @@ export component PresenceDot inherits Rectangle {
     accessible-role: none;
 }
 
-// Initials avatar. Slack draws one of these for members without a photo.
+// Initials avatar, the way Slack draws members without a photo.
 export component Avatar inherits Rectangle {
     in property <AvatarData> data;
     in property <Presence> presence;
     in property <bool> show-presence: false;
     in property <color> outline: Theme.bg;
+
+    // The initials take this share of the shorter side of the avatar.
+    private property <float> initials-scale: 0.34;
 
     border-radius: Theme.radius;
     background: root.data.tint;
@@ -34,7 +37,7 @@ export component Avatar inherits Rectangle {
         height: 100%;
         color: Theme.text-inverse;
         font-weight: FontWeight.bold;
-        font-size: min(root.width, root.height) * 0.34;
+        font-size: min(root.width, root.height) * root.initials-scale;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;

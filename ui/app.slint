@@ -84,7 +84,8 @@ export component AppWindow inherits Window {
                 if desk.profile-docked: Rectangle { width: Theme.profile-width; }
             }
 
-            // Profile overlay: a click anywhere behind it closes it.
+            // Profile overlay: a click outside closes it. The panel keeps clicks
+            // on itself, so only what is not on it gets here.
             if AppData.profile-open: TouchArea {
                 clicked => { Actions.close-profile(); }
             }

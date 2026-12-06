@@ -664,6 +664,7 @@ rustdoc: https://docs.slint.dev/latest/docs/rust/slint/
 - `Window::take_snapshot()` рендерит окно вне экрана и **включает попапы**. Вызывать из `Timer`, а не из `set_rendering_notifier` (там паника «RefCell already borrowed»). У `SharedPixelBuffer<Rgba8Pixel>` есть `as_slice()`, поля пикселя — `r`, `g`, `b`, `a` (тип `rgb::Rgba<u8>`).
 - `slint::quit_event_loop()` из `Timer` закрывает окно сам: `run()` возвращается через миллисекунды, ввод не нужен. При провале проверки внутри цикла событий — `std::process::exit(1)`, а не `panic!`.
 - Настоящий `CursorMoved` бэкенд буферизует и досылает в `about_to_wait` (`buffer_mouse_move` / `flush_pending_mouse_move` в `i-slint-backend-winit`); `dispatch_event` идёт напрямую.
+- Колесо: `WindowEvent::PointerScrolled { position, delta_x, delta_y }` (логические пиксели; бэкенд winit переводит `LineDelta` по 60 px за строку). Событие обходит только элементы, геометрия которых содержит точку: до журнала за оверлеем оно доходит, лишь когда тот лежит под этой точкой. Положительный `delta_y` прокручивает к началу (`new_pos = content_pos + delta`). Проверено сценой `13-wheel-stays-in-profile` в spider: снимок до колеса берётся в действии сцены, снимок после — тиком позже, сравнивается хеш области журнала (`region_hash`). Про проваливание событий сквозь оверлей — в [slint-window-layouts](slint-window-layouts.md).
 
 Порядок обхода элементов при hit-testing — в [slint-window-layouts](slint-window-layouts.md).
 

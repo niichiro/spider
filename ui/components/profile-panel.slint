@@ -59,6 +59,15 @@ export component ProfilePanel inherits Rectangle {
         return presence == Presence.active ? "Active" : presence == Presence.away ? "Away" : "Offline";
     }
 
+    // Keeps pointer input for the panel. A click goes to the front-most element
+    // that accepts it, and the background, the texts and the ScrollView do not:
+    // without this area a click on them goes through the panel to the backdrop
+    // behind it, which closes the profile. A wheel goes the same way, to
+    // whatever lies behind, so it is kept here too.
+    TouchArea {
+        scroll-event(event) => { return accept; }
+    }
+
     VerticalLayout {
         padding: 0px;
         spacing: 0px;

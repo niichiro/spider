@@ -11,6 +11,7 @@
 //! passes with a wrong picture means the layout did.
 
 use std::cell::Cell;
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -43,6 +44,15 @@ const PICKER_AREA: Region = (1100, 730, 100, 12);
 const PICKER_FIRST_EMOJI: (f32, f32) = (1046.0, 740.0);
 /// A neutral spot to park the pointer: the header of the chat.
 const HEADER: (f32, f32) = (700.0, 25.0);
+
+// Where things are in the WIDE window with a profile lying over the right of
+// it, alone or on top of a thread.
+/// The avatar of the profile.
+const PROFILE_AVATAR: (f32, f32) = (976.0, 105.0);
+/// The profile under its fields: bare background inside its scroll area.
+const PROFILE_EMPTY: (f32, f32) = (1100.0, 600.0);
+/// The log of the chat, clear of the profile's shadow and of the scrollbar.
+const LOG: Region = (300, 60, 590, 620);
 
 type Act = Box<dyn Fn(&AppWindow)>;
 type Check = Box<dyn Fn(&AppWindow) -> Result<(), String>>;
@@ -241,6 +251,21 @@ fn dark_pixels(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region) -> usize {
         .count()
 }
 
+/// A fingerprint of the pixels of the region: the same picture gives the same
+/// number, a scrolled one gives another.
+fn region_hash(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region) -> u64 {
+    let (x0, y0, width, height) = region;
+    let (stride, pixels) = (shot.width() as usize, shot.as_slice());
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for y in y0..y0 + height {
+        let start = y as usize * stride + x0 as usize;
+        for pixel in &pixels[start..start + width as usize] {
+            hash.write(&[pixel.r, pixel.g, pixel.b, pixel.a]);
+        }
+    }
+    hash.finish()
+}
+
 fn point(at: (f32, f32)) -> LogicalPosition {
     LogicalPosition::new(at.0, at.1)
 }
@@ -267,6 +292,14 @@ fn click(ui: &AppWindow, at: (f32, f32)) {
     ] {
         ui.window().dispatch_event(event);
     }
+}
+
+fn wheel(ui: &AppWindow, at: (f32, f32), delta_y: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: point(at),
+        delta_x: 0.0,
+        delta_y,
+    });
 }
 
 fn press_escape(ui: &AppWindow) {
@@ -427,7 +460,31 @@ fn scenes() -> Vec<Scene> {
                 )
             },
         ),
-        scene("10-escape-closes-profile", press_escape, |ui| {
+        // The panel is an overlay over a backdrop that closes it on any click.
+        // Clicks on the panel itself must stay there.
+        scene(
+            "10-profile-stays-open",
+            |ui| {
+                click(ui, PROFILE_AVATAR);
+                click(ui, PROFILE_EMPTY);
+            },
+            |ui| {
+                let data = data(ui);
+                expect(
+                    data.get_profile_open(),
+                    "a click inside the profile closed it",
+                )?;
+                expect(
+                    data.get_profile_member().full_name == "Lena Mironova",
+                    "wrong member",
+                )?;
+                expect(
+                    data.get_side_panel() == SidePanel::Thread,
+                    "the thread went away",
+                )
+            },
+        ),
+        scene("11-escape-closes-profile", press_escape, |ui| {
             let data = data(ui);
             expect(!data.get_profile_open(), "Esc did not close the profile")?;
             expect(
@@ -435,14 +492,29 @@ fn scenes() -> Vec<Scene> {
                 "Esc closed more than the profile",
             )
         }),
-        scene("11-escape-closes-thread", press_escape, |ui| {
+        scene("12-escape-closes-thread", press_escape, |ui| {
             expect(
                 data(ui).get_side_panel() == SidePanel::None,
                 "Esc did not close the thread",
             )
         }),
+        // The profile goes over the chat alone here, so that the chat is what
+        // lies behind it.
+        wheel_scene(Rc::new(Cell::new(0))),
         scene(
-            "12-members",
+            "14-click-outside-closes-profile",
+            |ui| click(ui, HEADER),
+            |ui| {
+                let data = data(ui);
+                expect(
+                    !data.get_profile_open(),
+                    "a click outside did not close the profile",
+                )?;
+                expect_header(ui, "general", 9)
+            },
+        ),
+        scene(
+            "15-members",
             |ui| actions(ui).invoke_show_members(),
             |ui| {
                 let data = data(ui);
@@ -457,7 +529,7 @@ fn scenes() -> Vec<Scene> {
             },
         ),
         scene(
-            "13-direct-messages",
+            "16-direct-messages",
             |ui| open_chat(ui, "dm-pavel-lena"),
             |ui| {
                 let data = data(ui);
@@ -476,7 +548,7 @@ fn scenes() -> Vec<Scene> {
                 )
             },
         ),
-        scene("14-thread-reply", reply_in_thread, |ui| {
+        scene("17-thread-reply", reply_in_thread, |ui| {
             let data = data(ui);
             expect_header(ui, "general", 9)?;
             expect(
@@ -493,7 +565,7 @@ fn scenes() -> Vec<Scene> {
                 "the log does not know either",
             )
         }),
-        scene("15-reaction-added", add_reaction, |ui| {
+        scene("18-reaction-added", add_reaction, |ui| {
             let message = log_message_matching(ui, |message| message.author_name == "Lena");
             let reaction = message
                 .reactions
@@ -502,7 +574,7 @@ fn scenes() -> Vec<Scene> {
             expect(reaction.emoji == "🚀", "wrong emoji")?;
             expect(reaction.mine, "the reaction is not marked as mine")
         }),
-        scene("16-message-sent", send_to_channel, |ui| {
+        scene("19-message-sent", send_to_channel, |ui| {
             let count = data(ui).get_messages().row_count();
             expect(
                 count == 11,
@@ -510,7 +582,7 @@ fn scenes() -> Vec<Scene> {
             )
         }),
         scene(
-            "17-favorites",
+            "20-favorites",
             |ui| actions(ui).invoke_toggle_favorite("random".into()),
             |ui| {
                 expect(
@@ -519,10 +591,10 @@ fn scenes() -> Vec<Scene> {
                 )
             },
         ),
-        scene("18-minimum-size", open_busy_screen(MINIMUM), |ui| {
+        scene("21-minimum-size", open_busy_screen(MINIMUM), |ui| {
             expect(data(ui).get_profile_open(), "profile closed")
         }),
-        scene("19-qhd", open_busy_screen(QHD), |ui| {
+        scene("22-qhd", open_busy_screen(QHD), |ui| {
             let data = data(ui);
             expect(
                 data.get_side_panel() == SidePanel::Thread,
@@ -533,7 +605,7 @@ fn scenes() -> Vec<Scene> {
             Ok(())
         }),
         scene(
-            "20-own-profile",
+            "23-own-profile",
             |ui| show_profile(ui, "pavel"),
             |ui| {
                 let me = data(ui).get_profile_member();
@@ -542,7 +614,7 @@ fn scenes() -> Vec<Scene> {
             },
         ),
         scene(
-            "21-signed-out",
+            "24-signed-out",
             |ui| {
                 ui.window().set_size(window_size(WIDE));
                 actions(ui).invoke_sign_out();
@@ -556,6 +628,31 @@ fn scenes() -> Vec<Scene> {
             },
         ),
     ]
+}
+
+/// A wheel over the profile must stay there: the chat behind it is not what
+/// the user is scrolling. The picture from before the wheel is taken in the
+/// act, the one after it a tick later.
+fn wheel_scene(log_before: Rc<Cell<u64>>) -> Scene {
+    let after = log_before.clone();
+    Scene {
+        pixels: Some(Box::new(move |shot| {
+            expect(
+                region_hash(shot, LOG) == after.get(),
+                "the wheel over the profile scrolled the chat",
+            )
+        })),
+        ..scene(
+            "13-wheel-stays-in-profile",
+            move |ui| {
+                show_profile(ui, "lena");
+                let shot = ui.window().take_snapshot().expect("snapshot of the window");
+                log_before.set(region_hash(&shot, LOG));
+                wheel(ui, PROFILE_EMPTY, 120.0);
+            },
+            |_| Ok(()),
+        )
+    }
 }
 
 // What the scenes do. Each one is something a user could do by hand.

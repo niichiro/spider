@@ -2,10 +2,11 @@
 //! wiring in `app`.
 
 mod app;
+mod mock_backend;
+mod presenter;
+
 pub mod backend;
-pub mod mock_backend;
 pub mod model;
-pub mod presenter;
 
 pub use app::build;
 pub use backend::{Backend, SignInError};

@@ -1,41 +1,90 @@
 //! Turns domain objects into the structs the UI reads: colors, formatted
 //! times, folded messages and thread summaries all come from here.
 
-use std::collections::HashMap;
-
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use slint::{Color, ModelRc, StyledText, VecModel};
 
+use crate::backend::SignInError;
 use crate::model::{self as domain, Timestamp};
 use crate::{
     AvatarData, Conversation, ConversationKind, Emoji, Member, Message, Presence, Reaction,
     Workspace,
 };
 
+mod time;
+
+use time::{ago, clock, day_label};
+
+/// The reactions the picker offers, each with the label assistive tech reads out.
+const QUICK_REACTIONS: [(&str, &str); 16] = [
+    ("👍", "thumbs up"),
+    ("✅", "check mark"),
+    ("🎉", "party popper"),
+    ("😄", "grinning face"),
+    ("❤️", "red heart"),
+    ("🚀", "rocket"),
+    ("👀", "eyes"),
+    ("🙏", "folded hands"),
+    ("🔥", "fire"),
+    ("😂", "joy"),
+    ("😮", "open mouth"),
+    ("😢", "crying face"),
+    ("💯", "hundred"),
+    ("✨", "sparkles"),
+    ("🙌", "raising hands"),
+    ("🧠", "brain"),
+];
+
 /// Slack folds a message into the one before it when the same author writes
 /// again within this many minutes.
 const FOLD_WINDOW_MINUTES: u64 = 7;
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// How many of the people who replied are shown under the root message.
+const REPLY_AUTHORS_SHOWN: usize = 2;
 
 const UNKNOWN_TINT: Color = Color::from_rgb_u8(0x9a, 0x9a, 0x9a);
 
 fn tint(rgb: u32) -> Color {
     Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+fn unknown_avatar() -> AvatarData {
+    AvatarData {
+        initials: "?".into(),
+        tint: UNKNOWN_TINT,
+    }
+}
+
+/// What the sign-in screen says about an address that was turned away.
+pub fn sign_in_error(error: &SignInError) -> String {
+    match error {
+        SignInError::NotMember { email, workspace } => {
+            format!("Hmm… {email} isn’t a member of {workspace}.")
+        }
+        SignInError::UnknownWorkspace(_) => "That workspace doesn’t exist.".into(),
+        SignInError::InvalidEmail(_) => "That doesn’t look like an email address.".into(),
+    }
+}
+
+/// The entries of the reaction picker.
+pub fn quick_reactions() -> Vec<Emoji> {
+    QUICK_REACTIONS
+        .iter()
+        .map(|(glyph, label)| Emoji {
+            glyph: (*glyph).into(),
+            label: (*label).into(),
+        })
+        .collect()
+}
+
+/// Label of a known emoji for assistive tech, "reaction" for anything else.
+fn reaction_label(emoji: &str) -> &'static str {
+    QUICK_REACTIONS
+        .iter()
+        .find(|(glyph, _)| *glyph == emoji)
+        .map_or("reaction", |(_, label)| label)
 }
 
 pub fn presence(presence: domain::Presence) -> Presence {
@@ -61,13 +110,6 @@ pub fn workspace(workspace: &domain::Workspace) -> Workspace {
     }
 }
 
-pub fn emoji(glyph: &str, label: &str) -> Emoji {
-    Emoji {
-        glyph: glyph.into(),
-        label: label.into(),
-    }
-}
-
 pub fn member(member: &domain::Member, me: &str, now: Timestamp) -> Member {
     Member {
         id: member.id.clone().into(),
@@ -79,6 +121,15 @@ pub fn member(member: &domain::Member, me: &str, now: Timestamp) -> Member {
         presence: presence(member.presence),
         is_me: member.id == me,
         avatar: avatar(member),
+    }
+}
+
+fn reaction(reaction: &domain::Reaction, me: &str) -> Reaction {
+    Reaction {
+        emoji: reaction.emoji.clone().into(),
+        label: reaction_label(&reaction.emoji).into(),
+        count: reaction.user_ids.len() as i32,
+        mine: reaction.user_ids.iter().any(|id| id == me),
     }
 }
 
@@ -96,8 +147,18 @@ pub fn conversation(
             domain::ConversationKind::Channel => ConversationKind::Channel,
             domain::ConversationKind::Direct => ConversationKind::Direct,
         },
-        name: conversation.name.clone().into(),
-        topic: conversation.topic.clone().into(),
+        name: partner
+            .map_or_else(
+                || conversation.name.clone(),
+                |partner| partner.full_name.clone(),
+            )
+            .into(),
+        topic: partner
+            .map_or_else(
+                || conversation.topic.clone(),
+                |partner| partner.title.clone(),
+            )
+            .into(),
         partner_id: conversation.partner_id.clone().unwrap_or_default().into(),
         member_count: conversation.member_ids.len() as i32,
         unread: conversation.unread as i32,
@@ -106,19 +167,13 @@ pub fn conversation(
         favorite: conversation.favorite,
         is_private: conversation.is_private,
         presence: partner.map_or(Presence::Offline, |partner| presence(partner.presence)),
-        avatar: partner.map_or_else(
-            || AvatarData {
-                initials: "?".into(),
-                tint: UNKNOWN_TINT,
-            },
-            avatar,
-        ),
+        avatar: partner.map_or_else(unknown_avatar, avatar),
     }
 }
 
+/// The renderer understands a subset of CommonMark; whatever it rejects is
+/// still shown, as plain text.
 fn markdown(text: &str) -> StyledText {
-    // The renderer understands a subset of CommonMark; whatever it rejects is
-    // still shown, as plain text.
     StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(text))
 }
 
@@ -140,12 +195,13 @@ impl<'a> MessageView<'a> {
 
     /// `previous` is the message shown right before this one in the same list,
     /// `replies` the thread hanging on it; both oldest first.
-    pub fn message(
+    pub fn message<'m>(
         &self,
         message: &domain::Message,
         previous: Option<&domain::Message>,
-        replies: &[domain::Message],
+        replies: impl IntoIterator<Item = &'m domain::Message>,
     ) -> Message {
+        let replies: Vec<&domain::Message> = replies.into_iter().collect();
         let offset = self.me.utc_offset;
         let date = day_label(message.at, offset, self.now);
         let folded = previous.is_some_and(|previous| {
@@ -154,10 +210,6 @@ impl<'a> MessageView<'a> {
                 && previous.at.minutes_until(message.at) <= FOLD_WINDOW_MINUTES
         });
         let author = self.members.get(&message.author_id);
-        let unknown = || AvatarData {
-            initials: "?".into(),
-            tint: UNKNOWN_TINT,
-        };
 
         Message {
             id: message.id.clone().into(),
@@ -165,7 +217,7 @@ impl<'a> MessageView<'a> {
             author_id: message.author_id.clone().into(),
             author_name: author
                 .map_or_else(|| "Unknown".into(), |author| author.name.clone().into()),
-            author: author.map_or_else(unknown, avatar),
+            author: author.map_or_else(unknown_avatar, avatar),
             time: clock(message.at, offset).into(),
             date: date.into(),
             text: markdown(&message.text),
@@ -173,7 +225,7 @@ impl<'a> MessageView<'a> {
             compact: folded,
             reply_count: replies.len() as i32,
             reply_authors: ModelRc::from(Rc::new(VecModel::from(reply_authors(
-                replies,
+                &replies,
                 self.members,
             )))),
             reply_preview: replies
@@ -186,105 +238,26 @@ impl<'a> MessageView<'a> {
                 message
                     .reactions
                     .iter()
-                    .map(|reaction| self.reaction(reaction))
+                    .map(|entry| reaction(entry, &self.me.id))
                     .collect::<Vec<_>>(),
             ))),
         }
     }
-
-    fn reaction(&self, reaction: &domain::Reaction) -> Reaction {
-        Reaction {
-            emoji: reaction.emoji.clone().into(),
-            label: reaction.label.clone().into(),
-            count: reaction.user_ids.len() as i32,
-            mine: reaction.user_ids.iter().any(|id| id == &self.me.id),
-        }
-    }
 }
 
-/// Up to two distinct people who replied, in order of their first reply.
+/// Up to `REPLY_AUTHORS_SHOWN` distinct people who replied, in order of their
+/// first reply.
 fn reply_authors(
-    replies: &[domain::Message],
+    replies: &[&domain::Message],
     members: &HashMap<String, domain::Member>,
 ) -> Vec<AvatarData> {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen = HashSet::new();
     replies
         .iter()
-        .filter(|reply| match seen.contains(&reply.author_id.as_str()) {
-            true => false,
-            false => {
-                seen.push(&reply.author_id);
-                true
-            }
-        })
+        .filter(|reply| seen.insert(reply.author_id.as_str()))
         .filter_map(|reply| members.get(&reply.author_id).map(avatar))
-        .take(2)
+        .take(REPLY_AUTHORS_SHOWN)
         .collect()
-}
-
-/// Seconds of a timestamp shifted by a UTC offset in hours.
-fn local_secs(ts: Timestamp, utc_offset_hours: i32) -> i64 {
-    (ts.as_millis() / 1000) as i64 + i64::from(utc_offset_hours) * 3600
-}
-
-/// (year, month 1-12, day 1-31) from days since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400;
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
-/// "10:24 AM", the way Slack shows message times.
-pub fn clock(ts: Timestamp, utc_offset_hours: i32) -> String {
-    let secs = local_secs(ts, utc_offset_hours).rem_euclid(86_400);
-    let (hour, minute) = (secs / 3600, (secs % 3600) / 60);
-    let part = if hour < 12 { "AM" } else { "PM" };
-    let hour = match hour % 12 {
-        0 => 12,
-        hour => hour,
-    };
-    format!("{hour}:{minute:02} {part}")
-}
-
-/// "Today", "Yesterday", "March 8" or "March 8, 2025".
-pub fn day_label(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String {
-    let day = |ts: Timestamp| local_secs(ts, utc_offset_hours).div_euclid(86_400);
-    if day(ts) == day(now) {
-        return "Today".into();
-    }
-    if day(ts) == day(now.minutes_ago(24 * 60)) {
-        return "Yesterday".into();
-    }
-    let (year, month, date) = civil_from_days(day(ts));
-    let month = MONTHS[(month - 1) as usize];
-    if year == civil_from_days(day(now)).0 {
-        format!("{month} {date}")
-    } else {
-        format!("{month} {date}, {year}")
-    }
-}
-
-/// "just now", "5 minutes ago", "3 hours ago" or "Yesterday at 6:12 PM".
-pub fn ago(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String {
-    match ts.minutes_until(now) {
-        0 => "just now".into(),
-        1 => "a minute ago".into(),
-        minutes @ 2..=59 => format!("{minutes} minutes ago"),
-        60..=119 => "an hour ago".into(),
-        minutes @ 120..=1439 => format!("{} hours ago", minutes / 60),
-        _ => format!(
-            "{} at {}",
-            day_label(ts, utc_offset_hours, now),
-            clock(ts, utc_offset_hours)
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -295,10 +268,6 @@ mod tests {
 
     /// 2026-12-06 10:24:00 UTC.
     const NOW: Timestamp = Timestamp::from_millis(1_796_552_640_000);
-
-    fn later(minutes: u64) -> Timestamp {
-        Timestamp::from_millis(NOW.as_millis() + minutes * 60_000)
-    }
 
     fn member(id: &str, full_name: &str, utc_offset: i32) -> domain::Member {
         domain::Member {
@@ -335,69 +304,24 @@ mod tests {
     }
 
     #[test]
-    fn times_read_like_slack() {
-        assert_eq!(clock(NOW, 0), "10:24 AM");
-        assert_eq!(clock(NOW, 3), "1:24 PM");
-        // Ten days and 10h24m earlier lands on midnight.
-        assert_eq!(clock(NOW.minutes_ago(15_024), 0), "12:00 AM");
-
-        assert_eq!(day_label(NOW, 0, NOW), "Today");
-        assert_eq!(day_label(NOW.minutes_ago(26 * 60), 0, NOW), "Yesterday");
-        assert_eq!(
-            day_label(NOW.minutes_ago(3 * 24 * 60), 0, NOW),
-            "December 3"
-        );
-        assert_eq!(day_label(NOW, 0, later(400 * 24 * 60)), "December 6, 2026");
-
-        assert_eq!(ago(NOW, 0, NOW), "just now");
-        assert_eq!(ago(NOW, 0, later(1)), "a minute ago");
-        assert_eq!(ago(NOW, 0, later(5)), "5 minutes ago");
-        assert_eq!(ago(NOW, 0, later(61)), "an hour ago");
-        assert_eq!(ago(NOW, 0, later(180)), "3 hours ago");
-        assert_eq!(ago(NOW, 0, later(2 * 24 * 60)), "December 6 at 10:24 AM");
-    }
-
-    #[test]
-    fn calendar_dates_convert_both_ways() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_793), (2026, 12, 6));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
-    }
-
-    #[test]
     fn consecutive_messages_of_one_author_fold_within_the_window() {
         let members = members();
         let view = MessageView::new(&members["pavel"], &members, NOW);
         let first = message("m1", "lena", NOW.minutes_ago(10));
 
-        assert!(
+        let row = |id: &str, author: &str, minutes_ago: u64| {
             view.message(
-                &message("m2", "lena", NOW.minutes_ago(5)),
+                &message(id, author, NOW.minutes_ago(minutes_ago)),
                 Some(&first),
-                &[]
+                [],
             )
             .compact
-        );
-        assert!(
-            !view
-                .message(
-                    &message("m3", "lena", NOW.minutes_ago(1)),
-                    Some(&first),
-                    &[]
-                )
-                .compact
-        );
-        assert!(
-            !view
-                .message(
-                    &message("m4", "timur", NOW.minutes_ago(5)),
-                    Some(&first),
-                    &[]
-                )
-                .compact
-        );
+        };
+        assert!(row("m2", "lena", 5));
+        assert!(!row("m3", "lena", 1));
+        assert!(!row("m4", "timur", 5));
         // The first message of a list is never folded.
-        assert!(!view.message(&first, None, &[]).compact);
+        assert!(!view.message(&first, None, []).compact);
     }
 
     #[test]
@@ -406,11 +330,8 @@ mod tests {
         let view = MessageView::new(&members["pavel"], &members, NOW);
 
         let mut root = message("m1", "pavel", NOW.minutes_ago(60));
-        root.reactions.push(domain::Reaction {
-            emoji: "🎉".into(),
-            label: "party popper".into(),
-            user_ids: vec!["pavel".into(), "timur".into()],
-        });
+        root.reactions
+            .push(domain::Reaction::new("🎉", &["pavel", "timur"]));
         let mut first = message("m2", "lena", NOW.minutes_ago(50));
         first.thread_root_id = Some("m1".into());
         let mut second = message("m3", "timur", NOW.minutes_ago(40));
@@ -430,12 +351,13 @@ mod tests {
             row.reply_preview
         );
         let reaction = row.reactions.row_data(0).expect("one reaction");
+        assert_eq!(reaction.label, "party popper");
         assert_eq!((reaction.count, reaction.mine), (2, true));
 
         // Seen by Lena, the same reaction is not hers.
         let lena = MessageView::new(&members["lena"], &members, NOW);
         let reaction = lena
-            .message(&root, None, &[])
+            .message(&root, None, [])
             .reactions
             .row_data(0)
             .expect("one reaction");

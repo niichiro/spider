@@ -655,7 +655,7 @@ rustdoc: https://docs.slint.dev/latest/docs/rust/slint/
 
 ## Синтетический ввод и снимки окна на практике (1.19.1, winit)
 
-Проверено в `examples/screenshots.rs` проекта spider — без настоящей мыши и клавиатуры.
+Проверено в `examples/screenshots/` проекта spider — без настоящей мыши и клавиатуры.
 
 - `window.dispatch_event(WindowEvent::PointerMoved { position })`, `PointerPressed { position, button: PointerEventButton::Left }`, `PointerReleased { .. }`. Координаты логические: `LogicalPosition::new(x, y)`, тип не дженерик. Клик — `Moved`, `Pressed`, `Released` в одной точке: доходит до `TouchArea`, `clicked` срабатывает. `dispatch_event_with_result` возвращает `Ok(Accepted | Rejected)`.
 - Клавиши: `KeyPressed` / `KeyReleased { text }`; Enter — `Key::Return`, синонима `Enter` нет.

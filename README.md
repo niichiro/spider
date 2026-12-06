@@ -75,11 +75,14 @@ state.slint      global AppData (состояние) и global Actions (наме
 
 | Файл | Назначение |
 | --- | --- |
-| `src/model.rs` | `Workspace`, `Member`, `Conversation`, `Message`, `Reaction`, `Session` |
-| `src/backend.rs` | `Backend`: вход, списки чатов, история, треды, отправка, реакции, флаги |
-| `src/mock_backend.rs` | мок-бэкенд: пространства, доступы, каналы, журнал сообщений |
-| `src/app.rs` | варианты использования и связка с окном |
-| `src/presenter.rs` | представление для UI: сворачивание сообщений, сводки тредов, время, Markdown |
+| `src/model.rs` | доменные типы (`Workspace`, `Member`, `Conversation`, `Message`, `Reaction`, `Session`) и логика, не зависящая от бэкенда: `Message::toggle_reaction` |
+| `src/backend.rs` | `Backend`: вход, списки чатов, история, треды, отправка, реакции, настройки |
+| `src/mock_backend.rs` | мок-бэкенд в памяти: доступ по членству в пространстве, непрочитанное, упоминания |
+| `src/mock_backend/seed.rs` | заготовленные данные: участники, пространства, чаты, журнал сообщений |
+| `src/mock_backend/tests.rs` | тесты мок-бэкенда |
+| `src/app.rs` | `Client`: варианты использования и связка с окном |
+| `src/presenter.rs` | представление для UI: сворачивание сообщений, сводки тредов, палитра реакций, Markdown |
+| `src/presenter/time.rs` | часы и календарь: «10:24 AM», «Yesterday», «5 minutes ago» |
 | `ui/app.slint` | окно: экран входа или рабочая область, слой профиля |
 | `ui/theme.slint` | палитра и размеры в духе Slack |
 | `ui/model.slint`, `ui/state.slint` | формы данных, интерфейс `AppData` / `Actions` |
@@ -89,14 +92,16 @@ state.slint      global AppData (состояние) и global Actions (наме
 | `ui/components/thread-panel.slint`, `members-panel.slint`, `side-panel.slint` | боковая панель: тред или участники |
 | `ui/components/profile-panel.slint` | профиль — слой поверх правой части окна |
 | `ui/components/sidebar.slint`, `sign-in.slint` | список чатов, экран входа |
+| `examples/screenshots/main.rs` | инструмент прогона: таймер, ввод мышью и клавиатурой, снимки и проверка пикселей |
+| `examples/screenshots/scenes.rs` | сценарий: что делается в каждой сцене и что должно быть верно |
 
 Чтобы заменить мок на настоящий бэкенд, нужна реализация `Backend`; контроллер и интерфейс не меняются.
 
 ## Проверка
 
 ```sh
-cargo test                       # 16 юнит-тестов: мок-бэкенд и presenter
-cargo clippy --all-targets
+cargo test                       # 18 юнит-тестов: модель, мок-бэкенд, presenter
+cargo clippy --all-targets -- -D warnings
 cargo run --example screenshots  # 24 сцены, PNG в target/screenshots
 ```
 

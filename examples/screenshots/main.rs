@@ -2,10 +2,12 @@
 //! checks the state after every step and saves a PNG of each screen:
 //!
 //! ```text
-//! cargo run --example screenshots -- [output-dir] [--until 05-reaction-picker]
+//! cargo run --example screenshots -- [output-dir] [--until 05-reaction-picker] [--from 40-dm-sending]
 //! ```
 //!
-//! The default output directory is `target/screenshots`. Every scene drives
+//! The default output directory is `target/screenshots`. `--until` stops
+//! after a scene, `--from` starts at one: the scenes before it do not run, so
+//! a scene that is to start a run has to set up its own state. Every scene drives
 //! the UI through the same `Actions` callbacks, key presses and pointer events
 //! a user has, so a failing check means the wiring broke, and a check that
 //! passes with a wrong picture means the layout did. The scenes themselves
@@ -77,6 +79,10 @@ struct Scene {
     /// effects and popups.
     pixels: Option<Pixels>,
     timing: Timing,
+    /// How long the scene is given to develop before the picture is taken,
+    /// on top of the tick the animations get: for what happens on its own,
+    /// like a message being read.
+    wait: Duration,
 }
 
 fn scene(
@@ -90,7 +96,14 @@ fn scene(
         check: Box::new(check),
         pixels: None,
         timing: Timing::Settled,
+        wait: Duration::ZERO,
     }
+}
+
+/// The scene, given `millis` to develop before it is looked at.
+fn waiting(mut scene: Scene, millis: u64) -> Scene {
+    scene.wait = Duration::from_millis(millis);
+    scene
 }
 
 /// A scene that judges the picture as well as the state.
@@ -114,6 +127,8 @@ struct Run {
     scenes: Vec<Scene>,
     index: usize,
     step: Step,
+    /// When the scene that was acted on is to be looked at.
+    ready_at: Instant,
     out: PathBuf,
     until: Option<String>,
     started: Instant,
@@ -142,9 +157,13 @@ impl Run {
                 self.index += 1;
             } else {
                 self.step = Step::Look;
+                self.ready_at = Instant::now() + scene.wait;
                 return;
             }
         } else {
+            if Instant::now() < self.ready_at {
+                return;
+            }
             if scene.timing == Timing::Repeated {
                 (scene.act)(&ui);
             }
@@ -179,7 +198,7 @@ fn look(scene: &Scene, ui: &AppWindow, out: &Path, until: Option<&str>) {
 }
 
 fn main() {
-    let (out, until) = arguments();
+    let (out, until, from) = arguments();
     std::fs::create_dir_all(&out).expect("create the output directory");
 
     let ui = spider::build(Box::new(MockBackend::new())).expect("the window to come up");
@@ -189,30 +208,46 @@ fn main() {
     let mut run = Run {
         ui: ui.as_weak(),
         scenes: scenes::all(),
-        index: 0,
+        index: from,
         step: Step::Act,
+        ready_at: Instant::now(),
         out,
         until,
         started: Instant::now(),
     };
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, TICK, move || run.tick());
+    timer.start(slint::TimerMode::Repeated, TICK, move || {
+        // A panic inside the event loop would leave the window on screen.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.tick())).is_err() {
+            std::process::exit(1);
+        }
+    });
     ui.run().unwrap();
 }
 
-/// The output directory and, optionally, the name of the scene to stop after.
-fn arguments() -> (PathBuf, Option<String>) {
+/// The output directory, and optionally the scenes to stop after and to
+/// start at.
+fn arguments() -> (PathBuf, Option<String>, usize) {
     let mut out = PathBuf::from("target/screenshots");
     let mut until = None;
+    let mut from = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--until" {
             until = args.next();
+        } else if arg == "--from" {
+            from = args.next();
         } else {
             out = PathBuf::from(arg);
         }
     }
-    (out, until)
+    let from = from.map_or(0, |name| {
+        scenes::all()
+            .iter()
+            .position(|scene| scene.name == name)
+            .unwrap_or_else(|| panic!("no scene named {name}"))
+    });
+    (out, until, from)
 }
 
 fn window_size(size: Point) -> WindowSize {

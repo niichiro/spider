@@ -21,6 +21,9 @@ export global AppData {
     in-out property <string> active-conversation-id;
     in property <Conversation> active-conversation;
     in property <[Message]> messages;
+    // Who is typing in the open chat, or in the open thread, as one line. Empty when nobody is.
+    in property <string> typing;
+    in property <string> thread-typing;
 
     in property <[Emoji]> quick-reactions;
 
@@ -49,6 +52,8 @@ export global Actions {
     callback toggle-favorite(id: string);
     callback toggle-muted(id: string);
     callback send-message(conversation-id: string, thread-root-id: string, text: string);
+    // The composer of the chat, or of the thread hanging on `thread-root-id`, got text in it, or lost the last of it.
+    callback set-typing(conversation-id: string, thread-root-id: string, typing: bool);
     callback toggle-reaction(message-id: string, emoji: string);
     callback show-thread(root-id: string);
     callback show-members();

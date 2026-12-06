@@ -40,7 +40,32 @@ pub trait Backend {
     /// Reading a chat is also where the next session resumes.
     fn mark_read(&mut self, user_id: &str, conversation_id: &str);
 
-    /// Every message of the chat, thread replies included, oldest first.
+    /// Reading a thread leaves the rest of the chat as it was.
+    fn mark_thread_read(&mut self, user_id: &str, root_id: &str);
+
+    /// Gives the server time: what was sent is delivered, read and answered.
+    /// The client calls it as long as it is open.
+    fn sync(&mut self);
+
+    /// Who is typing in the chat, or in the thread, other than `user_id`.
+    fn typing(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        thread_root_id: Option<&str>,
+    ) -> Vec<Member>;
+
+    /// Tells the others whether `user_id` is typing there.
+    fn set_typing(
+        &mut self,
+        user_id: &str,
+        conversation_id: &str,
+        thread_root_id: Option<&str>,
+        typing: bool,
+    );
+
+    /// Every message of the chat, thread replies included, oldest first, with
+    /// who has read each one filled in.
     fn history(&self, conversation_id: &str) -> Vec<Message>;
 
     /// The replies of a thread, oldest first.
@@ -48,8 +73,13 @@ pub trait Backend {
 
     fn message(&self, id: &str) -> Option<Message>;
 
+    /// The replies of the thread that `user_id` has not read. Only who takes
+    /// part in the thread gets its new replies counted.
+    fn unread_replies(&self, user_id: &str, root_id: &str) -> u32;
+
     /// Posts `text` as `author_id`, in the chat or as a reply in the thread
-    /// hanging on `thread_root_id`.
+    /// hanging on `thread_root_id`. What comes back is still on its way:
+    /// `delivered_at` is `None` until the server takes the message.
     fn send(
         &mut self,
         conversation_id: &str,

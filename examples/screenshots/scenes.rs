@@ -7,11 +7,11 @@ use std::rc::Rc;
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, SharedString, StyledText};
 
-use spider::{Actions, AppData, AppWindow, Message, SidePanel, Typing};
+use spider::{Actions, AppData, AppWindow, Conversation, Delivery, Message, SidePanel, Typing};
 
 use super::{
     MINIMUM, Point, QHD, Region, Scene, Timing, WIDE, click, dark_pixels, drag, hover, pixels_of,
-    press, press_escape, region_hash, scene, scene_shown, type_text, wheel, window_size,
+    press, press_escape, region_hash, scene, scene_shown, type_text, waiting, wheel, window_size,
 };
 
 const WORKSPACE: &str = "artek-2026";
@@ -19,15 +19,15 @@ const WORKSPACE: &str = "artek-2026";
 // Where things are in the WIDE window while #general is open on its own and
 // scrolled to the end.
 /// Somewhere on the text of the last message of the log, a folded one.
-const LAST_MESSAGE: Point = (520.0, 676.0);
+const LAST_MESSAGE: Point = (520.0, 660.0);
 /// The "Add reaction" button of the toolbar that shows up in that message.
-const TOOLBAR_REACTION: Point = (1180.0, 674.0);
+const TOOLBAR_REACTION: Point = (1180.0, 658.0);
 /// The top of the toolbar: the icon of its first button.
-const TOOLBAR_EDGE: Region = (1170, 662, 50, 8);
+const TOOLBAR_EDGE: Region = (1170, 646, 50, 8);
 /// A strip of the composer that the reaction picker covers when it is open.
-const PICKER_AREA: Region = (1100, 730, 100, 12);
+const PICKER_AREA: Region = (1100, 714, 100, 12);
 /// The first emoji of the picker, and the emoji on it.
-const PICKER_FIRST_EMOJI: Point = (1046.0, 740.0);
+const PICKER_FIRST_EMOJI: Point = (1046.0, 724.0);
 const FIRST_EMOJI: &str = "👍";
 /// A neutral spot to park the pointer: the header of the chat.
 const HEADER: Point = (700.0, 25.0);
@@ -39,7 +39,7 @@ const PROFILE_AVATAR: Point = (976.0, 105.0);
 /// The profile under its fields: bare background inside its scroll area.
 const PROFILE_EMPTY: Point = (1100.0, 600.0);
 /// The log of the chat, clear of the profile's shadow and of the scrollbar.
-const LOG: Region = (300, 60, 590, 620);
+const LOG: Region = (300, 60, 590, 616);
 /// Two lines of a mouse wheel, at the 60 logical pixels a line that the
 /// platform backend reports.
 const WHEEL_STEP: f32 = 2.0 * 60.0;
@@ -62,9 +62,9 @@ const MENTION_ONE_ROW: Region = (252, 669, 278, 38);
 /// Lena's row in the list over the composer of the thread panel: the second one.
 const THREAD_ROW_LENA: Point = (1060.0, 550.0);
 /// The text of a message folded under the last one of the log.
-const SENT_TEXT: Region = (302, 672, 200, 16);
-const SENT_TEXT_START: Point = (303.0, 679.0);
-const SENT_TEXT_END: Point = (440.0, 679.0);
+const SENT_TEXT: Region = (302, 656, 200, 16);
+const SENT_TEXT_START: Point = (303.0, 663.0);
+const SENT_TEXT_END: Point = (440.0, 663.0);
 /// The text of the reply the tool adds to the thread, folded under the last
 /// seeded one. The thread is short, so it sits where it was written, not at
 /// the bottom.
@@ -84,6 +84,21 @@ const ACCENT: u32 = 0x1264a3;
 const HIGHLIGHT: u32 = 0xe8f5fa;
 /// The accent at 30% over white: the background of selected text.
 const SELECTION: u32 = 0xb8d0e3;
+/// White: the badges of the sidebar.
+const WHITE: u32 = 0xffffff;
+
+// Where things are in the WIDE window while a chat is open on its own, for
+// what the backend does on its own once given time.
+/// The right edge of the log from below the date rule on: where the status
+/// of my own messages sits, and nothing else.
+const STATUS_EDGE: Region = (1240, 84, 22, 600);
+/// The line of who is typing, under the log of the chat at its left. Nothing
+/// else is ever written there.
+const TYPING_NOTICE: Region = (252, 682, 160, 17);
+/// The badge of the unread reply under the last message of #eng.
+const THREAD_BADGE: Region = (496, 348, 98, 20);
+/// The badge of the direct chat with Lena, the second of the list.
+const LENA_BADGE: Region = (200, 349, 22, 18);
 
 pub fn all() -> Vec<Scene> {
     let mut scenes = vec![
@@ -380,20 +395,7 @@ pub fn all() -> Vec<Scene> {
         ),
     ];
     scenes.extend(typing_scenes());
-    scenes.push(scene(
-        "39-signed-out",
-        |ui| {
-            ui.window().set_size(window_size(WIDE));
-            actions(ui).invoke_sign_out();
-        },
-        |ui| {
-            expect(!data(ui).get_signed_in(), "still signed in")?;
-            expect(
-                data(ui).get_messages().row_count() == 0,
-                "the log outlived the session",
-            )
-        },
-    ));
+    scenes.extend(delivery_scenes());
     scenes
 }
 
@@ -715,6 +717,11 @@ fn expect_sent(ui: &AppWindow, rows: usize, text: Option<&str>) -> Result<(), St
 
 /// `text`, which starts with a mention, with that mention marked as the
 /// presenter marks one: in the accent of the theme.
+/// `text` the way the presenter shows it when nothing in it is marked.
+fn plain(text: &str) -> StyledText {
+    StyledText::from_markdown(text).expect("plain text parses")
+}
+
 fn marked(text: &str) -> StyledText {
     let (mention, rest) = text.split_once(' ').expect("a mention and words after it");
     StyledText::from_markdown(&format!("<font color=\"#1264a3\">{mention}</font> {rest}"))
@@ -744,6 +751,425 @@ fn wheel_over_profile() -> Scene {
         },
         Timing::Settled,
     )
+}
+
+/// What the backend does on its own once given time: a message of mine is
+/// taken, read and answered; who was addressed types; a thread gets a badge
+/// for its new reply; and eleven unread messages show as "9+". The scenes
+/// before them do not have to have run.
+fn delivery_scenes() -> Vec<Scene> {
+    // The checks the log showed before anything was sent, and once the
+    // single check came.
+    let checks_before = Rc::new(Cell::new(0));
+    let single_check = Rc::new(Cell::new(0));
+    // Two seconds in, the message is taken and its reader is typing; half a
+    // second more and it is read; the answer comes at four.
+    const SENT: u64 = 2000;
+    const READ: u64 = 750;
+    const ANSWERED: u64 = 1250;
+    // ...and from the typing on, without a read in between.
+    const ANSWERED_AGAIN: u64 = 2250;
+    vec![
+        scene(
+            "39-back-as-pavel",
+            |ui| sign_in(ui, "pavel@artek.example"),
+            |ui| {
+                let data = data(ui);
+                expect(data.get_signed_in(), "not signed in")?;
+                expect(data.get_me().name == "Pavel", "in as somebody else")?;
+                // What the scenes before this one wrote there is not held against it.
+                expect(
+                    data.get_active_conversation_id() == "general"
+                        && data.get_messages().row_count() >= 10,
+                    "not in #general as it was seeded",
+                )
+            },
+        ),
+        scene_shown(
+            "40-dm-sending",
+            {
+                let checks_before = checks_before.clone();
+                move |ui| {
+                    open_chat(ui, "dm-pavel-timur");
+                    // The messages of mine that are already in the chat carry
+                    // their checks: what counts is what comes on top.
+                    let shot = ui.window().take_snapshot().expect("snapshot of the window");
+                    checks_before.set(pixels_of(&shot, STATUS_EDGE, ACCENT));
+                    actions(ui).invoke_send_message(
+                        "dm-pavel-timur".into(),
+                        "".into(),
+                        "Could you look at this?".into(),
+                    );
+                }
+            },
+            |ui| {
+                let last = last_message(ui);
+                expect(
+                    last.author_name == "Pavel",
+                    "the message did not reach the log",
+                )?;
+                expect_header(ui, "dm-pavel-timur", 2)?;
+                expect(
+                    last.delivery == Delivery::Sending,
+                    "a message on its way is not shown as sending",
+                )?;
+                expect(
+                    data(ui).get_typing() == "",
+                    "somebody types before the message reached them",
+                )
+            },
+            {
+                let checks_before = checks_before.clone();
+                move |shot| {
+                    expect(
+                        pixels_of(shot, STATUS_EDGE, ACCENT) == checks_before.get(),
+                        "a message on its way already shows a check",
+                    )?;
+                    expect(
+                        dark_pixels(shot, TYPING_NOTICE) == 0,
+                        "somebody is shown typing before the message reached them",
+                    )
+                }
+            },
+            Timing::Immediate,
+        ),
+        waiting(
+            scene_shown(
+                "41-dm-sent-typing",
+                |_| {},
+                |ui| {
+                    expect(
+                        last_message(ui).delivery == Delivery::Sent,
+                        "a message that was taken is not shown as sent",
+                    )?;
+                    expect(
+                        data(ui).get_typing() == "Timur is typing…",
+                        "the host does not know that Timur is typing",
+                    )
+                },
+                {
+                    let single_check = single_check.clone();
+                    let checks_before = checks_before.clone();
+                    move |shot| {
+                        let ink = pixels_of(shot, STATUS_EDGE, ACCENT);
+                        expect(ink > checks_before.get(), "a sent message shows no check")?;
+                        single_check.set(ink);
+                        expect(
+                            dark_pixels(shot, TYPING_NOTICE) > 30,
+                            "the messages do not say that Timur is typing",
+                        )
+                    }
+                },
+                Timing::Settled,
+            ),
+            SENT,
+        ),
+        waiting(
+            scene_shown(
+                "42-dm-read",
+                |_| {},
+                |ui| {
+                    expect(
+                        last_message(ui).delivery == Delivery::Read,
+                        "a message Timur read is not shown as read",
+                    )?;
+                    expect(
+                        data(ui).get_typing() == "Timur is typing…",
+                        "Timur stopped typing before his answer came",
+                    )
+                },
+                {
+                    let single_check = single_check.clone();
+                    move |shot| {
+                        expect(
+                            pixels_of(shot, STATUS_EDGE, ACCENT) > single_check.get(),
+                            "the second check of a read message is missing",
+                        )
+                    }
+                },
+                Timing::Settled,
+            ),
+            READ,
+        ),
+        waiting(
+            scene_shown(
+                "43-dm-answered",
+                |_| {},
+                |ui| {
+                    expect(
+                        last_message(ui).author_name == "Timur",
+                        "Timur did not answer",
+                    )?;
+                    expect(data(ui).get_typing() == "", "Timur is still typing")?;
+                    expect(
+                        data(ui).get_messages().row_count() == 4,
+                        "the answer is not a message of the chat",
+                    )?;
+                    // The chat is open, so the answer is read as it comes.
+                    let chat = direct(ui, "Timur Aliyev")?;
+                    expect(
+                        !chat.unread && chat.badge.is_empty(),
+                        "the answer that came into the open chat counts as unread",
+                    )
+                },
+                |shot| {
+                    expect(
+                        dark_pixels(shot, TYPING_NOTICE) == 0,
+                        "the typing notice did not go",
+                    )
+                },
+                Timing::Settled,
+            ),
+            ANSWERED,
+        ),
+        waiting(
+            scene_shown(
+                "44-channel-mentioned-sent",
+                |ui| {
+                    open_chat(ui, "eng");
+                    actions(ui).invoke_send_message(
+                        "eng".into(),
+                        "".into(),
+                        "@timur could you review this?".into(),
+                    );
+                },
+                |ui| {
+                    expect_header(ui, "eng", 3)?;
+                    let last = last_message(ui);
+                    expect(last.delivery == Delivery::Sent, "not shown as sent")?;
+                    expect(
+                        last.unread_replies == 0,
+                        "the thread shows replies before any came",
+                    )?;
+                    expect(
+                        data(ui).get_typing() == "",
+                        "who was addressed types in the channel, not in its thread",
+                    )
+                },
+                |shot| {
+                    expect(
+                        pixels_of(shot, THREAD_BADGE, HIGHLIGHT) == 0,
+                        "the thread is badged before any reply came",
+                    )
+                },
+                Timing::Settled,
+            ),
+            SENT,
+        ),
+        waiting(
+            scene_shown(
+                "45-channel-read",
+                |_| {},
+                |ui| {
+                    expect(
+                        last_message(ui).delivery == Delivery::Read,
+                        "a channel message both members read is not shown as read",
+                    )
+                },
+                |shot| {
+                    expect(
+                        pixels_of(shot, THREAD_BADGE, HIGHLIGHT) == 0,
+                        "the thread is badged before the answer came",
+                    )
+                },
+                Timing::Settled,
+            ),
+            READ,
+        ),
+        waiting(
+            scene_shown(
+                "46-thread-badge",
+                |_| {},
+                |ui| {
+                    let last = last_message(ui);
+                    expect(last.reply_count == 1, "Timur did not answer in the thread")?;
+                    expect(last.unread_replies == 1, "the new reply is not badged")?;
+                    expect(data(ui).get_typing() == "", "Timur is still typing")?;
+                    let eng = channel(ui, "eng")?;
+                    expect(
+                        !eng.unread && eng.badge.is_empty(),
+                        "a reply in a thread counts as unread in the channel",
+                    )
+                },
+                |shot| {
+                    expect(
+                        pixels_of(shot, THREAD_BADGE, HIGHLIGHT) > 800,
+                        "the badge of the unread reply is not on screen",
+                    )
+                },
+                Timing::Settled,
+            ),
+            ANSWERED,
+        ),
+        scene_shown(
+            "47-thread-opened-clears-badge",
+            |ui| actions(ui).invoke_show_thread(last_message(ui).id),
+            |ui| {
+                let data = data(ui);
+                expect(
+                    data.get_side_panel() == SidePanel::Thread,
+                    "no thread panel",
+                )?;
+                let replies = data.get_thread_replies();
+                expect(replies.row_count() == 1, "the reply is not in the thread")?;
+                let reply = replies.row_data(0).expect("the reply");
+                expect(reply.author_name == "Timur", "somebody else replied")?;
+                expect(
+                    last_message(ui).unread_replies == 0,
+                    "the badge stayed on a thread that is open",
+                )
+            },
+            |shot| {
+                expect(
+                    pixels_of(shot, THREAD_BADGE, HIGHLIGHT) == 0,
+                    "the badge of the reply is still on screen",
+                )
+            },
+            Timing::Settled,
+        ),
+        waiting(
+            scene(
+                "48-thread-mention-typing",
+                |ui| {
+                    let root = last_message(ui).id;
+                    actions(ui).invoke_send_message(
+                        "eng".into(),
+                        root,
+                        "@timur could you look again?".into(),
+                    );
+                },
+                |ui| {
+                    let data = data(ui);
+                    expect(
+                        data.get_thread_typing() == "Timur is replying…",
+                        "the thread does not say that Timur is replying",
+                    )?;
+                    expect(
+                        data.get_typing() == "",
+                        "a reply being typed shows in the channel",
+                    )?;
+                    expect(
+                        data.get_thread_replies().row_count() == 2,
+                        "the reply is not in the thread",
+                    )
+                },
+            ),
+            SENT,
+        ),
+        waiting(
+            scene(
+                "49-thread-answered",
+                |_| {},
+                |ui| {
+                    let data = data(ui);
+                    expect(data.get_thread_typing() == "", "Timur is still replying")?;
+                    let replies = data.get_thread_replies();
+                    expect(
+                        replies.row_count() == 3,
+                        "Timur did not answer in the thread",
+                    )?;
+                    let last = replies.row_data(2).expect("a third reply");
+                    expect(last.author_name == "Timur", "somebody else replied")?;
+                    // The thread is open: its new reply is read as it comes.
+                    expect(
+                        last_message(ui).unread_replies == 0,
+                        "the reply that came into the open thread is badged",
+                    )
+                },
+            ),
+            ANSWERED_AGAIN,
+        ),
+        scene(
+            "50-ten-unread-as-lena",
+            |ui| {
+                actions(ui).invoke_sign_out();
+                sign_in(ui, "lena@artek.example");
+                open_chat(ui, "dm-pavel-lena");
+                for line in 1..=10 {
+                    actions(ui).invoke_send_message(
+                        "dm-pavel-lena".into(),
+                        "".into(),
+                        format!("Line {line} of the list").into(),
+                    );
+                }
+            },
+            |ui| {
+                expect(data(ui).get_me().name == "Lena", "not in as Lena")?;
+                let chat = direct(ui, "Pavel Sorokin")?;
+                expect(
+                    !chat.unread && chat.badge.is_empty(),
+                    "my own messages count as unread for me",
+                )
+            },
+        ),
+        scene_shown(
+            "51-unread-nine-plus",
+            |ui| {
+                actions(ui).invoke_sign_out();
+                sign_in(ui, "pavel@artek.example");
+            },
+            |ui| {
+                // The seeded one and the ten Lena wrote.
+                let lena = direct(ui, "Lena Mironova")?;
+                expect(lena.unread, "the direct chat with Lena is not in bold")?;
+                expect(lena.badge == "9+", "eleven unread do not show as 9+")?;
+                let denis = direct(ui, "Denis Orlov")?;
+                expect(
+                    !denis.unread && denis.badge.is_empty(),
+                    "a chat nothing came into shows a badge",
+                )?;
+                expect(
+                    channel(ui, "random")?.badge == "1",
+                    "the mention of #random is lost",
+                )?;
+                let general = channel(ui, "general")?;
+                expect(
+                    !general.unread && general.badge.is_empty(),
+                    "a channel with no mention and nothing new is not plain",
+                )
+            },
+            |shot| {
+                expect(
+                    pixels_of(shot, LENA_BADGE, WHITE) > 100,
+                    "the badge is not where the direct chat with Lena is",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene(
+            "52-unread-opened",
+            |ui| open_chat(ui, "dm-pavel-lena"),
+            |ui| {
+                let chat = direct(ui, "Lena Mironova")?;
+                expect(
+                    !chat.unread && chat.badge.is_empty(),
+                    "the badge stayed on a chat that was opened",
+                )?;
+                expect(
+                    data(ui).get_messages().row_count() == 14,
+                    "not all ten messages reached the chat",
+                )?;
+                expect(
+                    last_message(ui).text == plain("Line 10 of the list"),
+                    "the last of the ten is not the last message",
+                )
+            },
+        ),
+        scene(
+            "53-signed-out",
+            |ui| {
+                ui.window().set_size(window_size(WIDE));
+                actions(ui).invoke_sign_out();
+            },
+            |ui| {
+                expect(!data(ui).get_signed_in(), "still signed in")?;
+                expect(
+                    data(ui).get_messages().row_count() == 0,
+                    "the log outlived the session",
+                )
+            },
+        ),
+    ]
 }
 
 // What the scenes do. Each one is something a user could do by hand.
@@ -827,6 +1253,24 @@ fn expect_profile_over_thread(ui: &AppWindow) -> Result<(), String> {
 
 fn data(ui: &AppWindow) -> AppData<'_> {
     ui.global::<AppData>()
+}
+
+/// The direct chat with `name`, as the sidebar lists it.
+fn direct(ui: &AppWindow, name: &str) -> Result<Conversation, String> {
+    data(ui)
+        .get_directs()
+        .iter()
+        .find(|chat| chat.name == name)
+        .ok_or_else(|| format!("no direct chat is listed as {name:?}"))
+}
+
+/// The channel of that name, as the sidebar lists it.
+fn channel(ui: &AppWindow, name: &str) -> Result<Conversation, String> {
+    data(ui)
+        .get_channels()
+        .iter()
+        .find(|chat| chat.name == name)
+        .ok_or_else(|| format!("no channel is listed as {name:?}"))
 }
 
 fn actions(ui: &AppWindow) -> Actions<'_> {

@@ -7,6 +7,7 @@ import { Composer } from "composer.slint";
 import { DateDivider, MessageItem } from "message.slint";
 import { Rule, VerticalRule } from "rule.slint";
 import { StickyScroll } from "sticky-scroll.slint";
+import { TypingNotice } from "typing-notice.slint";
 
 // Icon with a count or a label, for the actions on the right of the header.
 component HeaderButton inherits Rectangle {
@@ -145,88 +146,100 @@ export component ChatView inherits Rectangle {
         ChatHeader { }
         Rule { }
 
-        Rectangle {
+        // The messages, and under them the line of who is typing. The line
+        // belongs to the messages, but lives outside the log: it never covers
+        // a message, and it keeps its place while nobody types, so that the
+        // log above does not jump.
+        VerticalLayout {
             vertical-stretch: 1;
+            padding: 0px;
+            spacing: 0px;
 
-            log := StickyScroll {
-                VerticalLayout {
-                    padding-top: 4px;
-                    padding-bottom: 12px;
-                    spacing: 0px;
+            Rectangle {
+                vertical-stretch: 1;
 
-                    if AppData.active-conversation-id == "": VerticalLayout {
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        padding-top: 24px;
-                        Text {
-                            text: "Choose a conversation on the left, or start one from a member's profile.";
-                            color: Theme.text-secondary;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    for msg[index] in AppData.messages: VerticalLayout {
-                        padding: 0px;
+                log := StickyScroll {
+                    VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 6px;
                         spacing: 0px;
 
-                        if index == 0 || AppData.messages[index - 1].date != msg.date: DateDivider {
-                            date: msg.date;
+                        if AppData.active-conversation-id == "": VerticalLayout {
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-top: 24px;
+                            Text {
+                                text: "Choose a conversation on the left, or start one from a member's profile.";
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
                         }
-                        MessageItem {
-                            message: msg;
-                            threads-enabled: AppData.active-conversation.kind == ConversationKind.channel;
-                            toggle-reaction(id, emoji) => { Actions.toggle-reaction(id, emoji); }
-                            open-thread(id) => { Actions.show-thread(id); }
-                            show-profile(id) => { Actions.show-profile(id); }
+
+                        for msg[index] in AppData.messages: VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            if index == 0 || AppData.messages[index - 1].date != msg.date: DateDivider {
+                                date: msg.date;
+                            }
+                            MessageItem {
+                                message: msg;
+                                threads-enabled: AppData.active-conversation.kind == ConversationKind.channel;
+                                toggle-reaction(id, emoji) => { Actions.toggle-reaction(id, emoji); }
+                                open-thread(id) => { Actions.show-thread(id); }
+                                show-profile(id) => { Actions.show-profile(id); }
+                            }
+                        }
+                    }
+                }
+
+                // Shown when the user scrolled away from the newest messages.
+                if !log.follow-tail: Rectangle {
+                    x: parent.width - self.width - 20px;
+                    y: parent.height - self.height - 12px;
+                    width: jump.preferred-width;
+                    height: 32px;
+                    border-radius: Theme.radius-lg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.bg;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-offset-y: 1px;
+                    drop-shadow-color: Theme.shadow-raised;
+
+                    accessible-role: button;
+                    accessible-label: "Jump to the latest message";
+
+                    jump-tap := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { log.resume-following(); }
+                    }
+                    jump := HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+
+                        Image {
+                            source: Icons.chevron-down;
+                            width: Theme.icon-size-small;
+                            height: Theme.icon-size-small;
+                            colorize: Theme.accent;
+                            accessible-role: none;
+                        }
+                        Text {
+                            text: "New messages";
+                            color: Theme.accent;
+                            font-size: Theme.font-label;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            accessible-role: none;
                         }
                     }
                 }
             }
 
-            // Shown when the user scrolled away from the newest messages.
-            if !log.follow-tail: Rectangle {
-                x: parent.width - self.width - 20px;
-                y: parent.height - self.height - 12px;
-                width: jump.preferred-width;
-                height: 32px;
-                border-radius: Theme.radius-lg;
-                border-width: 1px;
-                border-color: Theme.border;
-                background: Theme.bg;
-                drop-shadow-blur: 8px;
-                drop-shadow-offset-y: 1px;
-                drop-shadow-color: Theme.shadow-raised;
-
-                accessible-role: button;
-                accessible-label: "Jump to the latest message";
-
-                jump-tap := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { log.resume-following(); }
-                }
-                jump := HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 6px;
-                    cross-axis-alignment: center;
-
-                    Image {
-                        source: Icons.chevron-down;
-                        width: Theme.icon-size-small;
-                        height: Theme.icon-size-small;
-                        colorize: Theme.accent;
-                        accessible-role: none;
-                    }
-                    Text {
-                        text: "New messages";
-                        color: Theme.accent;
-                        font-size: Theme.font-label;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-                }
-            }
+            TypingNotice { typing: AppData.typing; }
         }
 
         Rule { }

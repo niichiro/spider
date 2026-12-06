@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Message } from "../model.slint";
+import { Delivery, Message } from "../model.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton } from "icon-button.slint";
 import { ReactionChip, ReactionPicker } from "reaction.slint";
@@ -82,6 +82,20 @@ component ThreadFooter inherits Rectangle {
             overflow: elide;
             accessible-role: none;
         }
+        if root.message.unread-replies > 0: Rectangle {
+            width: unread.preferred-width + 12px;
+            height: 18px;
+            border-radius: 9px;
+            background: Theme.accent-soft;
+
+            unread := Text {
+                text: root.message.unread-replies == 1 ? "1 unread reply" : "\{root.message.unread-replies} unread replies";
+                color: Theme.accent;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                accessible-role: none;
+            }
+        }
         Rectangle { horizontal-stretch: 1; }
         Text {
             text: "View thread";
@@ -116,6 +130,8 @@ export component MessageItem inherits Rectangle {
     private property <length> gutter-gap: 8px;
     // How far the hover toolbar stays from the right edge of the row.
     private property <length> toolbar-gap: 56px;
+    // Room kept clear at the right of my own messages for their status.
+    private property <length> status-gap: root.message.delivery == Delivery.none ? 0px : Theme.icon-size-large + 6px;
 
     // Hugs the content: left to the layout, a row would grow into spare space
     // and scatter a short log over the whole height of the window.
@@ -221,17 +237,25 @@ export component MessageItem inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
-                // Selectable with the mouse, as text in a chat is: press and
-                // drag, double click for a word. The press takes the focus.
-                StyledText {
-                    text: root.message.text;
-                    default-color: Theme.text;
-                    default-font-size: Theme.font-body;
-                    link-color: Theme.accent;
-                    selectable: true;
-                    selection-background-color: Theme.selection;
-                    selection-foreground-color: Theme.text;
-                    link-clicked(link) => { Platform.open-url(link); }
+                // The text stays clear of the status of my own messages; the
+                // rows below it reach the edge as they always did.
+                HorizontalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+
+                    // Selectable with the mouse, as text in a chat is: press and
+                    // drag, double click for a word. The press takes the focus.
+                    StyledText {
+                        text: root.message.text;
+                        default-color: Theme.text;
+                        default-font-size: Theme.font-body;
+                        link-color: Theme.accent;
+                        selectable: true;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text;
+                        link-clicked(link) => { Platform.open-url(link); }
+                    }
+                    Rectangle { width: root.status-gap; }
                 }
 
                 if root.message.reactions.length > 0: HorizontalLayout {
@@ -296,6 +320,22 @@ export component MessageItem inherits Rectangle {
                     root.toggle-reaction(root.message.id, emoji);
                 }
             }
+        }
+
+        // How far my own message got: a clock while it is on its way, one
+        // check once the server has it, two once everybody read it. It sits
+        // by the byline, under the toolbar when that is up.
+        if root.message.delivery != Delivery.none: Image {
+            source: root.message.delivery == Delivery.sending ? Icons.clock
+                : root.message.delivery == Delivery.sent ? Icons.check : Icons.check-all;
+            x: parent.width - self.width - Theme.padding;
+            y: root.headroom + 1px;
+            width: Theme.icon-size-large;
+            height: Theme.icon-size-large;
+            colorize: root.message.delivery == Delivery.sending ? Theme.text-muted : Theme.accent;
+            accessible-role: text;
+            accessible-label: root.message.delivery == Delivery.sending ? "Sending"
+                : root.message.delivery == Delivery.sent ? "Sent" : "Read";
         }
     }
 }

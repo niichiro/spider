@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::model::{ConversationKind, Member, Message, Presence, Reaction, Timestamp, Workspace};
 
-use super::{Chat, Unread};
+use super::Chat;
 
 pub(super) const MAIN: &str = "artek-2026";
 pub(super) const LOUNGE: &str = "artek-lounge";
@@ -16,7 +16,7 @@ const EVERYONE: &[&str] = &[
 const LOUNGE_MEMBERS: &[&str] = &["lena", "timur", "olga", "katya"];
 
 /// The account the seeded flags and counters belong to.
-const PAVEL: &str = "pavel";
+pub(super) const PAVEL: &str = "pavel";
 
 pub(super) fn workspaces() -> Vec<Workspace> {
     vec![workspace(MAIN, EVERYONE), workspace(LOUNGE, LOUNGE_MEMBERS)]
@@ -144,20 +144,19 @@ pub(super) fn chats() -> Vec<Chat> {
         direct(LOUNGE, "dm-lena-timur", "timur", &["lena", "timur"]),
     ];
 
-    // How Pavel left things: two chats starred, announcements muted, some unread.
+    // How Pavel left things: two chats starred, announcements muted.
     for id in ["eng", "dm-pavel-lena"] {
         chat(&mut chats, id).starred.push(PAVEL.into());
     }
     chat(&mut chats, "announce").muted.push(PAVEL.into());
-    for (id, unread) in [
-        ("dm-pavel-lena", Unread::new(1, 0)),
-        ("announce", Unread::new(2, 0)),
-        ("random", Unread::new(3, 1)),
-    ] {
-        chat(&mut chats, id).unread.insert(PAVEL.into(), unread);
-    }
     chats
 }
+
+/// The chats Pavel has unread messages in, and when he last read them: the
+/// direct chat with Lena up to her “Agreed”, #random up to Olga's invitation,
+/// #announce never.
+pub(super) const PAVEL_LAST_READ_MINUTES_AGO: [(&str, u64); 3] =
+    [("dm-pavel-lena", 258), ("announce", 2881), ("random", 200)];
 
 /// (user, workspace) → the chat they were in last.
 pub(super) fn last_opened() -> HashMap<(String, String), String> {
@@ -553,6 +552,10 @@ impl Seeder {
             text: text.into(),
             edited: false,
             reactions: reactions.to_vec(),
+            delivered_at: Some(self.now.minutes_ago(minutes_ago)),
+            // Filled in by the backend, which knows the chats.
+            recipients: Vec::new(),
+            read_by: Vec::new(),
         });
         id
     }

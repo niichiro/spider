@@ -69,6 +69,8 @@ export component Composer inherits Rectangle {
     private property <MentionCompletion> completion;
     // The names come from the chat: in another one the list is out of date.
     property <string> conversation: AppData.active-conversation-id;
+    // The thread the composer answers in; empty for the composer of the chat.
+    in property <string> thread-root: "";
 
     changed conversation => { root.mention-shown = false; }
 
@@ -153,7 +155,10 @@ export component Composer inherits Rectangle {
                             reject
                         }
                         // The text changed, so the `@` it may end with did too.
-                        edited => { root.query-mentions(); }
+                        edited => {
+                            root.query-mentions();
+                            Actions.set-typing(root.conversation, root.thread-root, input.text != "");
+                        }
                         // Keep the line the cursor is on in view.
                         cursor-position-changed(cpos) => {
                             if (cpos.y + scroll.content-y > scroll.visible-height - root.line-height - root.text-padding) {
@@ -278,6 +283,8 @@ export component Composer inherits Rectangle {
         if (input.text == "") { return; }
         root.send(input.text);
         input.text = "";
+        // Clearing the text from here does not count as an edit.
+        Actions.set-typing(root.conversation, root.thread-root, false);
         scroll.content-y = 0px;
     }
 }

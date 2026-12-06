@@ -5,19 +5,23 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use slint::{Color, ModelRc, StyledText, VecModel};
+use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
 
 use crate::backend::SignInError;
 use crate::mentions;
 use crate::model::{self as domain, Timestamp};
 use crate::{
-    AvatarData, Conversation, ConversationKind, Emoji, Member, Message, Presence, Reaction,
-    Workspace,
+    AvatarData, Conversation, ConversationKind, Delivery, Emoji, Member, Message, Presence,
+    Reaction, Workspace,
 };
 
 mod time;
 
 use time::{ago, clock, day_label};
+
+/// More than this many unread, or mentions, are shown as "9+": the badge on
+/// a chat stays as wide as it is with nine.
+const BADGE_LIMIT: u32 = 9;
 
 /// The reactions the picker offers, each with the label assistive tech reads out.
 const QUICK_REACTIONS: [(&str, &str); 16] = [
@@ -139,6 +143,28 @@ fn reaction(reaction: &domain::Reaction, me: &str) -> Reaction {
     }
 }
 
+/// The number on a chat: nothing at zero, as it is up to nine, "9+" from ten
+/// on.
+pub fn counter(count: u32) -> SharedString {
+    match count {
+        0 => SharedString::new(),
+        1..=BADGE_LIMIT => count.to_string().into(),
+        _ => format!("{BADGE_LIMIT}+").into(),
+    }
+}
+
+/// Who is typing in one place, in one line: "Lena is typing…", "Lena and
+/// Timur are typing…"; from three on, how many are. Nothing when nobody is.
+pub fn typing(members: &[domain::Member], verb: &str) -> SharedString {
+    let line = match members {
+        [] => return SharedString::new(),
+        [one] => format!("{} is {verb}…", one.name),
+        [one, two] => format!("{} and {} are {verb}…", one.name, two.name),
+        _ => format!("Several people are {verb}…"),
+    };
+    line.into()
+}
+
 pub fn conversation(
     conversation: &domain::Conversation,
     members: &HashMap<String, domain::Member>,
@@ -147,6 +173,12 @@ pub fn conversation(
         .partner_id
         .as_deref()
         .and_then(|id| members.get(id));
+    // Slack counts the unread messages of a direct chat the way it counts the
+    // mentions of a channel; a channel with no mention is only set in bold.
+    let badge = match conversation.kind {
+        domain::ConversationKind::Channel => conversation.mentions,
+        domain::ConversationKind::Direct => conversation.unread,
+    };
     Conversation {
         id: conversation.id.clone().into(),
         kind: match conversation.kind {
@@ -167,8 +199,8 @@ pub fn conversation(
             .into(),
         partner_id: conversation.partner_id.clone().unwrap_or_default().into(),
         member_count: conversation.member_ids.len() as i32,
-        unread: conversation.unread as i32,
-        mentions: conversation.mentions as i32,
+        unread: conversation.unread > 0,
+        badge: counter(badge),
         muted: conversation.muted,
         favorite: conversation.favorite,
         is_private: conversation.is_private,
@@ -283,12 +315,14 @@ impl<'a> MessageView<'a> {
     }
 
     /// `previous` is the message shown right before this one in the same list,
-    /// `replies` the thread hanging on it; both oldest first.
+    /// `replies` the thread hanging on it, both oldest first; `unread` is how
+    /// many of those replies the viewer has not read.
     pub fn message<'m>(
         &self,
         message: &domain::Message,
         previous: Option<&domain::Message>,
         replies: impl IntoIterator<Item = &'m domain::Message>,
+        unread: u32,
     ) -> Message {
         let replies: Vec<&domain::Message> = replies.into_iter().collect();
         let offset = self.me.utc_offset;
@@ -325,6 +359,7 @@ impl<'a> MessageView<'a> {
                     format!("Last reply {}", ago(last.at, offset, self.now))
                 })
                 .into(),
+            unread_replies: unread as i32,
             reactions: ModelRc::from(Rc::new(VecModel::from(
                 message
                     .reactions
@@ -332,6 +367,12 @@ impl<'a> MessageView<'a> {
                     .map(|entry| reaction(entry, &self.me.id))
                     .collect::<Vec<_>>(),
             ))),
+            delivery: match message.delivery(&self.me.id) {
+                None => Delivery::None,
+                Some(domain::Delivery::Sending) => Delivery::Sending,
+                Some(domain::Delivery::Sent) => Delivery::Sent,
+                Some(domain::Delivery::Read) => Delivery::Read,
+            },
         }
     }
 }
@@ -383,6 +424,9 @@ mod tests {
             text: "Hello **world**".into(),
             edited: false,
             reactions: Vec::new(),
+            delivered_at: Some(at),
+            recipients: Vec::new(),
+            read_by: Vec::new(),
         }
     }
 
@@ -416,6 +460,7 @@ mod tests {
                 &message(id, author, NOW.minutes_ago(minutes_ago)),
                 Some(&first),
                 [],
+                0,
             )
             .compact
         };
@@ -423,7 +468,7 @@ mod tests {
         assert!(!row("m3", "lena", 1));
         assert!(!row("m4", "timur", 5));
         // The first message of a list is never folded.
-        assert!(!view.message(&first, None, []).compact);
+        assert!(!view.message(&first, None, [], 0).compact);
     }
 
     #[test]
@@ -439,7 +484,7 @@ mod tests {
         let mut second = message("m3", "timur", NOW.minutes_ago(40));
         second.thread_root_id = Some("m1".into());
 
-        let row = view.message(&root, None, &[first, second]);
+        let row = view.message(&root, None, &[first, second], 0);
         assert_eq!(row.reply_count, 2);
         let initials: Vec<String> = row
             .reply_authors
@@ -459,7 +504,7 @@ mod tests {
         // Seen by Lena, the same reaction is not hers.
         let lena = seen_by(&members["lena"], &members);
         let reaction = lena
-            .message(&root, None, [])
+            .message(&root, None, [], 0)
             .reactions
             .row_data(0)
             .expect("one reaction");
@@ -490,7 +535,10 @@ mod tests {
         );
         assert_eq!(row.avatar.initials, "LM");
         assert!(row.favorite);
-        assert_eq!((row.member_count, row.unread), (2, 1));
+        assert_eq!(
+            (row.member_count, row.unread, row.badge.as_str()),
+            (2, true, "1")
+        );
     }
 
     #[test]
@@ -530,5 +578,107 @@ mod tests {
         );
         // An address is not a mention of Lena either.
         assert_eq!(highlighted("mail@lena", &members(), MENTION), "mail@lena");
+    }
+
+    fn badge_of(kind: domain::ConversationKind, unread: u32, mentions: u32) -> (bool, String) {
+        let chat = domain::Conversation {
+            id: "chat".into(),
+            kind,
+            name: "Chat".into(),
+            topic: String::new(),
+            partner_id: None,
+            member_ids: vec!["pavel".into(), "lena".into()],
+            is_private: false,
+            favorite: false,
+            muted: false,
+            unread,
+            mentions,
+        };
+        let row = conversation(&chat, &members());
+        (row.unread, row.badge.to_string())
+    }
+
+    #[test]
+    fn a_badge_counts_to_nine_and_then_gives_up() {
+        assert_eq!(counter(0), "");
+        for count in 1..=9 {
+            assert_eq!(counter(count), count.to_string());
+        }
+        assert_eq!(counter(10), "9+");
+        assert_eq!(counter(23), "9+");
+    }
+
+    #[test]
+    fn a_direct_chat_badges_its_unread_and_a_channel_its_mentions() {
+        let direct = domain::ConversationKind::Direct;
+        let channel = domain::ConversationKind::Channel;
+        assert_eq!(badge_of(direct, 3, 0), (true, "3".into()));
+        assert_eq!(badge_of(direct, 12, 0), (true, "9+".into()));
+        // A channel is set in bold for what is unread, and counted for mentions only.
+        assert_eq!(badge_of(channel, 5, 0), (true, "".into()));
+        assert_eq!(badge_of(channel, 5, 2), (true, "2".into()));
+        assert_eq!(badge_of(channel, 30, 12), (true, "9+".into()));
+        assert_eq!(badge_of(channel, 0, 0), (false, "".into()));
+    }
+
+    fn typing_line(ids: &[&str], verb: &str) -> String {
+        let members = members();
+        let who: Vec<domain::Member> = ids
+            .iter()
+            .filter_map(|id| members.get(*id).cloned())
+            .collect();
+        typing(&who, verb).to_string()
+    }
+
+    #[test]
+    fn who_is_typing_is_told_in_one_line() {
+        assert_eq!(typing_line(&[], "typing"), "");
+        assert_eq!(typing_line(&["lena"], "typing"), "Lena is typing…");
+        assert_eq!(
+            typing_line(&["lena", "timur"], "typing"),
+            "Lena and Timur are typing…"
+        );
+        assert_eq!(
+            typing_line(&["pavel", "lena", "timur"], "typing"),
+            "Several people are typing…"
+        );
+        assert_eq!(
+            typing_line(&["lena", "timur"], "replying"),
+            "Lena and Timur are replying…"
+        );
+    }
+
+    #[test]
+    fn only_my_own_messages_carry_a_status() {
+        let members = members();
+        let view = seen_by(&members["pavel"], &members);
+        let mut mine = message("m1", "pavel", NOW.minutes_ago(5));
+        mine.recipients = vec!["lena".into()];
+
+        mine.delivered_at = None;
+        let row = view.message(&mine, None, [], 0);
+        assert_eq!(row.delivery, Delivery::Sending);
+
+        mine.delivered_at = Some(mine.at);
+        assert_eq!(view.message(&mine, None, [], 0).delivery, Delivery::Sent);
+
+        mine.read_by = vec!["lena".into()];
+        assert_eq!(view.message(&mine, None, [], 0).delivery, Delivery::Read);
+
+        // Somebody else's message is not mine to follow.
+        let theirs = message("m2", "lena", NOW.minutes_ago(4));
+        assert_eq!(view.message(&theirs, None, [], 0).delivery, Delivery::None);
+    }
+
+    #[test]
+    fn the_replies_i_have_not_read_are_counted_on_the_root() {
+        let members = members();
+        let view = seen_by(&members["pavel"], &members);
+        let root = message("m1", "lena", NOW.minutes_ago(60));
+        let mut reply = message("m2", "timur", NOW.minutes_ago(50));
+        reply.thread_root_id = Some("m1".into());
+
+        assert_eq!(view.message(&root, None, [&reply], 1).unread_replies, 1);
+        assert_eq!(view.message(&root, None, [], 0).unread_replies, 0);
     }
 }

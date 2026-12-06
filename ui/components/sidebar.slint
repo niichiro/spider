@@ -33,6 +33,25 @@ component SectionHeader inherits Rectangle {
     }
 }
 
+// A number on a chat: the mentions of a channel, or the unread messages of a
+// direct chat.
+component Counter inherits Rectangle {
+    in property <string> text;
+
+    width: max(22px, label.preferred-width + 10px);
+    height: 18px;
+    border-radius: 9px;
+    background: Theme.sidebar-text-bright;
+
+    label := Text {
+        text: root.text;
+        color: Theme.sidebar-bg;
+        font-size: Theme.font-small;
+        font-weight: 700;
+        accessible-role: none;
+    }
+}
+
 export component ConversationItem inherits Rectangle {
     in property <Conversation> conversation;
     in property <bool> active;
@@ -40,7 +59,7 @@ export component ConversationItem inherits Rectangle {
     callback toggle-favorite();
     callback toggle-muted();
 
-    private property <bool> unread: root.conversation.unread > 0;
+    private property <bool> unread: root.conversation.unread;
     private property <color> fg: root.active || root.unread ? Theme.sidebar-text-bright : Theme.sidebar-text;
 
     height: 32px;
@@ -96,24 +115,7 @@ export component ConversationItem inherits Rectangle {
                 accessible-role: none;
             }
 
-            if root.conversation.mentions > 0: Rectangle {
-                width: 22px;
-                height: 18px;
-                border-radius: 9px;
-                background: Theme.sidebar-text-bright;
-
-                Text {
-                    text: root.conversation.mentions > 9 ? "9+" : "\{root.conversation.mentions}";
-                    color: Theme.sidebar-bg;
-                    font-size: Theme.font-small;
-                    font-weight: 700;
-                    width: 100%;
-                    height: 100%;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-            }
+            if root.conversation.badge != "": Counter { text: root.conversation.badge; }
         }
     }
 }

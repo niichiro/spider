@@ -38,6 +38,11 @@ impl Timestamp {
     pub fn minutes_until(self, later: Timestamp) -> u64 {
         later.0.saturating_sub(self.0) / MILLIS_PER_MINUTE
     }
+
+    /// This moment `millis` later.
+    pub fn later(self, millis: u64) -> Self {
+        Self(self.0.saturating_add(millis))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +60,7 @@ pub struct Workspace {
     pub member_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
     pub id: String,
     /// Short name used in bylines and the sidebar.
@@ -96,7 +101,7 @@ pub enum Preference {
     Muted,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversation {
     pub id: String,
     pub kind: ConversationKind,
@@ -123,7 +128,7 @@ impl Conversation {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reaction {
     pub emoji: String,
     pub user_ids: Vec<String>,
@@ -138,7 +143,18 @@ impl Reaction {
     }
 }
 
-#[derive(Clone, Debug)]
+/// How far a message got, for the member who sent it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Still on its way to the backend.
+    Sending,
+    /// The backend has it; somebody it is for has not read it yet.
+    Sent,
+    /// Everybody it is for has read it.
+    Read,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub conversation_id: String,
@@ -150,9 +166,32 @@ pub struct Message {
     pub text: String,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
+    /// When the backend took the message; `None` while it is still on its way.
+    pub delivered_at: Option<Timestamp>,
+    /// Who else the message is for: the chat, or the thread it replies in.
+    pub recipients: Vec<String>,
+    /// Of those, who has read it. The backend fills it in on the way out.
+    pub read_by: Vec<String>,
 }
 
 impl Message {
+    /// How far the message got, as `viewer`'s own; `None` when it is
+    /// somebody else's. It is read once everybody it is for has read it.
+    pub fn delivery(&self, viewer: &str) -> Option<Delivery> {
+        (self.author_id == viewer).then(|| match self.delivered_at {
+            None => Delivery::Sending,
+            Some(_)
+                if self
+                    .recipients
+                    .iter()
+                    .all(|member| self.read_by.contains(member)) =>
+            {
+                Delivery::Read
+            }
+            Some(_) => Delivery::Sent,
+        })
+    }
+
     /// Adds `user_id` to the reaction with `emoji`, or takes them off it; a
     /// reaction left without anybody goes away.
     pub fn toggle_reaction(&mut self, emoji: &str, user_id: &str) {
@@ -188,7 +227,7 @@ pub struct Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Reaction, Timestamp};
+    use super::{Delivery, Message, Reaction, Timestamp};
 
     fn message() -> Message {
         Message {
@@ -200,7 +239,35 @@ mod tests {
             text: "Hello".into(),
             edited: false,
             reactions: vec![Reaction::new("🔥", &["lena"])],
+            delivered_at: None,
+            recipients: vec!["pavel".into(), "timur".into()],
+            read_by: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_message_of_mine_is_sending_then_sent_then_read() {
+        let mut mine = message();
+        // Somebody else's message is no business of the viewer.
+        assert_eq!(mine.delivery("pavel"), None);
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Sending));
+
+        mine.delivered_at = Some(Timestamp::from_millis(1));
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Sent));
+        // It takes both of the people it is for.
+        mine.read_by.push("pavel".into());
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Sent));
+        mine.read_by.push("timur".into());
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Read));
+    }
+
+    #[test]
+    fn a_message_nobody_else_is_for_is_read_as_soon_as_it_arrived() {
+        let mut mine = message();
+        mine.recipients.clear();
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Sending));
+        mine.delivered_at = Some(Timestamp::from_millis(1));
+        assert_eq!(mine.delivery("lena"), Some(Delivery::Read));
     }
 
     #[test]

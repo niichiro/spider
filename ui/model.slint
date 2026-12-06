@@ -4,6 +4,9 @@ export enum Presence { active, away, offline }
 
 export enum ConversationKind { channel, direct }
 
+// How far a message of mine got.
+export enum Delivery { none, sending, sent, read }
+
 export struct AvatarData {
     initials: string,
     tint: color,
@@ -35,8 +38,10 @@ export struct Conversation {
     topic: string,
     partner-id: string,
     member-count: int,
-    unread: int,
-    mentions: int,
+    // Something came here that I have not read: the name is set in bold.
+    unread: bool,
+    // What the badge on the chat shows, if anything: the mentions of a channel, or the unread messages of a direct chat.
+    badge: string,
     muted: bool,
     favorite: bool,
     is-private: bool,
@@ -79,5 +84,9 @@ export struct Message {
     reply-count: int,
     reply-authors: [AvatarData],
     reply-preview: string,
+    // Replies in the thread that I have not read yet.
+    unread-replies: int,
     reactions: [Reaction],
+    // For a message of mine: how far it got. `none` for everybody else's.
+    delivery: Delivery,
 }

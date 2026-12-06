@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Conversation, ConversationKind } from "../model.slint";
-import { AppData, Actions } from "../state.slint";
+import { AppData, Actions, Typing } from "../state.slint";
 import { Avatar } from "avatar.slint";
 import { Icons, LockIcon } from "../icons.slint";
 import { Composer } from "composer.slint";
@@ -128,9 +128,15 @@ export component ChatView inherits Rectangle {
     background: Theme.bg;
 
     property <string> conversation-id: AppData.active-conversation-id;
+    out property <bool> mention-open: composer.mention-open;
 
     // Another chat was opened: start over, pinned to its latest message.
     changed conversation-id => { log.resume-following(); }
+
+    // The window leaves Escape to an open list, so it has to know about it;
+    // a freshly built chat has none.
+    init => { Typing.chat-mention-open = false; }
+    changed mention-open => { Typing.chat-mention-open = root.mention-open; }
 
     VerticalLayout {
         padding: 0px;
@@ -229,7 +235,7 @@ export component ChatView inherits Rectangle {
             padding: 10px;
             spacing: 0px;
 
-            Composer {
+            composer := Composer {
                 placeholder: AppData.active-conversation.kind == ConversationKind.channel
                     ? "Message #\{AppData.active-conversation.name}"
                     : "Message \{AppData.active-conversation.name}";

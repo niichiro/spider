@@ -7,6 +7,7 @@ mod tests;
 use std::collections::HashMap;
 
 use crate::backend::{Backend, SignInError};
+use crate::mentions;
 use crate::model::{
     Conversation, ConversationKind, Member, Message, Preference, Session, Timestamp, Workspace,
 };
@@ -118,11 +119,14 @@ impl MockBackend {
     /// A new message is unread for everyone else in the chat, and counts as a
     /// mention for those it names. A reply only mentions.
     fn mark_unread(&mut self, message: &Message) {
-        let text = message.text.to_lowercase();
         let mentioned: Vec<&str> = self
             .members
             .iter()
-            .filter(|member| text.contains(&format!("@{}", member.name.to_lowercase())))
+            .filter(|member| {
+                mentions::ranges(&message.text, &member.name)
+                    .next()
+                    .is_some()
+            })
             .map(|member| member.id.as_str())
             .collect();
         let is_reply = message.thread_root_id.is_some();
@@ -196,6 +200,15 @@ impl Backend for MockBackend {
         self.workspace(workspace_id)
             .into_iter()
             .flat_map(|workspace| &workspace.member_ids)
+            .filter_map(|id| self.member(id))
+            .collect()
+    }
+
+    fn mention_candidates(&self, conversation_id: &str) -> Vec<Member> {
+        self.chats
+            .iter()
+            .filter(|chat| chat.id == conversation_id && chat.kind == ConversationKind::Channel)
+            .flat_map(|chat| &chat.member_ids)
             .filter_map(|id| self.member(id))
             .collect()
     }

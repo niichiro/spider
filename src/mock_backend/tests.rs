@@ -192,6 +192,41 @@ fn a_new_message_is_unread_for_everyone_else_and_counts_mentions() {
 }
 
 #[test]
+fn an_address_and_the_start_of_a_name_mention_nobody() {
+    let (mut backend, session) = signed_in();
+    let general = chat_id(&backend, &session, "general");
+    backend.send(&general, None, ME, "mail@lena, and @tim: ping".into());
+
+    let unread_of = |user: &str| {
+        backend
+            .conversations(&session.workspace_id, user)
+            .into_iter()
+            .find(|c| c.id == general)
+            .map(|c| (c.unread, c.mentions))
+    };
+    assert_eq!(unread_of("lena"), Some((1, 0)));
+    assert_eq!(unread_of("timur"), Some((1, 0)));
+}
+
+#[test]
+fn the_names_a_at_grows_into_are_the_members_of_the_chat() {
+    let (backend, session) = signed_in();
+    let names_in = |name: &str| -> Vec<String> {
+        let id = chat_id(&backend, &session, name);
+        backend
+            .mention_candidates(&id)
+            .into_iter()
+            .map(|member| member.id)
+            .collect()
+    };
+    assert_eq!(names_in("eng"), ["pavel", "timur", "ilya"]);
+    assert_eq!(names_in("general").len(), 9);
+    // A direct chat already addresses the only other person in it.
+    assert!(names_in("Lena Mironova").is_empty());
+    assert!(backend.mention_candidates("nope").is_empty());
+}
+
+#[test]
 fn a_direct_chat_is_opened_once() {
     let (mut backend, session) = signed_in();
     let first = backend.open_direct(MAIN, ME, "olga");

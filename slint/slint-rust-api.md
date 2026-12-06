@@ -245,6 +245,10 @@ slint::init_translations!(std::env::current_exe().unwrap().parent().unwrap().joi
 | enumeration | `enum` того же имени | Значения → CamelCase |
 | structure | `struct` того же имени | |
 
+**Колбэк, возвращающий значение** (проверено на 1.19.1 в spider): `callback ask(text: string) -> [Member];` даёт в Rust `on_ask(|text| ModelRc<Member>)`, а в `.slint` результат — обычное выражение: `root.items = Actions.ask(input.text);`. Вызов синхронный, поэтому поле ввода получает список без глобального состояния и без записи в модель. То же с struct: `-> MentionCompletion` ↔ Rust-структура `MentionCompletion { text, caret }`; массивы остаются моделями и в возвращаемой позиции. Число байт строки `.slint` так не узнать (только `character-count`), поэтому байтовые смещения для `set-selection-offsets` считает Rust.
+
+**`Color` в строку:** `to_string()` (`Display`) даёт `argb(255, 18, 100, 163)`, а не hex. Для разметки — явный `format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())`.
+
 Пользовательские структуры: для
 ```slint,ignore
 export struct MyStruct {

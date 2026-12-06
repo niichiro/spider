@@ -1,7 +1,7 @@
 // `AppData` is the state the host pushes in, `Actions` what the UI asks the
 // host to do. Components never mutate data themselves, they only forward intents.
 
-import { Workspace, Member, Conversation, Message, Emoji } from "model.slint";
+import { Workspace, Member, Conversation, Message, Emoji, MentionCompletion } from "model.slint";
 
 export enum SidePanel { none, thread, members }
 
@@ -32,6 +32,16 @@ export global AppData {
     in property <Member> profile-member;
 }
 
+// What the composers tell the window about themselves; there is no host
+// behind it.
+export global Typing {
+    // The list of names is up in the composer of the chat, or in the one of
+    // the thread panel. The window leaves Escape to it then; which composers
+    // exist is known from `AppData.signed-in` and `AppData.side-panel`.
+    in-out property <bool> chat-mention-open: false;
+    in-out property <bool> thread-mention-open: false;
+}
+
 export global Actions {
     callback sign-in(email: string, workspace-id: string);
     callback sign-out();
@@ -47,4 +57,8 @@ export global Actions {
     callback close-profile();
     // The "Message" button on a profile.
     callback message-member(member-id: string);
+    // Questions about a `@` being typed: who it can become, and what `text`
+    // is once it became `name`.
+    callback mention-suggestions(text: string) -> [Member];
+    callback mention-completion(text: string, name: string) -> MentionCompletion;
 }

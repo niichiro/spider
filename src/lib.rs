@@ -2,6 +2,7 @@
 //! wiring in `app`.
 
 mod app;
+mod mentions;
 mod mock_backend;
 mod presenter;
 

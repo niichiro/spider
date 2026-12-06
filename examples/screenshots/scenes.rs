@@ -4,13 +4,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, SharedString};
+use slint::platform::Key;
+use slint::{ComponentHandle, Model, SharedString, StyledText};
 
-use spider::{Actions, AppData, AppWindow, Message, SidePanel};
+use spider::{Actions, AppData, AppWindow, Message, SidePanel, Typing};
 
 use super::{
-    MINIMUM, Point, QHD, Region, Scene, Timing, WIDE, click, dark_pixels, hover, press_escape,
-    region_hash, scene, scene_shown, wheel, window_size,
+    MINIMUM, Point, QHD, Region, Scene, Timing, WIDE, click, dark_pixels, drag, hover, pixels_of,
+    press, press_escape, region_hash, scene, scene_shown, type_text, wheel, window_size,
 };
 
 const WORKSPACE: &str = "artek-2026";
@@ -43,8 +44,49 @@ const LOG: Region = (300, 60, 590, 620);
 /// platform backend reports.
 const WHEEL_STEP: f32 = 2.0 * 60.0;
 
+// Where things are in the WIDE window while #general is open on its own, for
+// the list of names that `@` opens over the composer.
+/// Somewhere in the text of the composer, and the same spot in the composer
+/// of the thread panel.
+const COMPOSER: Point = (600.0, 740.0);
+const THREAD_COMPOSER: Point = (1060.0, 740.0);
+/// The list with all of #general in it: nine names, six in view. Its first
+/// row, and the band the whole list covers.
+const MENTION_FIRST_ROW: Region = (254, 502, 274, 28);
+const MENTION_LIST: Region = (252, 497, 278, 210);
+/// The list with its last name in view: the first row has scrolled away,
+/// and the sixth row is the last one.
+const MENTION_LAST_ROW: Region = (254, 672, 274, 28);
+/// The list narrowed down to Lena: one row hanging over the composer.
+const MENTION_ONE_ROW: Region = (252, 669, 278, 38);
+/// Lena's row in the list over the composer of the thread panel: the second one.
+const THREAD_ROW_LENA: Point = (1060.0, 550.0);
+/// The text of a message folded under the last one of the log.
+const SENT_TEXT: Region = (302, 672, 200, 16);
+const SENT_TEXT_START: Point = (303.0, 679.0);
+const SENT_TEXT_END: Point = (440.0, 679.0);
+/// The text of the reply the tool adds to the thread, folded under the last
+/// seeded one. The thread is short, so it sits where it was written, not at
+/// the bottom.
+const THREAD_SENT_TEXT: Region = (981, 458, 90, 14);
+/// The email on a profile that lies over the chat alone.
+const EMAIL: Region = (980, 531, 140, 17);
+const EMAIL_START: Point = (982.0, 539.0);
+const EMAIL_END: Point = (1112.0, 539.0);
+
+/// Avatar tints from the seed data.
+const PAVEL_TINT: u32 = 0x4ec0d4;
+const LENA_TINT: u32 = 0xe8a33d;
+const ILYA_TINT: u32 = 0x2b689c;
+/// `#1264a3`, the accent of the theme: the color of a mention; and the row
+/// the highlight is on, `accent-soft`.
+const ACCENT: u32 = 0x1264a3;
+const HIGHLIGHT: u32 = 0xe8f5fa;
+/// The accent at 30% over white: the background of selected text.
+const SELECTION: u32 = 0xb8d0e3;
+
 pub fn all() -> Vec<Scene> {
-    vec![
+    let mut scenes = vec![
         scene(
             "01-sign-in",
             |_| {},
@@ -336,21 +378,347 @@ pub fn all() -> Vec<Scene> {
                 expect(me.name == "Pavel", "wrong member")
             },
         ),
+    ];
+    scenes.extend(typing_scenes());
+    scenes.push(scene(
+        "39-signed-out",
+        |ui| {
+            ui.window().set_size(window_size(WIDE));
+            actions(ui).invoke_sign_out();
+        },
+        |ui| {
+            expect(!data(ui).get_signed_in(), "still signed in")?;
+            expect(
+                data(ui).get_messages().row_count() == 0,
+                "the log outlived the session",
+            )
+        },
+    ));
+    scenes
+}
+
+/// The window back at its comfortable size, then what is typed into a
+/// composer: the list of names behind `@`, taken with Enter, Tab and the
+/// mouse; Esc with a list up; and selecting text with the mouse.
+fn typing_scenes() -> Vec<Scene> {
+    // Fingerprints taken while the scenes act: the log under where the list
+    // comes up, before and with the long list.
+    let bare_log = Rc::new(Cell::new(0));
+    let long_list = Rc::new(Cell::new(0));
+    // The window only has a new size a tick after it was asked for, so the
+    // pointer waits for the scene after the resize.
+    vec![
         scene(
-            "24-signed-out",
+            "24-back-to-wide",
             |ui| {
                 ui.window().set_size(window_size(WIDE));
-                actions(ui).invoke_sign_out();
+                open_chat(ui, "general");
             },
             |ui| {
-                expect(!data(ui).get_signed_in(), "still signed in")?;
+                let data = data(ui);
+                expect(!data.get_profile_open(), "the profile outlived the chat")?;
                 expect(
-                    data(ui).get_messages().row_count() == 0,
-                    "the log outlived the session",
+                    data.get_side_panel() == SidePanel::None,
+                    "the thread panel outlived the chat",
                 )
             },
         ),
+        scene_shown(
+            "25-mention-list",
+            {
+                let bare_log = bare_log.clone();
+                move |ui| {
+                    click(ui, COMPOSER);
+                    let shot = ui.window().take_snapshot().expect("snapshot of the window");
+                    bare_log.set(region_hash(&shot, MENTION_LIST));
+                    type_text(ui, "@");
+                }
+            },
+            |ui| {
+                expect(
+                    typing(ui).get_chat_mention_open(),
+                    "the list of names did not open",
+                )
+            },
+            {
+                let long_list = long_list.clone();
+                move |shot| {
+                    expect(
+                        pixels_of(shot, MENTION_FIRST_ROW, PAVEL_TINT) > 20,
+                        "no names over the composer",
+                    )?;
+                    long_list.set(region_hash(shot, MENTION_LIST));
+                    Ok(())
+                }
+            },
+            Timing::Settled,
+        ),
+        scene_shown(
+            "26-mention-highlight-moves",
+            |ui| (0..6).for_each(|_| press(ui, Key::DownArrow)),
+            |ui| {
+                expect(
+                    typing(ui).get_chat_mention_open(),
+                    "the arrows closed the list",
+                )
+            },
+            |shot| {
+                // Six down from the first of nine names: the highlight is on
+                // the seventh, and the list scrolled just enough to show it.
+                expect(
+                    pixels_of(shot, MENTION_FIRST_ROW, LENA_TINT) > 20,
+                    "the list did not scroll",
+                )?;
+                expect(
+                    pixels_of(shot, MENTION_LAST_ROW, ILYA_TINT) > 20,
+                    "the seventh name is not the last in view",
+                )?;
+                expect(
+                    pixels_of(shot, MENTION_LAST_ROW, HIGHLIGHT) > 100,
+                    "the highlight is not on the seventh name",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene_shown(
+            "27-mention-narrowed",
+            |ui| type_text(ui, "le"),
+            |ui| {
+                expect(
+                    typing(ui).get_chat_mention_open(),
+                    "the list closed while typing",
+                )
+            },
+            move |shot| {
+                expect(
+                    pixels_of(shot, MENTION_ONE_ROW, LENA_TINT) > 20,
+                    "Lena is not offered for “le”",
+                )?;
+                expect(
+                    pixels_of(shot, MENTION_ONE_ROW, PAVEL_TINT) == 0,
+                    "Pavel is still offered for “le”",
+                )?;
+                expect(
+                    region_hash(shot, MENTION_LIST) != long_list.get(),
+                    "the list did not shrink",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene_shown(
+            "28-mention-taken",
+            |ui| press(ui, Key::Return),
+            |ui| expect_sent(ui, 11, None),
+            move |shot| {
+                expect(
+                    region_hash(shot, MENTION_LIST) == bare_log.get(),
+                    "the list did not go away without a trace",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene_shown(
+            "29-mention-sent",
+            |ui| {
+                type_text(ui, "check this");
+                press(ui, Key::Return);
+            },
+            |ui| expect_sent(ui, 12, Some("@Lena check this")),
+            |shot| {
+                expect(
+                    pixels_of(shot, SENT_TEXT, ACCENT) > 10,
+                    "the mention is not highlighted in the log",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene(
+            "30-mention-tabbed",
+            |ui| {
+                type_text(ui, "@le");
+                press(ui, Key::Tab);
+            },
+            |ui| {
+                let data = data(ui);
+                expect(
+                    !typing(ui).get_chat_mention_open(),
+                    "Tab did not take the name",
+                )?;
+                expect(
+                    data.get_messages().row_count() == 12,
+                    "Tab sent the message",
+                )
+            },
+        ),
+        scene_shown(
+            "31-mention-thanked",
+            |ui| {
+                type_text(ui, "thanks");
+                press(ui, Key::Return);
+            },
+            |ui| expect_sent(ui, 13, Some("@Lena thanks")),
+            |shot| {
+                expect(
+                    pixels_of(shot, SENT_TEXT, ACCENT) > 10,
+                    "the mention is not highlighted in the log",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene_shown(
+            "32-text-selected",
+            |ui| drag(ui, SENT_TEXT_START, SENT_TEXT_END),
+            |ui| {
+                expect(
+                    data(ui).get_messages().row_count() == 13,
+                    "selecting text changed the log",
+                )
+            },
+            |shot| {
+                expect(
+                    pixels_of(shot, SENT_TEXT, SELECTION) > 40,
+                    "dragging over a message selected nothing",
+                )
+            },
+            Timing::Immediate,
+        ),
+        scene(
+            "33-thread-mention-list",
+            |ui| {
+                open_thread(ui, "🎉");
+                click(ui, THREAD_COMPOSER);
+                type_text(ui, "@");
+            },
+            |ui| {
+                let data = data(ui);
+                expect(
+                    data.get_side_panel() == SidePanel::Thread,
+                    "thread panel closed",
+                )?;
+                expect(
+                    typing(ui).get_thread_mention_open(),
+                    "the list did not open in the thread",
+                )
+            },
+        ),
+        scene("34-escape-puts-the-list-away-first", press_escape, |ui| {
+            let data = data(ui);
+            expect(
+                !typing(ui).get_thread_mention_open(),
+                "Esc did not put the list away",
+            )?;
+            expect(
+                data.get_side_panel() == SidePanel::Thread,
+                "Esc closed more than the list",
+            )
+        }),
+        scene_shown(
+            "35-thread-mention-clicked",
+            |ui| {
+                press(ui, Key::Backspace);
+                type_text(ui, "@");
+                click(ui, THREAD_ROW_LENA);
+                type_text(ui, "look");
+                press(ui, Key::Return);
+            },
+            |ui| {
+                let data = data(ui);
+                expect(
+                    !typing(ui).get_thread_mention_open(),
+                    "the list stayed up after a click",
+                )?;
+                let replies = data.get_thread_replies();
+                expect(replies.row_count() == 4, "the reply is not in the thread")?;
+                let last = replies.row_data(3).expect("a fourth reply");
+                expect(
+                    last.text == marked("@Lena look"),
+                    "the click did not put “@Lena ” in the reply",
+                )
+            },
+            |shot| {
+                expect(
+                    pixels_of(shot, THREAD_SENT_TEXT, ACCENT) > 10,
+                    "the mention is not highlighted in the thread",
+                )
+            },
+            Timing::Settled,
+        ),
+        scene(
+            "36-list-outlives-its-panel",
+            |ui| {
+                type_text(ui, "@");
+                actions(ui).invoke_close_side_panel();
+                show_profile(ui, "lena");
+            },
+            |ui| {
+                let data = data(ui);
+                expect(
+                    data.get_side_panel() == SidePanel::None,
+                    "the thread panel is still up",
+                )?;
+                expect(data.get_profile_open(), "profile did not open")
+            },
+        ),
+        scene("37-escape-closes-the-profile", press_escape, |ui| {
+            expect(
+                !data(ui).get_profile_open(),
+                "Esc closes nothing any more after a panel went away with its composer",
+            )
+        }),
+        scene_shown(
+            "38-profile-text-selects",
+            |ui| {
+                show_profile(ui, "lena");
+                drag(ui, EMAIL_START, EMAIL_END);
+            },
+            |ui| {
+                expect(
+                    data(ui).get_profile_open(),
+                    "selecting text closed the profile",
+                )
+            },
+            |shot| {
+                expect(
+                    pixels_of(shot, EMAIL, SELECTION) > 40,
+                    "the email on the profile cannot be selected",
+                )
+            },
+            Timing::Immediate,
+        ),
     ]
+}
+
+/// The log ends with a message by Pavel, after `rows` messages in all; with
+/// `text`, it is that message, its mention marked the way the presenter
+/// marks one.
+fn expect_sent(ui: &AppWindow, rows: usize, text: Option<&str>) -> Result<(), String> {
+    let data = data(ui);
+    let count = data.get_messages().row_count();
+    expect(
+        count == rows,
+        format!("the log has {count} rows, not {rows}"),
+    )?;
+    expect(
+        !typing(ui).get_chat_mention_open(),
+        "the list came back after sending",
+    )?;
+    let last = last_message(ui);
+    expect(last.author_name == "Pavel", "somebody else sent it")?;
+    match text {
+        None => Ok(()),
+        Some(text) => expect(
+            last.text == marked(text),
+            format!("the sent message is not “{text}” with its mention marked"),
+        ),
+    }
+}
+
+/// `text`, which starts with a mention, with that mention marked as the
+/// presenter marks one: in the accent of the theme.
+fn marked(text: &str) -> StyledText {
+    let (mention, rest) = text.split_once(' ').expect("a mention and words after it");
+    StyledText::from_markdown(&format!("<font color=\"#1264a3\">{mention}</font> {rest}"))
+        .expect("the expected markup parses")
 }
 
 /// A wheel over the profile must stay there: the chat behind it is not what
@@ -463,6 +831,11 @@ fn data(ui: &AppWindow) -> AppData<'_> {
 
 fn actions(ui: &AppWindow) -> Actions<'_> {
     ui.global::<Actions>()
+}
+
+/// What the composers tell the window: whether the list of names is up.
+fn typing(ui: &AppWindow) -> Typing<'_> {
+    ui.global::<Typing>()
 }
 
 fn log_message_matching(ui: &AppWindow, predicate: impl Fn(&Message) -> bool) -> Message {

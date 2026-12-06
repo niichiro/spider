@@ -179,6 +179,8 @@ Text {
 
 Callbacks: `link-clicked(link: string)` — клик по ссылке, параметр — ссылка.
 
+**Выделение изнутри** (`items/text.rs`, `StyledTextItem`; проверено на 1.19.1 по исходникам и сценами spider): `selectable` по умолчанию `false`. Для выделения нужна раскладка parley — при рендерере femtovg она есть (`renderer.text_has_parley_layout`), программный рендерер выделения не даёт. Ведёт себя как `TextInput`: drag — от символа к символу, двойной клик — слово, тройной — абзац; **нажатие забирает фокус** (`FocusReason::PointerClick`), поэтому у другого выделения он уходит; клик без протяжки всё равно идёт по ссылке; Ctrl+C копирует выделенное и Ctrl+A выделяет всё, когда элемент в фокусе; `FocusOut` снимает выделение, кроме причин `WindowActivation` и `PopupActivation`; смена `text` сохраняет смещения выделения с клампом. Курсор над таким текстом — I-beam, над ссылкой — pointer. Цвета выделения задаются явно (`selection-background-color`, `selection-foreground-color`), иначе они от стиля. Для полей «только прочитать» используют не `Text`, а `TextInput { read-only: true; }`: рисуется там же, где рисовал `Text` (проверено попиксельно), а мыши и клавиатурой выделяется. Сцены: `32-text-selected`, `38-profile-text-selects`.
+
 Функции:
 - `set-selection-offsets(anchor: int, focus: int)` — выделение между двумя UTF-8 byte offset'ами; anchor неподвижен, focus подвижен (может быть раньше); одинаковые значения снимают выделение.
 - `select-all()`, `clear-selection()`, `copy()` (в clipboard).
@@ -551,6 +553,8 @@ Rectangle {
     }
 }
 ```
+
+**Присвоение `text` извне** (`items/text.rs`, `TextInput::align_to_text`): когда `text` меняют не самим полем (из кода `.slint` или из Rust), курсор и якорь **остаются на прежнем байтовом смещении** с клампом к границе графемы нового текста, а не переходят в конец; стек undo при этом очищается. Выравнивание выполняется отложенно, поэтому курсор ставят сразу после присваивания: `input.text = value; input.set-selection-offsets(n, n);`. `edited` вызывается только при изменении текста пользователем, программное присваивание его не вызывает. Позицию курсора в тексте узнать нельзя (`cursor-position-changed` даёт только пиксели), так что дополнение по `@` в spider работает для `@` в конце набранного текста.
 
 Источник: https://docs.slint.dev/latest/docs/slint/reference/keyboard-input/textinput.md (первоисточник: internal/compiler/builtin_elements.rs).
 

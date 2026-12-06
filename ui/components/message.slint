@@ -221,11 +221,16 @@ export component MessageItem inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
+                // Selectable with the mouse, as text in a chat is: press and
+                // drag, double click for a word. The press takes the focus.
                 StyledText {
                     text: root.message.text;
                     default-color: Theme.text;
                     default-font-size: Theme.font-body;
                     link-color: Theme.accent;
+                    selectable: true;
+                    selection-background-color: Theme.selection;
+                    selection-foreground-color: Theme.text;
                     link-clicked(link) => { Platform.open-url(link); }
                 }
 

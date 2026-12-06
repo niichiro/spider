@@ -1,15 +1,76 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { Member, MentionCompletion } from "../model.slint";
+import { AppData, Actions } from "../state.slint";
+import { Avatar } from "avatar.slint";
 import { IconButton } from "icon-button.slint";
 import { Icons } from "../icons.slint";
 
+// One name in the list that completes a `@`.
+component MentionRow inherits Rectangle {
+    in property <Member> member;
+    in property <bool> highlighted;
+    callback pick();
+
+    border-radius: Theme.radius;
+    background: root.highlighted ? Theme.accent-soft : tap.has-hover ? Theme.bg-subtle : transparent;
+
+    accessible-role: button;
+    accessible-label: root.member.full-name;
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        Avatar {
+            width: Theme.avatar-size-medium;
+            height: Theme.avatar-size-medium;
+            data: root.member.avatar;
+        }
+        Text {
+            text: root.member.full-name;
+            color: Theme.text;
+            accessible-role: none;
+        }
+        Text {
+            text: root.member.is-me ? "(you)" : root.member.title;
+            color: Theme.text-secondary;
+            font-size: Theme.font-label;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
 // Message input. Enter sends, Shift+Enter breaks the line; the text is
-// markdown, rendered by the message component.
+// markdown, rendered by the message component. A `@` opens the list of the
+// people it can address in this chat.
 export component Composer inherits Rectangle {
     in property <string> placeholder: "Message";
+    // The list of names is up; the window then leaves Escape to the text.
+    out property <bool> mention-open: root.mention-shown && root.suggestions.length > 0;
     callback send(text: string);
 
     private property <bool> can-send: input.text != "";
+
+    // Who the `@` being typed can become, which of them is highlighted, and
+    // whether the list is up at all.
+    private property <[Member]> suggestions;
+    private property <int> mention-index: 0;
+    private property <bool> mention-shown: false;
+    // What the host made of the last completed `@`.
+    private property <MentionCompletion> completion;
+    // The names come from the chat: in another one the list is out of date.
+    property <string> conversation: AppData.active-conversation-id;
+
+    changed conversation => { root.mention-shown = false; }
 
     // The frame around everything, and the margin of the text inside its scroll area.
     private property <length> frame-padding: 6px;
@@ -20,6 +81,14 @@ export component Composer inherits Rectangle {
     private property <length> min-text-height: 32px;
     private property <length> max-text-height: 180px;
     private property <length> text-area-height: min(root.max-text-height, max(root.min-text-height, input.preferred-height + 2 * root.text-padding));
+
+    // The list of names hangs over the log, above the text.
+    private property <length> mention-width: 280px;
+    // One name with the gap below it.
+    private property <length> mention-pitch: 34px;
+    private property <length> mention-inset: 4px;
+    // A longer list scrolls; this many names stay in view.
+    private property <length> mention-window: 6 * root.mention-pitch;
 
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.border;
@@ -50,15 +119,41 @@ export component Composer inherits Rectangle {
                         wrap: word-wrap;
                         color: Theme.text;
                         font-size: Theme.font-body;
-                        selection-background-color: Theme.accent;
-                        selection-foreground-color: Theme.text-inverse;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text;
                         key-pressed(event) => {
+                            if (root.mention-open) {
+                                if (event.text == Key.DownArrow) {
+                                    root.step-mentions(1);
+                                    return accept;
+                                }
+                                if (event.text == Key.UpArrow) {
+                                    root.step-mentions(-1);
+                                    return accept;
+                                }
+                                if (event.text == Key.Escape) {
+                                    root.mention-shown = false;
+                                    return accept;
+                                }
+                                // Enter and Tab take the highlighted name; Shift+Enter still breaks the line.
+                                if (event.text == Key.Tab || (event.text == Key.Return && !event.modifiers.shift)) {
+                                    root.complete-mention(root.mention-index);
+                                    return accept;
+                                }
+                                // The cursor is about to leave the unfinished mention.
+                                if (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                                    || event.text == Key.Home || event.text == Key.End) {
+                                    root.mention-shown = false;
+                                }
+                            }
                             if (event.text == Key.Return && !event.modifiers.shift) {
                                 root.submit();
                                 return accept;
                             }
                             reject
                         }
+                        // The text changed, so the `@` it may end with did too.
+                        edited => { root.query-mentions(); }
                         // Keep the line the cursor is on in view.
                         cursor-position-changed(cpos) => {
                             if (cpos.y + scroll.content-y > scroll.visible-height - root.line-height - root.text-padding) {
@@ -87,7 +182,7 @@ export component Composer inherits Rectangle {
             padding-right: 2px;
 
             Text {
-                text: "Markdown: **bold**  *italic*  ~~strike~~  `code`";
+                text: "Markdown: **bold**  *italic*  ~~strike~~  `code`   @name to mention";
                 color: Theme.text-muted;
                 font-size: Theme.font-small;
                 vertical-alignment: center;
@@ -108,7 +203,78 @@ export component Composer inherits Rectangle {
         }
     }
 
+    // The list of names. Always built and only shown on demand: its scroll
+    // position is reset while it is still closed.
+    mention-list := Rectangle {
+        visible: root.mention-open;
+        x: 0px;
+        y: -self.height - 4px;
+        width: root.mention-width;
+        height: min(rows.preferred-height, root.mention-window) + 2 * root.mention-inset;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: Theme.shadow-popup;
+
+        // Keeps clicks for the list: the log behind it must not take them.
+        TouchArea { }
+
+        list := ScrollView {
+            x: root.mention-inset;
+            y: root.mention-inset;
+            width: parent.width - 2 * root.mention-inset;
+            height: parent.height - 2 * root.mention-inset;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            rows := VerticalLayout {
+                padding: 0px;
+                spacing: 2px;
+
+                for m[index] in root.suggestions: MentionRow {
+                    height: root.mention-pitch - 2px;
+                    member: m;
+                    highlighted: index == root.mention-index;
+                    pick => { root.complete-mention(index); }
+                }
+            }
+        }
+    }
+
+    // Asks who the `@` the text ends with can become.
+    function query-mentions() {
+        root.mention-index = 0;
+        list.content-y = 0px;
+        root.suggestions = Actions.mention-suggestions(input.text);
+        root.mention-shown = root.suggestions.length > 0;
+    }
+
+    // Replaces the `@` being typed with the name, and puts the cursor after it.
+    function complete-mention(index: int) {
+        root.mention-shown = false;
+        root.completion = Actions.mention-completion(input.text, root.suggestions[index].name);
+        input.text = root.completion.text;
+        input.set-selection-offsets(root.completion.caret, root.completion.caret);
+        input.focus();
+    }
+
+    // Moves the highlight through the list, wrapping over at both ends, and
+    // keeps the highlighted name in view. `content-y` is how far the list was
+    // pushed up, as a negative number.
+    function step-mentions(step: int) {
+        root.mention-index = mod(root.mention-index + step + root.suggestions.length, root.suggestions.length);
+        if (-list.content-y > root.mention-index * root.mention-pitch) {
+            list.content-y = -root.mention-index * root.mention-pitch;
+        } else if (-list.content-y + list.visible-height < (root.mention-index + 1) * root.mention-pitch) {
+            list.content-y = list.visible-height - (root.mention-index + 1) * root.mention-pitch;
+        }
+    }
+
     public function submit() {
+        root.mention-shown = false;
         if (input.text == "") { return; }
         root.send(input.text);
         input.text = "";

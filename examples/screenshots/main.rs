@@ -19,16 +19,11 @@ use std::time::{Duration, Instant};
 
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer, WindowSize,
+    ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    WindowSize,
 };
 
 use spider::{AppWindow, MockBackend};
-
-/// Window sizes the layout is checked at, in logical pixels: a comfortable
-/// one, a 1440p screen and the floor.
-const WIDE: Point = (1280.0, 800.0);
-const QHD: Point = (2560.0, 1440.0);
-const MINIMUM: Point = (1024.0, 768.0);
 
 /// The time between two steps of a scene: enough for the hover animations
 /// to settle.
@@ -37,6 +32,12 @@ const TICK: Duration = Duration::from_millis(250);
 /// A pixel whose red, green and blue add up to less than this counts as ink:
 /// `#e0e0e0` and darker.
 const INK_LIMIT: u16 = 3 * 224;
+
+/// Window sizes the layout is checked at, in logical pixels: a comfortable
+/// one, a 1440p screen and the floor.
+const WIDE: Point = (1280.0, 800.0);
+const QHD: Point = (2560.0, 1440.0);
+const MINIMUM: Point = (1024.0, 768.0);
 
 type Point = (f32, f32);
 
@@ -302,15 +303,60 @@ fn wheel(ui: &AppWindow, at: Point, delta_y: f32) {
     });
 }
 
-fn press_escape(ui: &AppWindow) {
+/// Presses and releases a key; `text` is what the platform reports for it.
+fn press(ui: &AppWindow, text: impl Into<SharedString>) {
+    let text = text.into();
     for event in [
-        WindowEvent::KeyPressed {
-            text: Key::Escape.into(),
+        WindowEvent::KeyPressed { text: text.clone() },
+        WindowEvent::KeyReleased { text },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+}
+
+fn press_escape(ui: &AppWindow) {
+    press(ui, Key::Escape);
+}
+
+/// Types into whatever has focus, one key press a character.
+fn type_text(ui: &AppWindow, text: &str) {
+    for c in text.chars() {
+        press(ui, c.to_string());
+    }
+}
+
+/// Presses at `from`, moves to `to` while pressed, and lets go: what makes a
+/// selection.
+fn drag(ui: &AppWindow, from: Point, to: Point) {
+    for event in [
+        WindowEvent::PointerMoved {
+            position: point(from),
         },
-        WindowEvent::KeyReleased {
-            text: Key::Escape.into(),
+        WindowEvent::PointerPressed {
+            position: point(from),
+            button: PointerEventButton::Left,
+        },
+        WindowEvent::PointerMoved {
+            position: point(to),
+        },
+        WindowEvent::PointerReleased {
+            position: point(to),
+            button: PointerEventButton::Left,
         },
     ] {
         ui.window().dispatch_event(event);
     }
+}
+
+/// A color channel this far from the one looked for still counts as it.
+const COLOR_TOLERANCE: u8 = 3;
+
+/// How many pixels of the region are `color` (`0xRRGGBB`).
+fn pixels_of(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region, color: u32) -> usize {
+    let (r, g, b) = ((color >> 16) as u8, (color >> 8) as u8, color as u8);
+    let near = |found: u8, wanted: u8| found.abs_diff(wanted) <= COLOR_TOLERANCE;
+    rows(shot, region)
+        .flatten()
+        .filter(|pixel| near(pixel.r, r) && near(pixel.g, g) && near(pixel.b, b))
+        .count()
 }

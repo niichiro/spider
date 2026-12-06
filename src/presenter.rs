@@ -2,11 +2,13 @@
 //! times, folded messages and thread summaries all come from here.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use slint::{Color, ModelRc, StyledText, VecModel};
 
 use crate::backend::SignInError;
+use crate::mentions;
 use crate::model::{self as domain, Timestamp};
 use crate::{
     AvatarData, Conversation, ConversationKind, Emoji, Member, Message, Presence, Reaction,
@@ -43,6 +45,10 @@ const FOLD_WINDOW_MINUTES: u64 = 7;
 
 /// How many of the people who replied are shown under the root message.
 const REPLY_AUTHORS_SHOWN: usize = 2;
+
+/// Names that address everybody in the chat. They are shown like a mention and
+/// count as none.
+const BROADCAST_MENTIONS: [&str; 2] = ["channel", "here"];
 
 const UNKNOWN_TINT: Color = Color::from_rgb_u8(0x9a, 0x9a, 0x9a);
 
@@ -172,9 +178,84 @@ pub fn conversation(
 }
 
 /// The renderer understands a subset of CommonMark; whatever it rejects is
-/// still shown, as plain text.
-fn markdown(text: &str) -> StyledText {
-    StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(text))
+/// still shown: first without the highlighting, then as plain text.
+fn markdown(source: &str, marked: &str) -> StyledText {
+    StyledText::from_markdown(marked)
+        .or_else(|_| StyledText::from_markdown(source))
+        .unwrap_or_else(|_| StyledText::from_plain_text(source))
+}
+
+/// `source` with every mention wrapped for the renderer. What sits between
+/// backticks is left alone: code is shown as it was typed.
+fn highlighted(source: &str, members: &HashMap<String, domain::Member>, color: Color) -> String {
+    let mut found: Vec<Range<usize>> = members
+        .values()
+        .flat_map(|member| mentions::ranges(source, &member.name))
+        .chain(
+            BROADCAST_MENTIONS
+                .iter()
+                .flat_map(|name| mentions::ranges(source, name)),
+        )
+        .collect();
+    found.sort_unstable_by_key(|span| (span.start, span.end));
+    found.dedup();
+
+    let tag = format!("<font color=\"{}\">", hex(color));
+    let code = code_spans(source);
+    let mut marked = String::with_capacity(source.len() + found.len() * (tag.len() + 7));
+    let mut at = 0;
+    for mention in found {
+        let in_code = code
+            .iter()
+            .any(|span| span.start <= mention.start && mention.start < span.end);
+        if in_code || mention.start < at {
+            continue;
+        }
+        marked.push_str(&source[at..mention.start]);
+        marked.push_str(&tag);
+        marked.push_str(&source[mention.clone()]);
+        marked.push_str("</font>");
+        at = mention.end;
+    }
+    marked.push_str(&source[at..]);
+    marked
+}
+
+/// `color` the way markup spells it: `#rrggbb`.
+fn hex(color: Color) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        color.red(),
+        color.green(),
+        color.blue()
+    )
+}
+
+/// The spans of `text` between two runs of the same number of backticks.
+fn code_spans(text: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let ticks = rest[open..]
+            .bytes()
+            .take_while(|byte| *byte == b'`')
+            .count();
+        let closing = "`".repeat(ticks);
+        let body = &rest[open + ticks..];
+        // A run longer than the opening one does not close the span.
+        let end = body
+            .match_indices(closing.as_str())
+            .find(|(at, _)| !body[at + ticks..].starts_with('`'))
+            .map(|(at, _)| open + ticks + at + ticks);
+        let Some(end) = end else {
+            break;
+        };
+        spans.push(offset + open..offset + end);
+        rest = &rest[end..];
+        offset += end;
+    }
+    spans
 }
 
 /// Everything needed to present the messages seen by one member.
@@ -182,6 +263,8 @@ pub struct MessageView<'a> {
     me: &'a domain::Member,
     members: &'a HashMap<String, domain::Member>,
     now: Timestamp,
+    /// The color of a mention, the color links are shown in.
+    mention_color: Color,
 }
 
 impl<'a> MessageView<'a> {
@@ -189,8 +272,14 @@ impl<'a> MessageView<'a> {
         me: &'a domain::Member,
         members: &'a HashMap<String, domain::Member>,
         now: Timestamp,
+        mention_color: Color,
     ) -> Self {
-        Self { me, members, now }
+        Self {
+            me,
+            members,
+            now,
+            mention_color,
+        }
     }
 
     /// `previous` is the message shown right before this one in the same list,
@@ -219,7 +308,10 @@ impl<'a> MessageView<'a> {
             author: author.map_or_else(unknown_avatar, avatar),
             time: clock(message.at, offset).into(),
             date: date.into(),
-            text: markdown(&message.text),
+            text: markdown(
+                &message.text,
+                &highlighted(&message.text, self.members, self.mention_color),
+            ),
             edited: message.edited,
             compact: folded,
             reply_count: replies.len() as i32,
@@ -302,10 +394,21 @@ mod tests {
         ])
     }
 
+    /// The color of a mention: that of links in the theme.
+    const MENTION: Color = Color::from_rgb_u8(0x12, 0x64, 0xa3);
+    const MARKED_LENA: &str = "<font color=\"#1264a3\">@lena</font>";
+
+    fn seen_by<'a>(
+        me: &'a domain::Member,
+        members: &'a HashMap<String, domain::Member>,
+    ) -> MessageView<'a> {
+        MessageView::new(me, members, NOW, MENTION)
+    }
+
     #[test]
     fn consecutive_messages_of_one_author_fold_within_the_window() {
         let members = members();
-        let view = MessageView::new(&members["pavel"], &members, NOW);
+        let view = seen_by(&members["pavel"], &members);
         let first = message("m1", "lena", NOW.minutes_ago(10));
 
         let row = |id: &str, author: &str, minutes_ago: u64| {
@@ -326,7 +429,7 @@ mod tests {
     #[test]
     fn a_thread_is_summarized_under_its_root() {
         let members = members();
-        let view = MessageView::new(&members["pavel"], &members, NOW);
+        let view = seen_by(&members["pavel"], &members);
 
         let mut root = message("m1", "pavel", NOW.minutes_ago(60));
         root.reactions
@@ -354,7 +457,7 @@ mod tests {
         assert_eq!((reaction.count, reaction.mine), (2, true));
 
         // Seen by Lena, the same reaction is not hers.
-        let lena = MessageView::new(&members["lena"], &members, NOW);
+        let lena = seen_by(&members["lena"], &members);
         let reaction = lena
             .message(&root, None, [])
             .reactions
@@ -393,10 +496,39 @@ mod tests {
     #[test]
     fn markdown_is_parsed_and_bad_markup_still_shows() {
         assert_ne!(
-            markdown("**bold**"),
+            markdown("**bold**", "**bold**"),
             StyledText::from_plain_text("**bold**")
         );
         // Whatever the parser rejects must not panic or vanish.
-        let _ = markdown("<font color=\"red\">unclosed");
+        let _ = markdown(
+            "<font color=\"red\">unclosed",
+            "<font color=\"red\">unclosed",
+        );
+    }
+
+    #[test]
+    fn a_typed_mention_is_marked_whatever_the_case() {
+        assert_eq!(
+            highlighted("Thanks @lena and @LENA, @tim", &members(), MENTION),
+            format!("Thanks {MARKED_LENA} and <font color=\"#1264a3\">@LENA</font>, @tim"),
+        );
+    }
+
+    #[test]
+    fn everybody_is_marked_like_a_mention() {
+        assert_eq!(
+            highlighted("@channel bus @here", &members(), MENTION),
+            "<font color=\"#1264a3\">@channel</font> bus <font color=\"#1264a3\">@here</font>",
+        );
+    }
+
+    #[test]
+    fn code_keeps_its_at_as_typed() {
+        assert_eq!(
+            highlighted("`@lena` and ``@lena`` @lena", &members(), MENTION),
+            format!("`@lena` and ``@lena`` {MARKED_LENA}"),
+        );
+        // An address is not a mention of Lena either.
+        assert_eq!(highlighted("mail@lena", &members(), MENTION), "mail@lena");
     }
 }

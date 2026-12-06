@@ -18,9 +18,6 @@ const LOUNGE_MEMBERS: &[&str] = &["lena", "timur", "olga", "katya"];
 /// The account the seeded flags and counters belong to.
 const PAVEL: &str = "pavel";
 
-/// Mention highlighting, in the HTML the renderer understands.
-const MENTION: &str = "<font color=\"#1264a3\">";
-
 pub(super) fn workspaces() -> Vec<Workspace> {
     vec![workspace(MAIN, EVERYONE), workspace(LOUNGE, LOUNGE_MEMBERS)]
 }
@@ -230,7 +227,7 @@ pub(super) fn history(now: Timestamp) -> Vec<Message> {
         "general",
         "marina",
         355,
-        format!("{MENTION}@channel</font> The bus for the seaside excursion leaves at **09:15** tomorrow. Please be at the gate ten minutes early."),
+        "@channel The bus for the seaside excursion leaves at **09:15** tomorrow. Please be at the gate ten minutes early.",
         &[("🙌", &["pavel", "lena", "olga", "timur", "katya"]), ("👀", &["ilya"])],
     );
     log.msg(
@@ -323,7 +320,7 @@ pub(super) fn history(now: Timestamp) -> Vec<Message> {
         "random",
         "denis",
         20,
-        format!("{MENTION}@pavel</font> you are in charge of the projector again 😅"),
+        "@pavel you are in charge of the projector again 😅",
     );
 
     // #announce

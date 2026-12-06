@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { AppData, Actions, SidePanel } from "state.slint";
+import { AppData, Actions, SidePanel, Typing } from "state.slint";
 import { VerticalRule } from "components/rule.slint";
 import { SignInScreen } from "components/sign-in.slint";
 import { Sidebar } from "components/sidebar.slint";
@@ -10,18 +10,20 @@ import { MembersPanel } from "components/members-panel.slint";
 import { ProfilePanel } from "components/profile-panel.slint";
 
 // Only what this file re-exports reaches the Rust host.
-export { AppData, Actions, SidePanel } from "state.slint";
+export { AppData, Actions, SidePanel, Typing } from "state.slint";
 export {
     AvatarData,
     Conversation,
     ConversationKind,
     Emoji,
     Member,
+    MentionCompletion,
     Message,
     Presence,
     Reaction,
     Workspace,
 } from "model.slint";
+export { Theme } from "theme.slint";
 
 export component AppWindow inherits Window {
     title: "Spider";
@@ -38,10 +40,29 @@ export component AppWindow inherits Window {
 
     forward-focus: keys;
 
+    // The text field that had the keyboard may go away with the side panel
+    // or the profile. Slint rebuilds the tree before it runs change handlers,
+    // so by then the keyboard belongs to nobody: the window takes it back, or
+    // no key would reach anything from now on.
+    property <SidePanel> side-panel: AppData.side-panel;
+    property <bool> profile-open: AppData.profile-open;
+    changed side-panel => { root.reclaim-keyboard(); }
+    changed profile-open => { root.reclaim-keyboard(); }
+
+    // A text field that still has the keyboard keeps it.
+    function reclaim-keyboard() {
+        if (!TextInputInterface.text-input-focused) { keys.focus(); }
+    }
+
     keys := FocusScope {
         // Runs before whatever has focus, so Esc closes overlays even from a text field.
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
+                // A composer with its list of names up goes first: Esc puts the list away.
+                if ((AppData.signed-in && Typing.chat-mention-open)
+                    || (AppData.side-panel == SidePanel.thread && Typing.thread-mention-open)) {
+                    return reject;
+                }
                 if (AppData.profile-open) {
                     Actions.close-profile();
                     return accept;

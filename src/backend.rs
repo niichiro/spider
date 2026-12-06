@@ -29,6 +29,10 @@ pub trait Backend {
 
     fn members(&self, workspace_id: &str) -> Vec<Member>;
 
+    /// The members that `@` can address in the chat, in the order the client
+    /// offers them. Empty where there is nobody to choose, as in a direct chat.
+    fn mention_candidates(&self, conversation_id: &str) -> Vec<Member>;
+
     /// The chats `user_id` takes part in inside the workspace, with the unread
     /// counts and preferences of that user filled in.
     fn conversations(&self, workspace_id: &str, user_id: &str) -> Vec<Conversation>;

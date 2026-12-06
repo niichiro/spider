@@ -5,14 +5,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::backend::Backend;
+use crate::mentions;
 use crate::model::{self as domain, Preference, Timestamp};
 use crate::presenter::{self, MessageView};
 use crate::{
-    Actions, AppData, AppWindow, Conversation, ConversationKind, Emoji, Member, Message, SidePanel,
-    Workspace,
+    Actions, AppData, AppWindow, Conversation, ConversationKind, Emoji, Member, MentionCompletion,
+    Message, SidePanel, Theme, Workspace,
 };
 
 /// The lists and logs behind the UI, handed to the globals once and then
@@ -46,6 +47,10 @@ struct Client {
     /// `None` while the sign-in screen is up.
     viewer: Option<Viewer>,
     models: Models,
+    /// Who `@` can address in the open chat.
+    mention_candidates: Vec<domain::Member>,
+    /// The color a mention is shown in, read from the theme once.
+    mention_color: Color,
 }
 
 pub fn build(backend: Box<dyn Backend>) -> Result<AppWindow, slint::PlatformError> {
@@ -55,6 +60,8 @@ pub fn build(backend: Box<dyn Backend>) -> Result<AppWindow, slint::PlatformErro
         backend,
         viewer: None,
         models: Models::default(),
+        mention_candidates: Vec::new(),
+        mention_color: ui.global::<Theme>().get_accent(),
     };
     let workspaces: Vec<Workspace> = client
         .backend
@@ -149,8 +156,22 @@ pub fn build(backend: Box<dyn Backend>) -> Result<AppWindow, slint::PlatformErro
         let client = client.clone();
         move |member_id| client.borrow_mut().message_member(&member_id)
     });
+    actions.on_mention_suggestions({
+        let client = client.clone();
+        move |text| client.borrow().mention_suggestions(&text)
+    });
+    actions.on_mention_completion(|text, name| completion(&text, &name));
 
     Ok(ui)
+}
+
+/// The text of the composer after the `@` at its end grew into `name`.
+fn completion(text: &str, name: &str) -> MentionCompletion {
+    let completion = mentions::complete(text, name);
+    MentionCompletion {
+        text: completion.text.into(),
+        caret: completion.caret as i32,
+    }
 }
 
 impl Client {
@@ -176,6 +197,7 @@ impl Client {
 
     fn sign_out(&mut self) {
         self.viewer = None;
+        self.mention_candidates.clear();
         self.models.members.clear();
         self.models.channels.clear();
         self.models.directs.clear();
@@ -300,15 +322,43 @@ impl Client {
         data.set_side_panel(SidePanel::None);
         data.set_profile_open(false);
         self.backend.mark_read(&viewer.me.id, conversation_id);
+        self.mention_candidates = self.backend.mention_candidates(conversation_id);
         self.refresh_conversations(&ui);
         self.reload_log(conversation_id);
     }
 
-    fn reload_log(&mut self, conversation_id: &str) {
+    /// Who the `@` being typed at the end of `text` can become.
+    fn mention_suggestions(&self, text: &str) -> ModelRc<Member> {
         let Some(viewer) = self.viewer.as_ref() else {
+            return ModelRc::default();
+        };
+        let Some(query) = mentions::query(text) else {
+            return ModelRc::default();
+        };
+        let now = Timestamp::now();
+        let rows: Vec<Member> = mentions::suggestions(&self.mention_candidates, query.typed)
+            .into_iter()
+            .map(|member| presenter::member(member, &viewer.me.id, now))
+            .collect();
+        ModelRc::from(Rc::new(VecModel::from(rows)))
+    }
+
+    /// How the signed-in member sees the messages. Built for every log and
+    /// thread: the time labels are relative to now.
+    fn message_view(&self) -> Option<MessageView<'_>> {
+        let viewer = self.viewer.as_ref()?;
+        Some(MessageView::new(
+            &viewer.me,
+            &viewer.directory,
+            Timestamp::now(),
+            self.mention_color,
+        ))
+    }
+
+    fn reload_log(&mut self, conversation_id: &str) {
+        let Some(view) = self.message_view() else {
             return;
         };
-        let view = MessageView::new(&viewer.me, &viewer.directory, Timestamp::now());
         let history = self.backend.history(conversation_id);
 
         let mut replies: HashMap<&str, Vec<&domain::Message>> = HashMap::new();
@@ -342,10 +392,9 @@ impl Client {
         let Some(root) = self.backend.message(root_id) else {
             return false;
         };
-        let Some(viewer) = self.viewer.as_ref() else {
+        let Some(view) = self.message_view() else {
             return false;
         };
-        let view = MessageView::new(&viewer.me, &viewer.directory, Timestamp::now());
         let replies = self.backend.thread(root_id);
         let rows: Vec<Message> = replies
             .iter()

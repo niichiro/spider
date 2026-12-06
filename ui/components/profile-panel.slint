@@ -23,6 +23,16 @@ component SectionTitle inherits VerticalLayout {
     }
 }
 
+// A value the reader may select and copy: a text field that takes no typing.
+component SelectableText inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.text;
+    selection-background-color: Theme.selection;
+    selection-foreground-color: Theme.text;
+}
+
 component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
@@ -37,10 +47,8 @@ component Field inherits VerticalLayout {
         font-size: Theme.font-small;
         accessible-role: none;
     }
-    Text {
+    SelectableText {
         text: root.value;
-        color: Theme.text;
-        wrap: word-wrap;
     }
 }
 
@@ -124,12 +132,10 @@ export component ProfilePanel inherits Rectangle {
                         presence: root.member.presence;
                         size: 12px;
                     }
-                    Text {
+                    SelectableText {
                         text: root.member.full-name;
-                        color: Theme.text;
                         font-size: 20px;
                         font-weight: 700;
-                        wrap: word-wrap;
                     }
                 }
 
@@ -137,10 +143,9 @@ export component ProfilePanel inherits Rectangle {
                     padding-bottom: 4px;
                     spacing: 1px;
 
-                    Text {
+                    SelectableText {
                         text: root.member.title;
                         color: Theme.text-secondary;
-                        wrap: word-wrap;
                     }
                     Text {
                         text: presence-label(root.member.presence);

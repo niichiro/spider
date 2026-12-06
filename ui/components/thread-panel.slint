@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ConversationKind } from "../model.slint";
-import { AppData, Actions } from "../state.slint";
+import { AppData, Actions, Typing } from "../state.slint";
 import { Composer } from "composer.slint";
 import { MessageItem } from "message.slint";
 import { Rule } from "rule.slint";
@@ -15,9 +15,15 @@ export component ThreadPanel inherits SidePanel {
         ? "# \{AppData.active-conversation.name}" : AppData.active-conversation.name;
 
     property <string> root-id: AppData.thread-root.id;
+    out property <bool> mention-open: composer.mention-open;
 
     // Another thread was opened: show its latest reply.
     changed root-id => { log.resume-following(); }
+
+    // The window leaves Escape to an open list, so it has to know about it;
+    // a freshly built panel has none.
+    init => { Typing.thread-mention-open = false; }
+    changed mention-open => { Typing.thread-mention-open = root.mention-open; }
 
     close => { Actions.close-side-panel(); }
 
@@ -66,7 +72,7 @@ export component ThreadPanel inherits SidePanel {
         padding: 10px;
         spacing: 0px;
 
-        Composer {
+        composer := Composer {
             placeholder: "Reply…";
             send(text) => {
                 log.resume-following();

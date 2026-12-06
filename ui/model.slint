@@ -56,6 +56,13 @@ export struct Emoji {
     label: string,
 }
 
+// What the composer holds after a `@` was completed: the whole text, and
+// where in it the cursor belongs, in bytes.
+export struct MentionCompletion {
+    text: string,
+    caret: int,
+}
+
 export struct Message {
     id: string,
     author-id: string,

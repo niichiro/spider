@@ -85,6 +85,8 @@ export component Example inherits Text { text: "hello"; }
 - `is-float() -> bool` — отличить валидное число (в т.ч. `0`) от невалидной строки.
 - `replace-all(from: string, to: string) -> string` (`"abc".replace-all("", "-")` = `"-a-b-c-"`).
 
+Это весь набор методов `string` в 1.19.1 (`i-slint-compiler-1.19.1/lookup.rs`): **нет** `index-of`, `slice`, `contains`, `concat` для строк (`index-of` и `push` есть только у массивов). Нарезку строк делают в Rust и передают результат через колбэк с возвращаемым значением или свойство. В логическом выражении смесь `&&` и `||` требует скобок — иначе ошибка `Use parentheses to disambiguate between && and ||`.
+
 ```slint
 property<bool> res1: "Hello".starts-with("He"); // true
 property<string> basic: "hello".replace-all("l", "L"); // "heLLo"

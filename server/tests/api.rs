@@ -3,26 +3,22 @@
 
 use std::time::Duration;
 
+use spider_proto::failure::reason_of;
 use spider_proto::spider::v1::{
-    EventEnvelope, GetUserRequest, ListMembersRequest, Presence, PresenceChangedEvent,
-    SendMessageRequest, SetTypingRequest, SignInRequest, StreamEventsRequest,
-    auth_client::AuthClient, event_envelope::Event, events_client::EventsClient,
+    GetUserRequest, LeaveConversationRequest, ListConversationsRequest, ListMembersRequest,
+    Presence, PresenceChangedEvent, Reason, SendMessageRequest, SetTypingRequest, SignInRequest,
+    conversations_client::ConversationsClient, event_envelope::Event,
     messages_client::MessagesClient, users_client::UsersClient,
 };
 use spider_server::auth::{AuthContext, Sessions, sessions::RefreshError};
 use spider_server::error::Error;
 use spider_server::mock::world::{Subscription, TYPING_WINDOW};
 use spider_server::{App, Config};
-use tonic::codec::Streaming;
-use tonic::metadata::MetadataValue;
-use tonic::{Code, Request, Status};
-use tonic_types::StatusExt;
+use tonic::Code;
 
-const MAIN: &str = "artek-2026";
 const LOUNGE: &str = "artek-lounge";
 const ME: &str = "pavel";
 const LENA: &str = "lena";
-const PASSWORD: &str = "spider-demo";
 
 const SECOND: Duration = Duration::from_secs(1);
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -406,81 +402,13 @@ async fn events_come_in_order_without_gaps() {
     assert!(positions.windows(2).all(|pair| pair[0] + 1 == pair[1]));
 }
 
+// Each test binary takes a part of the support; the rest is another's.
+#[allow(dead_code)]
+mod support;
+use support::{MAIN, PASSWORD};
+use support::{authorized, next, reason, server, sign_in_on, stream};
+
 // ---- over the wire ----
-
-/// A server on a free port, and a client signed in to it.
-struct Server {
-    endpoint: String,
-    app: App,
-}
-
-async fn server() -> Server {
-    let (addr, app) = spider_server::start_in_background(Config::default())
-        .await
-        .expect("the server starts");
-    Server {
-        endpoint: format!("http://{addr}"),
-        app,
-    }
-}
-
-async fn sign_in_on(server: &Server, email: &str, workspace: &str) -> AuthContext {
-    let mut auth = AuthClient::connect(server.endpoint.clone())
-        .await
-        .expect("the server is reachable");
-    let opened = auth
-        .sign_in(SignInRequest {
-            workspace_id: workspace.into(),
-            email: email.into(),
-            password: PASSWORD.into(),
-        })
-        .await
-        .expect("signed in")
-        .into_inner();
-    AuthContext {
-        user_id: opened.user.expect("the member").id,
-        workspace_id: opened.workspace.expect("the workspace").id,
-        access_token: opened.access_token,
-    }
-}
-
-fn authorized<T>(message: T, who: &AuthContext) -> Request<T> {
-    let mut request = Request::new(message);
-    request.metadata_mut().insert(
-        "authorization",
-        MetadataValue::try_from(format!("Bearer {}", who.access_token)).expect("a header value"),
-    );
-    request
-}
-
-async fn stream(server: &Server, who: &AuthContext, after_seq: u64) -> Streaming<EventEnvelope> {
-    EventsClient::connect(server.endpoint.clone())
-        .await
-        .expect("the server is reachable")
-        .stream_events(authorized(StreamEventsRequest { after_seq }, who))
-        .await
-        .expect("the stream opens")
-        .into_inner()
-}
-
-/// The next event of the stream.
-async fn next(events: &mut Streaming<EventEnvelope>) -> EventEnvelope {
-    events
-        .message()
-        .await
-        .expect("the stream lives")
-        .expect("an event")
-}
-
-/// The reason the status carries.
-fn reason(status: &Status) -> String {
-    status
-        .get_error_details()
-        .error_info()
-        .expect("the status says why")
-        .reason
-        .clone()
-}
 
 #[tokio::test]
 async fn a_call_without_a_token_is_refused_with_a_reason() {
@@ -493,7 +421,7 @@ async fn a_call_without_a_token_is_refused_with_a_reason() {
         .await
         .expect_err("nobody is signed in");
     assert_eq!(status.code(), Code::Unauthenticated);
-    assert_eq!(reason(&status), "unauthenticated");
+    assert_eq!(reason(&status), Reason::Unauthenticated);
 
     // A made-up token is nobody, too.
     let nobody = AuthContext {
@@ -529,7 +457,7 @@ async fn what_is_not_ones_to_do_is_refused_with_a_reason() {
         .await
         .expect_err("not his chat");
     assert_eq!(status.code(), Code::PermissionDenied);
-    assert_eq!(reason(&status), "forbidden");
+    assert_eq!(reason(&status), Reason::Forbidden);
 
     // Nobody who is not of his workspace is found in it.
     let mut users = UsersClient::connect(server.endpoint.clone())
@@ -545,7 +473,7 @@ async fn what_is_not_ones_to_do_is_refused_with_a_reason() {
         .await
         .expect_err("no such member");
     assert_eq!(status.code(), Code::NotFound);
-    assert_eq!(reason(&status), "not_found");
+    assert_eq!(reason(&status), Reason::NotFound);
 }
 
 #[tokio::test]
@@ -765,4 +693,58 @@ async fn typing_lives_as_long_as_the_server_says() {
         .next_back()
         .expect("Lena is told");
     assert!(typing.until_ms >= before + TYPING_WINDOW);
+}
+
+// ---- leaving a chat ----
+
+#[tokio::test]
+async fn a_member_who_leaves_a_chat_is_told_it_is_gone_on_their_stream() {
+    let server = server().await;
+    let pavel = sign_in_on(&server, "pavel@artek.example", MAIN).await;
+    let mut events = stream(&server, &pavel, 0).await;
+    assert!(matches!(
+        next(&mut events).await.event,
+        Some(Event::Ready(_))
+    ));
+    let mut conversations = ConversationsClient::connect(server.endpoint.clone())
+        .await
+        .expect("the server is reachable");
+
+    conversations
+        .leave_conversation(authorized(
+            LeaveConversationRequest {
+                conversation_id: "random".into(),
+            },
+            &pavel,
+        ))
+        .await
+        .expect("Pavel leaves #random");
+
+    // His stream says so, and his list no longer has it.
+    let told = next(&mut events).await;
+    assert!(
+        matches!(&told.event, Some(Event::ConversationRemoved(gone)) if gone.conversation_id == "random"),
+        "{told:?}"
+    );
+    let listed = conversations
+        .list_conversations(authorized(ListConversationsRequest {}, &pavel))
+        .await
+        .expect("the chats are listed")
+        .into_inner()
+        .conversations;
+    assert!(!listed.iter().any(|chat| chat.id == "random"));
+    assert!(listed.iter().any(|chat| chat.id == "general"));
+
+    // A chat of two is not left.
+    let status = conversations
+        .leave_conversation(authorized(
+            LeaveConversationRequest {
+                conversation_id: "dm-pavel-lena".into(),
+            },
+            &pavel,
+        ))
+        .await
+        .expect_err("a direct chat is not left");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(reason_of(&status), Some(Reason::InvalidArgument));
 }

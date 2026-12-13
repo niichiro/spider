@@ -24,6 +24,29 @@ enum Preference {
   PREFERENCE_MUTED = 2;
 }
 
+// Why a call did not go through. The client tells these apart, so they are a
+// part of the contract, and they travel typed — in an ErrorDetail, never as
+// text to read back.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  // There is no live session behind the call.
+  REASON_UNAUTHENTICATED = 1;
+  // The address may be unknown or the password wrong; the server does not
+  // say which, so that nobody can probe for addresses.
+  REASON_INVALID_CREDENTIALS = 2;
+  REASON_INVALID_REFRESH_TOKEN = 3;
+  // The password was right, but the address is of no member of the workspace.
+  REASON_NOT_MEMBER = 4;
+  REASON_UNKNOWN_WORKSPACE = 5;
+  REASON_INVALID_EMAIL = 6;
+  // Too many wrong attempts were made for the address.
+  REASON_TOO_MANY_ATTEMPTS = 7;
+  REASON_NOT_FOUND = 8;
+  // What was asked is not the caller's to do.
+  REASON_FORBIDDEN = 9;
+  REASON_INVALID_ARGUMENT = 10;
+}
+
 // A communication space. Who may enter it is decided by the server alone.
 message Workspace {
   string id = 1;
@@ -114,4 +137,10 @@ message Message {
   // When the newest reply of the thread was created, in milliseconds since
   // the Unix epoch; zero without replies.
   int64 thread_last_reply_at_ms = 18;
+}
+
+// Why a call did not go through, as its status carries it: among the details
+// of the `google.rpc.Status`, for whoever branches on the reason.
+message ErrorDetail {
+  Reason reason = 1;
 }

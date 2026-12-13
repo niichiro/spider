@@ -12,6 +12,10 @@ service Conversations {
   rpc SetPreference(SetPreferenceRequest) returns (Conversation);
   // Moves a read cursor forward; it never moves back.
   rpc MarkRead(MarkReadRequest) returns (MarkReadResponse);
+  // Takes the caller out of the chat: they are told it is gone from their
+  // chats, whoever stays is told how the chat stands now. A direct chat is
+  // not left.
+  rpc LeaveConversation(LeaveConversationRequest) returns (LeaveConversationResponse);
 }
 
 message ListConversationsRequest {}
@@ -39,3 +43,9 @@ message MarkReadRequest {
 }
 
 message MarkReadResponse {}
+
+message LeaveConversationRequest {
+  string conversation_id = 1;
+}
+
+message LeaveConversationResponse {}

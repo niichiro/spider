@@ -6,7 +6,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::model::{Message, Timestamp, set_reaction};
+use crate::model::{Message, moment, set_reaction};
 use crate::store::{code, count, flag, whole};
 
 use super::{conversation, receipt};
@@ -99,13 +99,13 @@ pub(crate) fn put(conn: &Connection, message: &Message) -> rusqlite::Result<()> 
             message.seq.map(|seq| seq as i64),
             message.thread_root_id,
             message.author_id,
-            message.at.as_millis() as i64,
+            message.at.as_millisecond(),
             code(message.edited),
             code(message.deleted),
             message.text,
             message.reply_count,
             packed(&message.reply_authors),
-            message.last_reply_at.map(|at| at.as_millis() as i64),
+            message.last_reply_at.map(|at| at.as_millisecond()),
             message.unread_replies,
             packed(&message.recipients),
             packed(&message.reactions),
@@ -442,16 +442,14 @@ fn of_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         thread_root_id: row.get("thread_root_id")?,
         author_id: row.get("author_id")?,
         seq: row.get::<_, Option<i64>>("seq")?.map(whole),
-        at: Timestamp::from_millis(whole(row.get("created_ms")?)),
+        at: moment(row.get("created_ms")?),
         text: row.get("text")?,
         edited: flag(row.get("edited")?),
         deleted: flag(row.get("deleted")?),
         reactions: unpacked(&row.get::<_, String>("reactions")?),
         reply_count: count(row.get("reply_count")?),
         reply_authors: unpacked(&row.get::<_, String>("reply_authors")?),
-        last_reply_at: last_reply_ms
-            .filter(|ms| *ms > 0)
-            .map(|ms| Timestamp::from_millis(whole(ms))),
+        last_reply_at: last_reply_ms.filter(|ms| *ms > 0).map(moment),
         unread_replies: count(row.get("unread_replies")?),
         recipients: unpacked(&row.get::<_, String>("recipients")?),
         read_by: Vec::new(),

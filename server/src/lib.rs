@@ -9,10 +9,11 @@ pub mod mock;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
+use jiff::Timestamp;
 use spider_proto::spider::v1::{
     EventEnvelope, Message, RefreshResponse, SignInRequest, SignInResponse, Workspace,
 };
@@ -152,7 +153,7 @@ impl App {
         }
         let tokens = self.state.sessions.open(&member.id, &space.id);
         Ok(SignInResponse {
-            access_expires_at_ms: now_ms() + millis(self.state.sessions.access_ttl()),
+            access_expires_at_ms: dies_in(self.state.sessions.access_ttl()),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
             user: Some(member),
@@ -167,7 +168,7 @@ impl App {
             .refresh(refresh_token)
             .map_err(|_| Error::InvalidRefreshToken)?;
         Ok(RefreshResponse {
-            access_expires_at_ms: now_ms() + millis(self.state.sessions.access_ttl()),
+            access_expires_at_ms: dies_in(self.state.sessions.access_ttl()),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
         })
@@ -284,13 +285,7 @@ fn is_email(text: &str) -> bool {
         && !text.chars().any(char::is_whitespace)
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
-fn millis(duration: Duration) -> i64 {
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+/// When a token born now dies, as the wire says a moment.
+fn dies_in(ttl: Duration) -> i64 {
+    (Timestamp::now() + ttl).as_millisecond()
 }

@@ -18,15 +18,13 @@ use crate::mock::world::Subscription;
 /// How many events may wait for a slow reader before it has to make room.
 const QUEUE: usize = 64;
 
-pub type EventStream = Pin<Box<dyn Stream<Item = Result<EventEnvelope, Status>> + Send + 'static>>;
-
 pub struct EventsApi {
     pub(super) app: App,
 }
 
 #[tonic::async_trait]
 impl Events for EventsApi {
-    type StreamEventsStream = EventStream;
+    type StreamEventsStream = Live;
 
     async fn stream_events(
         &self,
@@ -53,15 +51,16 @@ impl Events for EventsApi {
             changed,
             sender,
         ));
-        let mut live = Live {
+        // The stream is what is sent, as it is: the generated trait asks for
+        // a type of its own, not for a box.
+        let live = Live {
             events: ReceiverStream::new(receiver),
             app: self.app.clone(),
             member: caller.user_id,
             id,
-            pump: None,
+            pump: pump.abort_handle(),
         };
-        live.pump = Some(pump.abort_handle());
-        Ok(Response::new(Box::pin(live)))
+        Ok(Response::new(live))
     }
 }
 
@@ -97,15 +96,16 @@ async fn pump(
     }
 }
 
-/// A member's stream on its way out. However it ends — the client closed
-/// it, or the connection did — the member is away from the keyboard from
-/// then on, and nothing is read for the stream any more.
-struct Live {
+/// A member's stream on its way out: the type the `Events` service answers
+/// with. However it ends — the client closed it, or the connection did —
+/// the member is away from the keyboard from then on, and nothing is read
+/// for the stream any more.
+pub struct Live {
     events: ReceiverStream<Result<EventEnvelope, Status>>,
     app: App,
     member: String,
     id: u64,
-    pump: Option<tokio::task::AbortHandle>,
+    pump: tokio::task::AbortHandle,
 }
 
 impl Stream for Live {
@@ -119,8 +119,6 @@ impl Stream for Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.app.stream_closed(&self.member, self.id);
-        if let Some(pump) = &self.pump {
-            pump.abort();
-        }
+        self.pump.abort();
     }
 }

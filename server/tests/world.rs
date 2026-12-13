@@ -1,100 +1,17 @@
 //! The rules of the world, as the client meets them: who sees what, what the
 //! counters count, and what everybody is told.
 
-use spider_proto::spider::v1::{
-    Conversation, ConversationKind, Message, Preference, Reaction, event_envelope::Event,
-};
+use spider_proto::spider::v1::{ConversationKind, Preference, event_envelope::Event};
 use spider_server::auth::AuthContext;
 use spider_server::error::Error;
 use spider_server::mock::{World, world::now};
-
-const MAIN: &str = "artek-2026";
-const ME: &str = "pavel";
-const LENA: &str = "lena";
-const TIMUR: &str = "timur";
-const MARINA: &str = "marina";
-const DENIS: &str = "denis";
-
-const CHATS: [&str; 9] = [
-    "general",
-    "announce",
-    "design",
-    "eng",
-    "random",
-    "dm-pavel-lena",
-    "dm-pavel-timur",
-    "dm-pavel-marina",
-    "dm-pavel-denis",
-];
-
-fn signed_in(user: &str, workspace: &str) -> AuthContext {
-    AuthContext {
-        user_id: user.into(),
-        workspace_id: workspace.into(),
-        access_token: String::new(),
-    }
-}
-
-fn me() -> AuthContext {
-    signed_in(ME, MAIN)
-}
-
-/// The chat as `viewer` sees it.
-fn seen(world: &World, viewer: &str, chat: &str) -> Conversation {
-    let chat = world.chat(chat).expect("a seeded chat");
-    world.conversation(chat, viewer)
-}
-
-/// The flags, the counters and the cursor of `viewer` in the chat.
-fn state(world: &World, viewer: &str, chat: &str) -> (bool, bool, u32, u32, u64) {
-    let state = seen(world, viewer, chat).state.expect("the caller's state");
-    (
-        state.favorite,
-        state.muted,
-        state.unread_count,
-        state.mention_count,
-        state.last_read_seq,
-    )
-}
-
-/// What `member` was told so far.
-fn told(world: &World, member: &str) -> Vec<Event> {
-    world
-        .events_after(member, 0)
-        .0
-        .iter()
-        .filter_map(|envelope| envelope.event.clone())
-        .collect()
-}
-
-/// The top-level message of the chat whose text starts with `prefix`.
-fn root_of(world: &World, chat: &str, prefix: &str) -> Message {
-    world
-        .messages
-        .iter()
-        .find(|message| {
-            message.conversation_id == chat
-                && message.thread_root_id.is_empty()
-                && message.text.starts_with(prefix)
-        })
-        .expect("a seeded message")
-        .clone()
-}
-
-/// Pavel writes in the chat, or in the thread.
-fn post(world: &mut World, chat: &str, thread: &str, text: &str) -> Message {
-    world
-        .send(&me(), chat, thread, "", text.to_owned())
-        .expect("the message is posted")
-        .0
-}
-
-/// Another member writes, the way one who is not at the keyboard would.
-fn say(world: &mut World, member: &str, chat: &str, thread: &str, text: &str) {
-    world
-        .answer(member, chat, thread, text.to_owned())
-        .expect("the message is posted");
-}
+// Each test binary takes a part of the support; the rest is another's.
+#[allow(dead_code)]
+mod support;
+use support::world::{
+    CHATS, DENIS, LENA, MAIN, MARINA, ME, TIMUR, me, post, root_of, say, seen, signed_in, state,
+    told,
+};
 
 #[test]
 fn the_chats_carry_the_lists_and_flags_of_the_user() {
@@ -123,7 +40,6 @@ fn the_chats_carry_the_lists_and_flags_of_the_user() {
         .collect();
     assert_eq!(muted, ["announce"]);
 }
-
 #[test]
 fn a_direct_chat_is_named_after_whoever_is_on_the_other_end() {
     let world = World::seeded(now());
@@ -137,7 +53,6 @@ fn a_direct_chat_is_named_after_whoever_is_on_the_other_end() {
     assert_eq!(hers.name, "Pavel Sorokin");
     assert_eq!(hers.partner_id, ME);
 }
-
 #[test]
 fn the_scope_belongs_to_the_workspace() {
     let world = World::seeded(now());
@@ -172,7 +87,6 @@ fn the_scope_belongs_to_the_workspace() {
         "a reply of the chat came after its newest message"
     );
 }
-
 #[test]
 fn only_pavel_left_something_unread() {
     let world = World::seeded(now());
@@ -212,7 +126,6 @@ fn only_pavel_left_something_unread() {
         );
     }
 }
-
 #[test]
 fn a_direct_chat_is_opened_once() {
     let mut world = World::seeded(now());
@@ -243,7 +156,6 @@ fn a_direct_chat_is_opened_once() {
         Err(Error::NotFound("member"))
     );
 }
-
 #[test]
 fn preferences_are_set_for_one_user_only() {
     let mut world = World::seeded(now());
@@ -285,29 +197,6 @@ fn preferences_are_set_for_one_user_only() {
     assert_eq!(told(&world, ME).len(), 4);
     assert_eq!(told(&world, LENA).len(), 0);
 }
-
-#[test]
-fn a_reply_joins_the_thread_of_its_root() {
-    let mut world = World::seeded(now());
-    let root = root_of(&world, "general", "Moving the client");
-    let reply = post(&mut world, "general", &root.id, "On it.");
-    assert_eq!(reply.thread_root_id, root.id);
-    assert!(reply.seq > root.seq);
-
-    let after = root_of(&world, "general", "Moving the client");
-    assert_eq!(after.reply_count, root.reply_count + 1);
-    // Who replied, in the order of their first reply: Marina is already in
-    // the thread, and the author of the root joins once they reply too.
-    assert_eq!(after.reply_author_ids, ["marina", "pavel"]);
-    assert_eq!(after.thread_last_reply_at_ms, reply.created_ms);
-
-    // The reply waits in its thread: the chat itself is without it.
-    let (chat, _) = world
-        .list_messages(ME, "general", 0, 100)
-        .expect("a member");
-    assert!(chat.iter().all(|message| message.id != reply.id));
-}
-
 #[test]
 fn my_message_leaves_my_counter_alone_and_raises_hers() {
     let mut world = World::seeded(now());
@@ -315,7 +204,6 @@ fn my_message_leaves_my_counter_alone_and_raises_hers() {
     assert_eq!(state(&world, ME, "general").2, 0);
     assert_eq!(state(&world, LENA, "general").2, 1);
 }
-
 #[test]
 fn only_whoever_a_message_addresses_sees_a_mention() {
     let mut world = World::seeded(now());
@@ -326,7 +214,6 @@ fn only_whoever_a_message_addresses_sees_a_mention() {
     assert_eq!(state(&world, LENA, "general").2, 1);
     assert_eq!(state(&world, LENA, "general").3, 0);
 }
-
 #[test]
 fn an_address_and_the_start_of_a_name_mention_nobody() {
     let mut world = World::seeded(now());
@@ -342,7 +229,6 @@ fn an_address_and_the_start_of_a_name_mention_nobody() {
     assert!(start.mention_user_ids.is_empty());
     assert_eq!(name.mention_user_ids, [TIMUR]);
 }
-
 #[test]
 fn reading_a_chat_clears_what_was_unread() {
     let mut world = World::seeded(now());
@@ -363,7 +249,6 @@ fn reading_a_chat_clears_what_was_unread() {
     assert_eq!(chat.id, "dm-pavel-lena");
     assert_eq!(chat.state.expect("his").unread_count, 0);
 }
-
 #[test]
 fn ten_new_messages_are_counted_as_ten() {
     let mut world = World::seeded(now());
@@ -387,7 +272,6 @@ fn ten_new_messages_are_counted_as_ten() {
         .expect("Pavel is in the chat");
     assert_eq!(state(&world, ME, "general").2, 0);
 }
-
 #[test]
 fn a_channel_message_waits_for_the_last_member_to_read_it() {
     let mut world = World::seeded(now());
@@ -409,7 +293,6 @@ fn a_channel_message_waits_for_the_last_member_to_read_it() {
         .expect("a member");
     assert!(receipts_of(&world, ME).contains(&("ilya".to_owned(), mine.seq)));
 }
-
 #[test]
 fn a_snapshot_speaks_only_of_the_workspace_it_is_asked_in() {
     const LOUNGE: &str = "artek-lounge";
@@ -445,7 +328,6 @@ fn a_snapshot_speaks_only_of_the_workspace_it_is_asked_in() {
         main.receipts
     );
 }
-
 /// How far everybody read, in the order Pavel was told.
 fn receipts_of(world: &World, member: &str) -> Vec<(String, u64)> {
     told(world, member)
@@ -456,7 +338,6 @@ fn receipts_of(world: &World, member: &str) -> Vec<(String, u64)> {
         })
         .collect()
 }
-
 #[test]
 fn only_the_author_sees_who_a_message_is_for() {
     let mut world = World::seeded(now());
@@ -468,7 +349,6 @@ fn only_the_author_sees_who_a_message_is_for() {
     assert_eq!(for_timur[0].id, mine.id);
     assert!(for_timur[0].recipient_ids.is_empty());
 }
-
 #[test]
 fn a_reply_in_a_channel_thread_badges_the_thread_not_the_channel() {
     let mut world = World::seeded(now());
@@ -494,7 +374,6 @@ fn a_reply_in_a_channel_thread_badges_the_thread_not_the_channel() {
         .collect();
     assert_eq!(badges, [(root.id, root.reply_count + 1, 1)]);
 }
-
 #[test]
 fn only_who_takes_part_in_a_thread_gets_its_badge() {
     let mut world = World::seeded(now());
@@ -510,7 +389,6 @@ fn only_who_takes_part_in_a_thread_gets_its_badge() {
     assert_eq!(world.unread_replies(LENA, &root.id), 0);
     assert_eq!(world.unread_replies(DENIS, &root.id), 0);
 }
-
 #[test]
 fn reading_the_channel_leaves_the_thread_badged() {
     let mut world = World::seeded(now());
@@ -537,7 +415,6 @@ fn reading_the_channel_leaves_the_thread_badged() {
     assert_eq!(world.unread_replies(ME, &root.id), 0);
     assert_eq!(state(&world, ME, "random"), random_before);
 }
-
 #[test]
 fn a_reply_that_mentions_me_stays_a_mention_until_i_read_the_thread() {
     let mut world = World::seeded(now());
@@ -560,7 +437,6 @@ fn a_reply_that_mentions_me_stays_a_mention_until_i_read_the_thread() {
         .expect("the thread of his message");
     assert_eq!(state(&world, ME, "general").3, before);
 }
-
 #[test]
 fn a_thread_in_a_direct_chat_stays_out_of_the_chat_counter() {
     let mut world = World::seeded(now());
@@ -580,7 +456,6 @@ fn a_thread_in_a_direct_chat_stays_out_of_the_chat_counter() {
     assert_eq!(state(&world, ME, "dm-pavel-lena").2, 0);
     assert_eq!(world.unread_replies(ME, &root.id), 1);
 }
-
 #[test]
 fn my_own_typing_is_not_shown_to_me() {
     let mut world = World::seeded(now());
@@ -597,7 +472,6 @@ fn my_own_typing_is_not_shown_to_me() {
     assert_eq!(typers_of(LENA), 1);
     assert_eq!(typers_of(DENIS), 1);
 }
-
 #[test]
 fn typing_in_a_thread_is_not_typing_in_the_channel() {
     let mut world = World::seeded(now());
@@ -617,7 +491,6 @@ fn typing_in_a_thread_is_not_typing_in_the_channel() {
         Err(Error::NotFound("message"))
     );
 }
-
 #[test]
 fn a_member_of_another_chat_may_not_read_it() {
     let mut world = World::seeded(now());
@@ -639,163 +512,137 @@ fn a_member_of_another_chat_may_not_read_it() {
         Err(Error::NotFound("chat"))
     );
 }
-
 #[test]
-fn only_the_author_edits_or_deletes() {
+fn a_member_who_leaves_a_channel_is_told_it_is_gone_and_whoever_stays_how_it_stands() {
     let mut world = World::seeded(now());
-    let root = root_of(&world, "general", "Moving the client");
-    let marina = signed_in(MARINA, MAIN);
-    assert_eq!(
-        world.edit_message(&marina, &root.id, "Mine now.".to_owned()),
-        Err(Error::Forbidden)
-    );
-    assert_eq!(
-        world.delete_message(&marina, &root.id),
-        Err(Error::Forbidden)
-    );
-}
+    let told_me = told(&world, ME).len();
+    let told_lena = told(&world, LENA).len();
 
-#[test]
-fn an_edited_message_is_told_to_everybody() {
-    let mut world = World::seeded(now());
-    let mine = post(&mut world, "general", "", "Standup at five.");
-    let edited = world
-        .edit_message(&me(), &mine.id, "Standup at **5:15**.".to_owned())
-        .expect("the author");
-    assert_eq!(edited.text, "Standup at **5:15**.");
-    assert!(edited.edited_ms >= edited.created_ms);
+    world
+        .leave(&me(), "design")
+        .expect("Pavel leaves the channel");
 
-    let edits_of = |member: &str| {
-        told(&world, member)
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::MessageUpdated(update) => update.message.map(|message| message.text),
-                _ => None,
-            })
-            .collect::<Vec<String>>()
-    };
-    assert_eq!(edits_of(LENA), ["Standup at **5:15**."]);
-    assert_eq!(edits_of(ME), ["Standup at **5:15**."]);
-}
-
-#[test]
-fn a_deleted_message_keeps_its_place() {
-    let mut world = World::seeded(now());
-    let mine = post(&mut world, "general", "", "Written too soon.");
-    world.delete_message(&me(), &mine.id).expect("the author");
-    let (after, _) = world
-        .list_messages(LENA, "general", 0, 100)
-        .expect("a member");
-    let last = after.last().expect("the message is still there");
-    assert_eq!(last.id, mine.id);
-    assert_eq!(last.seq, mine.seq);
-    assert!(last.deleted);
-    assert!(last.text.is_empty());
-
-    assert!(told(&world, LENA).into_iter().any(
-        |event| matches!(event, Event::MessageDeleted(deleted) if deleted.id == mine.id && deleted.seq == mine.seq)
-    ));
-}
-
-#[test]
-fn a_reaction_is_set_not_toggled() {
-    let mut world = World::seeded(now());
-    let mine = post(&mut world, "general", "", "Release is out.");
-    let react = |world: &mut World, active| {
-        world
-            .set_reaction(LENA, &mine.id, "🔥", active)
-            .expect("a member")
-    };
-    react(&mut world, true);
-    react(&mut world, true);
-    let reactions = |world: &World| {
-        world
-            .presented(&mine.id, ME)
-            .expect("the message")
-            .reactions
-    };
-    assert_eq!(
-        reactions(&world),
-        [Reaction {
-            emoji: "🔥".to_owned(),
-            user_ids: vec![LENA.to_owned()],
-        }]
-    );
-    react(&mut world, false);
-    assert!(reactions(&world).is_empty());
-
-    // Whoever is not in the chat does not react in it.
-    let private = post(&mut world, "eng", "", "Private note.");
-    assert_eq!(
-        world.set_reaction(LENA, &private.id, "🔥", true),
-        Err(Error::Forbidden)
-    );
-    let told: Vec<bool> = told(&world, ME)
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::ReactionSet(set) => Some(set.active),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(told, [true, true, false]);
-}
-
-#[test]
-fn repeating_a_send_with_the_same_key_makes_one_message() {
-    let mut world = World::seeded(now());
-    let before = world.messages.len();
-    let send = |world: &mut World| {
-        world
-            .send(
-                &me(),
-                "general",
-                "",
-                "one-key",
-                "Pressed Enter twice.".to_owned(),
-            )
-            .expect("the message is posted")
-            .0
-    };
-    let first = send(&mut world);
-    let again = send(&mut world);
-    assert_eq!(first.id, again.id);
-    assert_eq!(world.messages.len(), before + 1);
-}
-
-#[test]
-fn pages_of_history_go_oldest_first_and_say_whether_more_wait() {
-    let world = World::seeded(now());
-    let (newest, has_more) = world.list_messages(ME, "general", 0, 2).expect("a member");
-    assert!(has_more);
-    assert_eq!(newest.len(), 2);
-    assert!(newest[0].seq < newest[1].seq);
-    let (older, has_more) = world
-        .list_messages(ME, "general", newest[0].seq, 100)
-        .expect("a member");
-    assert!(!has_more);
-    assert!(older.last().expect("the page before").seq < newest[0].seq);
-    // Only the chat itself: replies wait in their threads.
+    // He is out, and told so — once.
+    let design = world.chat("design").expect("the chat stays");
+    assert!(!design.member_ids.contains(&ME.to_owned()));
+    let mine = &told(&world, ME)[told_me..];
     assert!(
-        older
-            .iter()
-            .all(|message| message.thread_root_id.is_empty())
+        matches!(mine, [Event::ConversationRemoved(gone)] if gone.conversation_id == "design"),
+        "{mine:?}"
     );
-    // No page is larger than the caller asked for.
-    let (whole, _) = world.list_messages(ME, "general", 0, 3).expect("a member");
-    assert_eq!(whole.len(), 3);
-}
+    assert!(
+        !world
+            .list_conversations(&me())
+            .expect("his chats")
+            .iter()
+            .any(|chat| chat.id == "design")
+    );
 
-#[test]
-fn replies_are_listed_under_their_root() {
-    let world = World::seeded(now());
-    let root = root_of(&world, "general", "Moving the client");
-    let (shown, replies, has_more) = world.list_replies(ME, &root.id, 0, 30).expect("a member");
-    assert_eq!(shown.id, root.id);
-    assert!(!has_more);
-    assert_eq!(replies.len(), 2);
-    assert!(replies.iter().all(|reply| reply.thread_root_id == root.id));
+    // Lena, who stays, is told how the chat stands: without him.
+    let hers = &told(&world, LENA)[told_lena..];
+    let [Event::ConversationUpdated(about)] = hers else {
+        panic!("Lena is told of the chat: {hers:?}")
+    };
+    let design = about.conversation.as_ref().expect("the chat");
+    assert_eq!(design.id, "design");
+    assert!(!design.member_ids.iter().any(|id| id == ME));
+
+    // What is said there now is not for him.
+    say(&mut world, LENA, "design", "", "Ship it");
+    assert_eq!(told(&world, ME).len(), told_me + 1);
+
+    // The chat is not his to write in, to set, or to leave again.
+    let not_his = |world: &mut World| {
+        world
+            .send(&me(), "design", "", "", "Still here?".to_owned())
+            .map(|_| ())
+    };
+    assert_eq!(not_his(&mut world), Err(Error::Forbidden));
     assert_eq!(
-        world.list_replies(ME, &replies[0].id, 0, 30),
-        Err(Error::InvalidArgument("a reply starts no thread"))
+        world.set_preference(&me(), "design", Preference::Favorite, true),
+        Err(Error::Forbidden)
+    );
+    assert_eq!(world.leave(&me(), "design"), Err(Error::Forbidden));
+}
+#[test]
+fn a_direct_chat_is_not_left_and_an_unknown_one_is_not_found() {
+    let mut world = World::seeded(now());
+    let (told_me, _) = world.events_after(ME, 0);
+    let (told_lena, _) = world.events_after(LENA, 0);
+
+    assert_eq!(
+        world.leave(&me(), "dm-pavel-lena"),
+        Err(Error::InvalidArgument("a direct chat is not left"))
+    );
+    assert_eq!(world.leave(&me(), "nowhere"), Err(Error::NotFound("chat")));
+
+    // The chat of two is as it was, and nobody was told anything.
+    assert_eq!(
+        world
+            .chat("dm-pavel-lena")
+            .expect("the chat")
+            .member_ids
+            .len(),
+        2
+    );
+    assert_eq!(world.events_after(ME, 0).0.len(), told_me.len());
+    assert_eq!(world.events_after(LENA, 0).0.len(), told_lena.len());
+}
+#[test]
+fn the_members_are_listed_for_the_workspace_asked_of() {
+    let world = World::seeded(now());
+    let ids = |who: &AuthContext| {
+        let mut ids: Vec<String> = world
+            .list_members(who)
+            .expect("a member of the workspace")
+            .into_iter()
+            .map(|member| member.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&me()).len(), 9);
+    assert!(ids(&me()).contains(&"katya".to_owned()));
+    assert_eq!(
+        ids(&signed_in("lena", "artek-lounge")),
+        ["katya", "lena", "olga", "timur"]
+    );
+    // Who is not of a workspace is answered nothing.
+    assert_eq!(
+        world
+            .list_members(&signed_in(ME, "artek-lounge"))
+            .map(|_| ()),
+        Err(Error::Forbidden)
+    );
+}
+#[test]
+fn a_preference_is_set_once_and_unset_and_one_that_is_not_is_refused() {
+    let mut world = World::seeded(now());
+    assert!(!state(&world, ME, "general").0);
+    world
+        .set_preference(&me(), "general", Preference::Favorite, true)
+        .expect("favourited");
+    world
+        .set_preference(&me(), "general", Preference::Favorite, true)
+        .expect("favourited again");
+    assert!(state(&world, ME, "general").0);
+    assert_eq!(
+        world
+            .chat("general")
+            .expect("the chat")
+            .starred
+            .iter()
+            .filter(|id| id.as_str() == ME)
+            .count(),
+        1,
+        "set once is enough"
+    );
+    world
+        .set_preference(&me(), "general", Preference::Favorite, false)
+        .expect("unfavourited");
+    assert!(!state(&world, ME, "general").0);
+    assert_eq!(
+        world.set_preference(&me(), "general", Preference::Unspecified, true),
+        Err(Error::InvalidArgument("unknown preference"))
     );
 }

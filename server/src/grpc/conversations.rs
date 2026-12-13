@@ -1,9 +1,9 @@
 //! The `Conversations` service.
 
 use spider_proto::spider::v1::{
-    Conversation, ListConversationsRequest, ListConversationsResponse, MarkReadRequest,
-    MarkReadResponse, OpenDirectRequest, Preference, SetPreferenceRequest,
-    conversations_server::Conversations,
+    Conversation, LeaveConversationRequest, LeaveConversationResponse, ListConversationsRequest,
+    ListConversationsResponse, MarkReadRequest, MarkReadResponse, OpenDirectRequest, Preference,
+    SetPreferenceRequest, conversations_server::Conversations,
 };
 use tonic::{Request, Response, Status};
 
@@ -73,5 +73,16 @@ impl Conversations for ConversationsApi {
             })
             .map_err(Status::from)?;
         Ok(Response::new(MarkReadResponse {}))
+    }
+
+    async fn leave_conversation(
+        &self,
+        request: Request<LeaveConversationRequest>,
+    ) -> Result<Response<LeaveConversationResponse>, Status> {
+        let caller = caller(&request)?;
+        self.app
+            .with_world(|world| world.leave(&caller, &request.into_inner().conversation_id))
+            .map_err(Status::from)?;
+        Ok(Response::new(LeaveConversationResponse {}))
     }
 }

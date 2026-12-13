@@ -4,9 +4,7 @@
 //! it.
 
 use crate::PAGE;
-use crate::model::{
-    Conversation, ConversationKind, Member, Message, Presence, Reaction, Timestamp,
-};
+use crate::model::{Conversation, ConversationKind, Member, Message, Presence, Reaction, moment};
 
 use super::{Store, account, conversation, member, message, receipt};
 
@@ -71,7 +69,7 @@ fn said(id: &str, chat: &str, seq: u64, author: &str) -> Message {
         thread_root_id: None,
         author_id: author.into(),
         seq: Some(seq),
-        at: Timestamp::from_millis(1000 * seq),
+        at: moment(1000 * seq as i64),
         text: format!("Message {id}"),
         edited: false,
         deleted: false,
@@ -96,7 +94,7 @@ fn reply(id: &str, chat: &str, root: &str, seq: u64, author: &str) -> Message {
 fn unsent(id: &str, chat: &str, at: u64) -> Message {
     let mut message = said(id, chat, 0, ME);
     message.seq = None;
-    message.at = Timestamp::from_millis(at);
+    message.at = moment(at as i64);
     message
 }
 

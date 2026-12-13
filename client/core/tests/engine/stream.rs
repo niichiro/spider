@@ -1,0 +1,130 @@
+//! The stream as the client comes back to it: what the cache kept,
+//! what the server says was missed, and a session that is over.
+
+use super::support::{
+    GENERAL, ME, RANDOM, Running, conversations, fill, ids, members, nowhere, offline, online,
+    opened, prepended, said_ids, said_in, signed_in,
+};
+use spider_core::{
+    Change, Command, Connection, PAGE,
+    model::{Conversation, Member, SignInError},
+};
+use spider_server::Config;
+use std::time::Duration;
+
+#[tokio::test]
+async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
+    let mut signed = signed_in().await;
+    fill(RANDOM, &signed.app);
+    signed
+        .core
+        .ask(Command::OpenConversation { id: RANDOM.into() });
+    let first = opened(&mut signed.core).await;
+    signed.core.ask(Command::LoadOlder);
+    prepended(&mut signed.core).await;
+    assert_eq!(first.messages.len(), PAGE);
+    // The client is closed with the server away.
+    signed.door.opens_to(nowhere().await);
+    offline(&mut signed.core).await;
+    signed.core.stop().await;
+    // Started again, with the server still away.
+    let mut again = Running::at(signed.door.at, signed.data.path()).await;
+    let (me, workspace) = match again.next().await {
+        Change::SignedIn { me, workspace } => (me, workspace),
+        other => panic!("the start begins with the member the session is of: {other:?}"),
+    };
+    assert_eq!(me.id, ME);
+    assert_eq!(workspace, signed.workspace);
+    let members = members(&mut again).await;
+    assert_eq!(ids_of(&members), ids_of(&signed.members));
+    let chats = conversations(&mut again).await;
+    assert_eq!(chat_ids(&chats), chat_ids(&signed.chats));
+    // The open chat with what was kept of its log: a page, the newest.
+    let kept = opened(&mut again).await;
+    assert_eq!(kept.conversation_id, RANDOM);
+    assert_eq!(
+        kept.messages.len(),
+        PAGE,
+        "a page is kept of a log, not more"
+    );
+    assert_eq!(ids(&kept.messages), ids(&first.messages));
+    assert!(kept.has_older);
+    assert_eq!(
+        again.next().await,
+        Change::Connection(Connection::Connecting)
+    );
+    assert_eq!(again.next().await, Change::Connection(Connection::Offline));
+    // The server is back: nothing is shown twice.
+    signed.door.opens_to(signed.server);
+    online(&mut again).await;
+    again
+        .hears_nothing_of(
+            |change| matches!(change, Change::Opened(_) | Change::LogChanged { .. }),
+            Duration::from_secs(2),
+        )
+        .await;
+}
+
+fn ids_of(members: &[Member]) -> Vec<&str> {
+    members.iter().map(|member| member.id.as_str()).collect()
+}
+
+fn chat_ids(chats: &[Conversation]) -> Vec<&str> {
+    chats.iter().map(|chat| chat.id.as_str()).collect()
+}
+
+#[tokio::test]
+async fn what_the_server_says_was_missed_is_asked_for_anew() {
+    let mut signed = signed_in().await;
+    let all = said_in(GENERAL, &signed.app);
+    signed.app.resync(ME);
+    // From a snapshot: everybody and every chat again, and the open chat's
+    // log anew.
+    assert_eq!(members(&mut signed.core).await.len(), signed.members.len());
+    assert_eq!(
+        conversations(&mut signed.core).await.len(),
+        signed.chats.len()
+    );
+    let log = opened(&mut signed.core).await;
+    assert_eq!(
+        ids(&log.messages),
+        said_ids(&all[all.len().saturating_sub(PAGE)..])
+    );
+    let mut once = ids(&log.messages);
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), log.messages.len(), "and once");
+}
+
+#[tokio::test]
+async fn a_session_the_server_no_longer_knows_ends_in_the_sign_in_screen() {
+    let mut signed = signed_in().await;
+    // A server that never heard of the session takes the place of the old one.
+    let (other, _other) = spider_server::start_in_background(Config::default())
+        .await
+        .expect("another server starts");
+    signed.door.opens_to(other);
+    assert_eq!(
+        signed
+            .core
+            .next_that(|change| change == &Change::SignedOut)
+            .await,
+        Change::SignedOut
+    );
+    assert_eq!(
+        signed.core.next().await,
+        Change::SignInFailed(SignInError::SessionExpired)
+    );
+    // The sign-in screen is put together again from what that server says.
+    assert!(
+        matches!(
+            signed
+                .core
+                .next_that(|change| matches!(change, Change::Workspaces(_)))
+                .await,
+            Change::Workspaces(_)
+        ),
+        "the spaces are listed again"
+    );
+    assert!(!signed.data.path().join("session.json").exists());
+}

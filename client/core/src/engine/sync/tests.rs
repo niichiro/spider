@@ -3,17 +3,18 @@
 
 use spider_proto::spider::v1::{
     CaughtUpEvent, Conversation, ConversationRemovedEvent, ConversationState,
-    ConversationUpdatedEvent, EventEnvelope, Member, Message, MessageDeletedEvent, MessageNewEvent,
-    MessageUpdatedEvent, Presence, PresenceChangedEvent, ReadReceiptEvent, ReadyEvent,
-    ResyncRequiredEvent, Workspace, event_envelope::Event,
+    ConversationUpdatedEvent, EventEnvelope, Member, MemberUpdatedEvent, Message,
+    MessageDeletedEvent, MessageNewEvent, MessageUpdatedEvent, Presence, PresenceChangedEvent,
+    ReadReceiptEvent, ReadyEvent, ResyncRequiredEvent, Workspace, event_envelope::Event,
 };
 
 use super::{Flow, Touched, apply};
 use crate::Change;
 use crate::engine::view::{Open, View};
-use crate::model::{Message as Kept, Preference, Presence as KeptPresence, Timestamp};
+use crate::model::{Message as Kept, Preference, Presence as KeptPresence};
 use crate::store::{Store, account, conversation, member, message, receipt};
 use crate::wire;
+use jiff::Timestamp;
 
 const ME: &str = "pavel";
 const LENA: &str = "lena";
@@ -553,4 +554,221 @@ fn a_member_whose_presence_changed_is_told_of_as_they_are_now() {
         panic!("the member is told of: {changes:?}");
     };
     assert_eq!(member.presence, KeptPresence::Away);
+}
+
+#[test]
+fn an_echo_of_a_message_of_the_members_for_a_chat_the_cache_let_go_keeps_nothing() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    // A message of the member's on its way in a chat that is then left.
+    let on_its_way = Kept::pending("key-1", "random", None, ME, Timestamp::now(), "Hi".into());
+    store
+        .write(|db| message::put(db, &on_its_way))
+        .expect("written");
+    applied(
+        &mut store,
+        &view,
+        vec![envelope(
+            1,
+            Event::ConversationRemoved(ConversationRemovedEvent {
+                conversation_id: "random".into(),
+            }),
+        )],
+    );
+
+    // The server's echo of it comes all the same: the chat is not brought
+    // back by it, and nothing breaks.
+    let echo = Message {
+        id: "m-echo".into(),
+        conversation_id: "random".into(),
+        client_message_id: "key-1".into(),
+        author_id: ME.into(),
+        seq: 1,
+        created_ms: 5,
+        ..Default::default()
+    };
+    let (changes, touched, _) = applied(
+        &mut store,
+        &view,
+        vec![envelope(
+            2,
+            Event::MessageNew(MessageNewEvent {
+                message: Some(echo),
+            }),
+        )],
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(touched.log_gone.is_empty());
+    assert_eq!(
+        store
+            .read(|db| conversation::get(db, "random"))
+            .expect("read"),
+        None
+    );
+    assert_eq!(
+        store.read(|db| message::get(db, "m-echo")).expect("read"),
+        None
+    );
+}
+#[test]
+fn a_member_told_of_again_is_told_of_as_they_are_now() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    let mut new_chief = person(LENA);
+    new_chief.title = "Chief of everything".into();
+    let told_of = |member: Option<Member>| Event::MemberUpdated(MemberUpdatedEvent { member });
+
+    let (changes, _, _) = applied(
+        &mut store,
+        &view,
+        vec![envelope(1, told_of(Some(new_chief)))],
+    );
+    let [Change::MemberUpdated(member)] = &changes[..] else {
+        panic!("the member is told of: {changes:?}")
+    };
+    assert_eq!(member.title, "Chief of everything");
+    let kept = store.read(|db| member::get(db, LENA)).expect("read");
+    assert_eq!(
+        kept.map(|kept| kept.title),
+        Some("Chief of everything".into())
+    );
+
+    // Of a member who is not there, nothing is told.
+    let (changes, _, _) = applied(&mut store, &view, vec![envelope(2, told_of(None))]);
+    assert!(changes.is_empty(), "{changes:?}");
+}
+
+#[test]
+fn an_event_that_says_nothing_changes_nothing_and_the_stream_goes_on() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    let (changes, touched, flow) = applied(
+        &mut store,
+        &view,
+        vec![
+            envelope(1, Event::MessageNew(MessageNewEvent { message: None })),
+            envelope(
+                2,
+                Event::MessageUpdated(MessageUpdatedEvent { message: None }),
+            ),
+            EventEnvelope {
+                seq: 3,
+                event: None,
+            },
+        ],
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(touched.log.is_empty() && touched.thread.is_empty());
+    assert!(touched.fresh.is_empty());
+    assert_eq!(flow, Flow::GoOn, "nobody is told to start over");
+}
+
+#[test]
+fn what_changed_in_the_thread_shown_beside_the_log_is_shown_there() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let mut view = opened(&mut store);
+    store
+        .write(|db| message::set_replies_loaded(db, "root"))
+        .expect("the thread is opened");
+    view.moved_to(Open {
+        conversation_id: "general".into(),
+        thread_root_id: Some("root".into()),
+    });
+    let first = reply("r1", "general", "root", 3, LENA);
+    applied(&mut store, &view, vec![envelope(1, came(first.clone()))]);
+
+    // A reply changed: in the thread, and nowhere else.
+    let mut changed = first;
+    changed.text = "Changed".into();
+    let (_, touched, _) = applied(&mut store, &view, vec![envelope(2, told(changed))]);
+    assert_eq!(ids(&touched.thread), ["r1"]);
+    assert!(
+        touched.log.is_empty(),
+        "a reply is shown in its thread only"
+    );
+
+    // The root of the open thread is shown beside the log as well.
+    let mut root = said("root", "general", 2, LENA);
+    root.text = "Root changed".into();
+    let (_, touched, _) = applied(&mut store, &view, vec![envelope(3, told(root))]);
+    assert_eq!(ids(&touched.log), ["root"]);
+    assert_eq!(ids(&touched.thread), ["root"]);
+}
+
+#[test]
+fn what_changed_where_nobody_looks_is_shown_nowhere() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    store
+        .write(|db| message::put(db, &wire::message(&said("x1", "random", 1, LENA))))
+        .expect("kept, though its log is not shown");
+
+    // A message that is not there, and one of a chat that is not open.
+    let (changes, touched, _) = applied(
+        &mut store,
+        &view,
+        vec![envelope(1, gone("nowhere")), envelope(2, gone("x1"))],
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(touched.log.is_empty() && touched.thread.is_empty());
+
+    // With nothing open, a change is kept and shown nowhere.
+    let nowhere = View::default();
+    let (_, touched, _) = applied(&mut store, &nowhere, vec![envelope(3, gone("m1"))]);
+    assert!(touched.log.is_empty() && touched.thread.is_empty());
+    let kept = kept(&store, "m1");
+    assert!(kept.deleted);
+}
+
+#[test]
+fn the_echo_of_a_reply_of_mine_takes_the_waiting_one_out_of_the_thread() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    store
+        .write(|db| message::set_replies_loaded(db, "root"))
+        .expect("the thread is opened");
+    let mut view = opened(&mut store);
+    view.moved_to(Open {
+        conversation_id: "general".into(),
+        thread_root_id: Some("root".into()),
+    });
+    let on_its_way = Kept::pending(
+        "key-2",
+        "general",
+        Some("root".into()),
+        ME,
+        Timestamp::now(),
+        "Me too".into(),
+    );
+    store
+        .write(|db| message::put(db, &on_its_way))
+        .expect("a reply on its way");
+    let mut taken = reply("r9", "general", "root", 3, ME);
+    taken.client_message_id = "key-2".into();
+
+    let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, came(taken))]);
+    assert_eq!(ids(&touched.thread_gone), ["key-2"]);
+    assert!(touched.log_gone.is_empty(), "nothing waited in the log");
+    assert_eq!(ids(&touched.thread), ["r9"]);
+}
+
+#[test]
+fn a_snapshot_of_another_workspace_leaves_ours_as_we_knew_it() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    store
+        .write(|db| account::set_workspace_name(db, "Artek"))
+        .expect("named");
+    let ready = ReadyEvent {
+        me: Some(person(ME)),
+        workspaces: vec![Workspace {
+            id: "artek-lounge".into(),
+            name: "The lounge".into(),
+            member_count: 4,
+        }],
+        ..Default::default()
+    };
+
+    applied(&mut store, &view, vec![envelope(1, Event::Ready(ready))]);
+    let ours = store.read(account::get).expect("read");
+    assert_eq!(ours.workspace_name, "Artek");
 }

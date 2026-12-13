@@ -1,7 +1,9 @@
 //! The chats as the services ask for them: the workspaces, who is in
 //! them, the chats a member has, and what a member makes of a chat.
 
-use spider_proto::spider::v1::{Conversation, Member, Preference, Workspace};
+use spider_proto::spider::v1::{
+    Conversation, ConversationRemovedEvent, Member, Preference, Workspace, event_envelope::Event,
+};
 
 use super::{Chat, ChatKind, World, space_view};
 use crate::auth::AuthContext;
@@ -115,5 +117,33 @@ impl World {
         self.tell_conversation(chat_id, me);
         let chat = self.chat(chat_id).expect("a chat that was just changed");
         Ok(self.conversation(chat, me))
+    }
+
+    /// Takes the caller out of the chat. They are told it is gone from their
+    /// chats, and whoever stays is told how the chat stands now. A chat of
+    /// two is not left: left, it would be nobody's.
+    pub fn leave(&mut self, context: &AuthContext, chat_id: &str) -> Result<(), Error> {
+        let me = context.user_id.as_str();
+        self.require_chat(chat_id, me)?;
+        let chat = self
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == chat_id)
+            .expect("a chat that was just checked");
+        if chat.kind != ChatKind::Channel {
+            return Err(Error::InvalidArgument("a direct chat is not left"));
+        }
+        chat.member_ids.retain(|id| id != me);
+        let staying = chat.member_ids.clone();
+        for other in staying {
+            self.tell_conversation(chat_id, &other);
+        }
+        self.publish(
+            me,
+            Event::ConversationRemoved(ConversationRemovedEvent {
+                conversation_id: chat_id.to_owned(),
+            }),
+        );
+        Ok(())
     }
 }

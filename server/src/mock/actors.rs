@@ -5,9 +5,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use tokio::time::sleep;
 
-use super::world::{Millis, Play, now};
+use super::world::Play;
 use crate::State;
 
 /// A member reads a message this long after it reached them.
@@ -30,7 +31,7 @@ async fn play_out(state: Arc<State>, play: Play) {
     if let Some(answer) = &play.answer {
         sleep(TYPING_AFTER).await;
         let thread = answer.thread_root_id.clone().unwrap_or_default();
-        let until = now() + millis(ANSWER_AFTER - TYPING_AFTER);
+        let until = (Timestamp::now() + (ANSWER_AFTER - TYPING_AFTER)).as_millisecond();
         let _ = state.with_world(|world| world.typing(&play.member, &play.chat, &thread, until));
         sleep(READ_AFTER - TYPING_AFTER).await;
     } else {
@@ -55,8 +56,4 @@ async fn play_out(state: Arc<State>, play: Play) {
         return;
     };
     perform(state, plays);
-}
-
-fn millis(duration: Duration) -> Millis {
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }

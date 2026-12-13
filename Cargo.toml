@@ -13,8 +13,10 @@ rust-version = "1.95"
 [workspace.dependencies]
 tonic = "0.14.10"
 tonic-prost = "0.14.10"
-tonic-types = "0.14.10"
 prost = "0.14.6"
 tokio = "1"
 tokio-stream = "0.1"
 thiserror = "2"
+# Moments on the clock. Only what is used is taken: no time zone database, the
+# client reads the clock where the member is, by the hours they are ahead of UTC.
+jiff = { version = "1.1", default-features = false, features = ["std"] }

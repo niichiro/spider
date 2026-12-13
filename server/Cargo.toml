@@ -8,6 +8,8 @@ rust-version = { workspace = true }
 # Only `main.rs` reports errors the loose way; the library keeps them typed.
 anyhow = "1"
 argon2 = "0.6"
+# When a message was taken, as the wire says it: milliseconds since the epoch.
+jiff = { workspace = true }
 axum = "0.8.9"
 prost = { workspace = true }
 rand = "0.10"
@@ -18,7 +20,6 @@ tokio-stream = "0.1"
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tonic-reflection = "0.14.10"
-tonic-types = { workspace = true }
 tower = "0.5"
 tracing = "0.1"
 

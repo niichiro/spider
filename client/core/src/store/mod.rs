@@ -86,7 +86,7 @@ impl Store {
     }
 }
 
-/// A column that holds a position or a moment, as the model keeps it.
+/// A column that holds a position, as the model keeps it.
 pub(super) fn whole(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }

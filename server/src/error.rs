@@ -1,10 +1,9 @@
-//! What can go wrong in a call, and how it reaches the client: a gRPC status
-//! whose `reason` is stable enough for the client to branch on.
+//! What can go wrong in a call, and how it reaches the client: a gRPC
+//! status with the reason typed in its details, the way `spider_proto::failure`
+//! makes it — the same the client reads it by.
 
-use std::collections::HashMap;
-
-use tonic::{Code, Status};
-use tonic_types::{ErrorDetails, StatusExt};
+use spider_proto::spider::v1::Reason;
+use tonic::Status;
 
 /// Why a call did not go through.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -35,37 +34,92 @@ pub enum Error {
 
 impl Error {
     /// What the client branches on; part of the contract.
-    fn reason(&self) -> &'static str {
+    fn reason(&self) -> Reason {
         match self {
-            Self::Unauthenticated => "unauthenticated",
-            Self::InvalidCredentials => "invalid_credentials",
-            Self::InvalidRefreshToken => "invalid_refresh_token",
-            Self::NotMember { .. } => "not_member",
-            Self::UnknownWorkspace(_) => "unknown_workspace",
-            Self::InvalidEmail(_) => "invalid_email",
-            Self::TooManyAttempts => "too_many_attempts",
-            Self::NotFound(_) => "not_found",
-            Self::Forbidden => "forbidden",
-            Self::InvalidArgument(_) => "invalid_argument",
-        }
-    }
-
-    fn code(&self) -> Code {
-        match self {
-            Self::Unauthenticated | Self::InvalidCredentials | Self::InvalidRefreshToken => {
-                Code::Unauthenticated
-            }
-            Self::NotMember { .. } | Self::Forbidden => Code::PermissionDenied,
-            Self::UnknownWorkspace(_) | Self::NotFound(_) => Code::NotFound,
-            Self::InvalidEmail(_) | Self::InvalidArgument(_) => Code::InvalidArgument,
-            Self::TooManyAttempts => Code::ResourceExhausted,
+            Self::Unauthenticated => Reason::Unauthenticated,
+            Self::InvalidCredentials => Reason::InvalidCredentials,
+            Self::InvalidRefreshToken => Reason::InvalidRefreshToken,
+            Self::NotMember { .. } => Reason::NotMember,
+            Self::UnknownWorkspace(_) => Reason::UnknownWorkspace,
+            Self::InvalidEmail(_) => Reason::InvalidEmail,
+            Self::TooManyAttempts => Reason::TooManyAttempts,
+            Self::NotFound(_) => Reason::NotFound,
+            Self::Forbidden => Reason::Forbidden,
+            Self::InvalidArgument(_) => Reason::InvalidArgument,
         }
     }
 }
 
 impl From<Error> for Status {
     fn from(error: Error) -> Status {
-        let details = ErrorDetails::with_error_info(error.reason(), "spider", HashMap::new());
-        Status::with_error_details(error.code(), error.to_string(), details)
+        spider_proto::failure::turned_down(error.reason(), error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spider_proto::failure::reason_of;
+    use spider_proto::spider::v1::Reason;
+    use tonic::Code;
+
+    use super::{Error, Status};
+
+    /// Every way a call is turned down, as the client reads it back: with
+    /// the reason typed, under the code that goes with it, and in words.
+    #[test]
+    fn every_refusal_carries_its_reason_under_its_code() {
+        let refusals: [(Error, Reason, Code); 10] = [
+            (
+                Error::Unauthenticated,
+                Reason::Unauthenticated,
+                Code::Unauthenticated,
+            ),
+            (
+                Error::InvalidCredentials,
+                Reason::InvalidCredentials,
+                Code::Unauthenticated,
+            ),
+            (
+                Error::InvalidRefreshToken,
+                Reason::InvalidRefreshToken,
+                Code::Unauthenticated,
+            ),
+            (
+                Error::NotMember {
+                    email: "pavel@artek.example".into(),
+                    workspace: "artek-2026".into(),
+                },
+                Reason::NotMember,
+                Code::PermissionDenied,
+            ),
+            (
+                Error::UnknownWorkspace("artek-2027".into()),
+                Reason::UnknownWorkspace,
+                Code::NotFound,
+            ),
+            (
+                Error::InvalidEmail("pavel".into()),
+                Reason::InvalidEmail,
+                Code::InvalidArgument,
+            ),
+            (
+                Error::TooManyAttempts,
+                Reason::TooManyAttempts,
+                Code::ResourceExhausted,
+            ),
+            (Error::NotFound("chat"), Reason::NotFound, Code::NotFound),
+            (Error::Forbidden, Reason::Forbidden, Code::PermissionDenied),
+            (
+                Error::InvalidArgument("the text is empty"),
+                Reason::InvalidArgument,
+                Code::InvalidArgument,
+            ),
+        ];
+        for (error, reason, code) in refusals {
+            let status = Status::from(error);
+            assert_eq!(status.code(), code, "{reason:?}");
+            assert_eq!(reason_of(&status), Some(reason));
+            assert!(!status.message().is_empty(), "{reason:?} says why in words");
+        }
     }
 }

@@ -7,6 +7,8 @@ build = "build.rs"
 
 [dependencies]
 prost = { workspace = true }
+# `google.rpc.Status` and `Any`: the envelope a failure's reason travels in.
+prost-types = "0.14"
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 

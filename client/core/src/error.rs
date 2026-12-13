@@ -15,8 +15,6 @@ pub enum Error {
     Cache(#[from] rusqlite::Error),
     #[error("the local cache could not be brought up to date: {0}")]
     Schema(#[from] rusqlite_migration::Error),
-    #[error("the cache knows everybody but the member it belongs to")]
-    NoMember,
     /// The address the client was pointed at is no server address.
     #[error("{0} is no server address")]
     Server(String, #[source] tonic::transport::Error),

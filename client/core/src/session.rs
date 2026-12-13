@@ -8,9 +8,9 @@ use std::{
     fs, io,
     iter::once,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// The file the session lies in.
@@ -27,16 +27,25 @@ pub struct Session {
     pub user_id: String,
     pub workspace_id: String,
     pub access_token: String,
-    /// When the access token dies, in milliseconds since the Unix epoch.
-    pub access_expires_at_ms: u64,
+    /// When the access token dies. The file keeps it as it keeps every
+    /// moment: in milliseconds since the Unix epoch.
+    #[serde(
+        rename = "access_expires_at_ms",
+        with = "jiff::fmt::serde::timestamp::millisecond::required"
+    )]
+    pub access_expires_at: Timestamp,
     pub refresh_token: String,
 }
 
 impl Session {
-    /// Whether the access token dies within `margin` of `now_ms`.
-    pub fn expires_within(&self, now_ms: u64, margin: Duration) -> bool {
-        self.access_expires_at_ms
-            <= now_ms.saturating_add(u64::try_from(margin.as_millis()).unwrap_or(u64::MAX))
+    /// How long before the access token is to be renewed: `ahead` before it
+    /// dies. One that dies sooner — or is dead already — is renewed now.
+    pub fn renew_in(&self, now: Timestamp, ahead: SignedDuration) -> SignedDuration {
+        self.access_expires_at
+            .duration_since(now)
+            .checked_sub(ahead)
+            .unwrap_or_default()
+            .max(SignedDuration::ZERO)
     }
 
     /// The file the cache of this account lies in.
@@ -132,8 +141,8 @@ fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::Duration;
 
+    use jiff::{SignedDuration, Timestamp, ToSpan};
     use tempfile::TempDir;
 
     use super::{Session, cache_path, clear, load, save};
@@ -144,7 +153,7 @@ mod tests {
             user_id: "pavel".into(),
             workspace_id: "artek-2026".into(),
             access_token: "sat_1".into(),
-            access_expires_at_ms: 1_765_500_000_000,
+            access_expires_at: Timestamp::constant(1_765_500_000, 0),
             refresh_token: "srt_1".into(),
         }
     }
@@ -211,12 +220,34 @@ mod tests {
     }
 
     #[test]
-    fn the_access_token_is_near_its_end_within_the_margin() {
+    fn the_access_token_is_renewed_ahead_of_its_end_and_never_later_than_now() {
         let session = session();
-        let ends = session.access_expires_at_ms;
-        let minute = Duration::from_secs(60);
-        assert!(!session.expires_within(ends - 60_001, minute));
-        assert!(session.expires_within(ends - 60_000, minute));
-        assert!(session.expires_within(ends + 1, minute));
+        let ends = session.access_expires_at;
+        let minute = SignedDuration::from_secs(60);
+        // An hour to go: a minute before the end.
+        assert_eq!(
+            session.renew_in(ends - 1.hours(), minute),
+            SignedDuration::from_secs(59 * 60)
+        );
+        // Dying within the minute, or dead already: now.
+        assert_eq!(
+            session.renew_in(ends - 30.seconds(), minute),
+            SignedDuration::ZERO
+        );
+        assert_eq!(
+            session.renew_in(ends + 30.seconds(), minute),
+            SignedDuration::ZERO
+        );
+    }
+
+    #[test]
+    fn the_file_keeps_the_end_of_the_token_in_milliseconds() {
+        let folder = TempDir::new().expect("a folder of its own");
+        save(folder.path(), &session()).expect("the session is written");
+        let text = std::fs::read_to_string(folder.path().join("session.json")).expect("the file");
+        assert!(
+            text.contains(r#""access_expires_at_ms": 1765500000000"#),
+            "{text}"
+        );
     }
 }

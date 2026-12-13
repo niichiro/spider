@@ -7,9 +7,10 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::error::Error;
-use crate::model::{Message, Preference, Timestamp};
+use crate::model::{Message, Preference};
 use crate::store::{account, conversation, message};
 use crate::wire;
+use jiff::Timestamp;
 
 use super::stream::FromStream;
 use super::sync::Touched;
@@ -220,7 +221,7 @@ impl Engine {
             };
             let key = next.id.clone();
             let sent = self
-                .call(|api, token| api.send_message(token, request.clone()))
+                .call(async |api, token| api.send_message(&token, request.clone()).await)
                 .await;
             match sent {
                 Ok(from) => {
@@ -315,7 +316,7 @@ impl Engine {
             limit: crate::PAGE as u32,
         };
         let Ok(page) = self
-            .call(|api, token| api.list_messages(token, request.clone()))
+            .call(async |api, token| api.list_messages(&token, request.clone()).await)
             .await
             .inspect_err(|failure| tracing::debug!(%failure, "no older messages were brought"))
         else {
@@ -354,7 +355,7 @@ impl Engine {
             limit: crate::PAGE as u32,
         };
         let Ok(page) = self
-            .call(|api, token| api.list_replies(token, request.clone()))
+            .call(async |api, token| api.list_replies(&token, request.clone()).await)
             .await
             .inspect_err(|failure| tracing::debug!(%failure, "no older replies were brought"))
         else {
@@ -387,7 +388,7 @@ impl Engine {
             active,
         };
         let _ = self
-            .call(|api, token| api.set_reaction(token, request.clone()))
+            .call(async |api, token| api.set_reaction(&token, request.clone()).await)
             .await
             .inspect_err(|failure| tracing::debug!(%failure, "the reaction was not set"));
     }
@@ -405,7 +406,7 @@ impl Engine {
             value,
         };
         match self
-            .call(|api, token| api.set_preference(token, request.clone()))
+            .call(async |api, token| api.set_preference(&token, request.clone()).await)
             .await
         {
             Ok(from) => {
@@ -426,7 +427,7 @@ impl Engine {
             user_id: partner_id.to_owned(),
         };
         match self
-            .call(|api, token| api.open_direct(token, request.clone()))
+            .call(async |api, token| api.open_direct(&token, request.clone()).await)
             .await
         {
             Ok(from) => {
@@ -478,7 +479,7 @@ impl Engine {
             typing,
         };
         let told = self
-            .call(|api, token| api.set_typing(token, request.clone()))
+            .call(async |api, token| api.set_typing(&token, request.clone()).await)
             .await;
         if let Err(failure) = told {
             tracing::debug!(%failure, typing, "the others are not told of typing");
@@ -506,7 +507,7 @@ impl Engine {
             up_to_seq,
         };
         let _ = self
-            .call(|api, token| api.mark_read(token, request.clone()))
+            .call(async |api, token| api.mark_read(&token, request.clone()).await)
             .await
             .inspect_err(
                 |failure| tracing::debug!(%failure, "the server is not told what was read"),

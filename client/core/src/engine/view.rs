@@ -58,12 +58,13 @@ impl Open {
     }
 }
 
-/// Whether the member is typing: where, when they last hit a key, and when
-/// the others were last told.
+/// Whether the member is typing: where, when they last hit a key, when the
+/// others were last told of it, and whether that went through.
 struct Mine {
     at: Place,
     keystroke: Instant,
-    told: Option<Instant>,
+    last_tried: Instant,
+    told: bool,
 }
 
 /// What a keystroke has the core tell the others.
@@ -240,7 +241,8 @@ impl View {
         self.mine = Some(Mine {
             at: at.clone(),
             keystroke: now,
-            told: Some(now),
+            last_tried: now,
+            told: true,
         });
         Told::Started { stopped, at }
     }
@@ -261,15 +263,17 @@ impl View {
         let told = self
             .mine
             .as_ref()
-            .and_then(|mine| mine.told.map(|_| mine.at.clone()));
+            .filter(|mine| mine.told)
+            .map(|mine| mine.at.clone());
         self.mine = None;
         told
     }
 
-    /// The others could not be told this time: the next moment tells them.
+    /// The others could not be told this time: the next beat tells them,
+    /// or the stream coming back.
     pub fn typing_untold(&mut self) {
         if let Some(mine) = &mut self.mine {
-            mine.told = None;
+            mine.told = false;
         }
     }
 
@@ -280,26 +284,25 @@ impl View {
         // the UI said.
         if now >= mine.keystroke + TYPING_IDLE {
             // Whoever was not told they typed is not told they stopped.
-            let stopped = mine
-                .told
-                .is_some()
-                .then(|| Typing::Stopped(mine.at.clone()));
+            let stopped = mine.told.then(|| Typing::Stopped(mine.at.clone()));
             self.mine = None;
             return stopped;
         }
-        if !mine.told.is_none_or(|told| now >= told + TYPING_HEARTBEAT) {
+        // Told before: said again at the next beat. Not told: now.
+        if mine.told && now < mine.last_tried + TYPING_HEARTBEAT {
             return None;
         }
-        mine.told = Some(now);
+        mine.last_tried = now;
+        mine.told = true;
         Some(Typing::Still(mine.at.clone()))
     }
 
     /// When the member's typing is next looked at.
     pub fn next_keystroke_check(&self) -> Option<Instant> {
         self.mine.as_ref().map(|mine| {
-            mine.told
-                .map_or(mine.keystroke, |told| told + TYPING_HEARTBEAT)
-                .min(mine.keystroke + TYPING_IDLE)
+            // A beat after the last try, told or not: nothing is tried at
+            // once, and again at once. The stream coming back tells sooner.
+            (mine.last_tried + TYPING_HEARTBEAT).min(mine.keystroke + TYPING_IDLE)
         })
     }
 }
@@ -513,6 +516,26 @@ mod tests {
 
         view.typing_untold();
         // Never told, never taken back: it just ends.
+        assert_eq!(view.typing_tick(now + 2 * TYPING_HEARTBEAT), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_that_could_not_be_told_is_tried_again_a_beat_later_not_at_once() {
+        let now = Instant::now();
+        let mut view = View::default();
+        let place = general().chat();
+        view.keystroke(place.clone(), now);
+        assert_eq!(view.next_keystroke_check(), Some(now + TYPING_HEARTBEAT));
+
+        // The server was not reached: the core is not woken at once to try
+        // again, but a beat after the try.
+        view.typing_untold();
+        assert_eq!(view.next_keystroke_check(), Some(now + TYPING_HEARTBEAT));
+        let again = now + Duration::from_millis(500);
+        view.typing_tick(again);
+        view.typing_untold();
+        assert_eq!(view.next_keystroke_check(), Some(again + TYPING_HEARTBEAT));
+        // The typing ends two beats after the last key, tried or not.
         assert_eq!(view.typing_tick(now + 2 * TYPING_HEARTBEAT), None);
     }
 }

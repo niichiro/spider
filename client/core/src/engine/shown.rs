@@ -67,7 +67,7 @@ impl Engine {
             limit: crate::PAGE as u32,
         };
         let page = match self
-            .call(|api, token| api.list_messages(token, request.clone()))
+            .call(async |api, token| api.list_messages(&token, request.clone()).await)
             .await
         {
             Ok(page) => page,
@@ -96,7 +96,7 @@ impl Engine {
             limit: crate::PAGE as u32,
         };
         let page = match self
-            .call(|api, token| api.list_replies(token, request.clone()))
+            .call(async |api, token| api.list_replies(&token, request.clone()).await)
             .await
         {
             Ok(page) => page,

@@ -26,6 +26,7 @@ mod view;
 
 use std::{path::PathBuf, time::Duration};
 
+use jiff::SignedDuration;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -42,9 +43,10 @@ use stream::{FromStream, pump};
 use view::{Typing, View};
 
 /// How long before the access token dies its session is refreshed.
-const REFRESH_AHEAD: Duration = Duration::from_secs(60);
+const REFRESH_AHEAD: SignedDuration = SignedDuration::from_secs(60);
 /// How long before the session is refreshed again when the server could not
-/// be asked.
+/// be asked — and the least time between two renewals: a token that lives
+/// no longer than [`REFRESH_AHEAD`] is not renewed in a hurry.
 const REFRESH_RETRY: Duration = Duration::from_secs(15);
 
 /// Where the client is pointed, and where it keeps what it has.
@@ -275,7 +277,7 @@ pub async fn run(
     let mut engine = Engine::new(options)?;
     // What the stream hands over; nothing until a stream is open.
     let (_, mut events) = mpsc::unbounded_channel::<FromStream>();
-    let mut wakeup = Box::pin(tokio::time::sleep_until(Instant::now()));
+    let mut wakeup = std::pin::pin!(tokio::time::sleep_until(Instant::now()));
     engine.start(&mut events, emit).await?;
     loop {
         if let Some(due) = engine.next_wakeup() {
@@ -391,14 +393,13 @@ impl Engine {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        if self.signed_in.is_none() {
+        let Some(token) = self.token() else {
             return Ok(());
-        }
+        };
         // What the stream before would have brought is not waited for.
         self.stop_stream();
         self.synched = false;
         self.set_connection(Connection::Connecting, emit);
-        let token = self.token().ok_or(Error::NoMember)?;
         let after_seq = self
             .cache()
             .read(|db| account::get(db).map(|account| account.stream_seq))?;
@@ -610,11 +611,28 @@ fn open_cache(data_dir: &std::path::Path, session: &Session) -> Result<Store, Er
     let path = session.cache(data_dir);
     let open = || Store::open(&path, &session.user_id, &session.workspace_id);
     match open() {
-        Err(Error::Cache(error)) => {
+        Err(error) => {
             tracing::error!(%error, path = %path.display(), "the cache could not be opened; it is made anew");
             session.remove_cache(data_dir)?;
             open()
         }
         opened => opened,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Password};
+
+    #[test]
+    fn a_password_is_in_no_log_and_in_no_failure_message() {
+        let asked = Command::SignIn {
+            workspace_id: "artek-2026".into(),
+            email: "pavel@artek.example".into(),
+            password: Password::new("hunter2".into()),
+        };
+        let shown = format!("{asked:?}");
+        assert!(shown.contains("pavel@artek.example"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 }

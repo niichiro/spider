@@ -4,8 +4,8 @@
 use spider_proto::spider::v1;
 
 use crate::model::{
-    Conversation, ConversationKind, Member, Message, Preference, Presence, Reaction, Timestamp,
-    Workspace,
+    Conversation, ConversationKind, Member, Message, Preference, Presence, Reaction, Workspace,
+    moment, moment_or_none,
 };
 
 pub(crate) fn workspace(from: &v1::Workspace) -> Workspace {
@@ -44,7 +44,7 @@ pub(crate) fn conversation(from: &v1::Conversation) -> Conversation {
         member_ids: from.member_ids.clone(),
         is_private: from.is_private,
         last_seq: from.last_seq,
-        last_message_at: optional(from.last_message_at_ms),
+        last_message_at: moment_or_none(from.last_message_at_ms),
         favorite: state.favorite,
         muted: state.muted,
         last_read_seq: state.last_read_seq,
@@ -61,14 +61,14 @@ pub(crate) fn message(from: &v1::Message) -> Message {
         author_id: from.author_id.clone(),
         // What the server sends is taken; its position says where.
         seq: Some(from.seq),
-        at: Timestamp::from_millis(whole(from.created_ms)),
+        at: moment(from.created_ms),
         text: from.text.clone(),
         edited: from.edited_ms > 0,
         deleted: from.deleted,
         reactions: from.reactions.iter().map(reaction).collect(),
         reply_count: from.reply_count,
         reply_authors: from.reply_author_ids.clone(),
-        last_reply_at: optional(from.thread_last_reply_at_ms),
+        last_reply_at: moment_or_none(from.thread_last_reply_at_ms),
         unread_replies: from.unread_replies,
         // Filled in for the author only.
         recipients: from.recipient_ids.clone(),
@@ -99,22 +99,14 @@ pub(crate) fn presence(code: i32) -> Presence {
     }
 }
 
-/// A moment the server gives; before the epoch, or unknown, is the epoch.
-fn whole(ms: i64) -> u64 {
-    u64::try_from(ms).unwrap_or(0)
-}
-
-/// A moment the server gives, where zero means none.
-fn optional(ms: i64) -> Option<Timestamp> {
-    (ms > 0).then(|| Timestamp::from_millis(whole(ms)))
-}
-
 #[cfg(test)]
 mod tests {
     use spider_proto::spider::v1::{Conversation, ConversationState, Member, Message};
 
     use super::{conversation, member, message};
-    use crate::model::{ConversationKind, Presence, Timestamp};
+    use jiff::Timestamp;
+
+    use crate::model::{ConversationKind, Presence};
 
     #[test]
     fn a_member_comes_with_their_presence_whatever_the_server_numbers_it() {
@@ -194,7 +186,7 @@ mod tests {
         assert!(reply.is_reply());
         assert_eq!(reply.thread_root_id.as_deref(), Some("m1"));
         assert!(reply.edited);
-        assert_eq!(reply.last_reply_at, Some(Timestamp::from_millis(9)));
+        assert_eq!(reply.last_reply_at, Some(Timestamp::constant(0, 9_000_000)));
         assert_eq!(reply.reply_authors, ["lena"]);
     }
 }

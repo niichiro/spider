@@ -8,6 +8,8 @@ build = "build.rs"
 [dependencies]
 # Only `main.rs` reports errors the loose way; the library keeps them typed.
 anyhow = "1"
+# The clock and the calendar as the UI reads them.
+jiff = { workspace = true }
 # The core keeps the cache and talks to the server, on a thread of its own;
 # the UI shows what it tells.
 spider-core = { path = "core" }

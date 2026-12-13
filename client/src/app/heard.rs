@@ -8,9 +8,10 @@ use slint::{Model, SharedString};
 use spider_core::Change;
 
 use super::{Client, Log, Thread, Viewer, data, merged, put};
-use crate::model::{self as domain, Timestamp};
+use crate::model::{self as domain};
 use crate::presenter::{self, MessageView};
 use crate::{AppWindow, Conversation, ConversationKind, Member, Message, SidePanel, Workspace};
+use jiff::Timestamp;
 
 impl Client {
     pub(super) fn changed(&mut self, change: Change) {
@@ -36,6 +37,11 @@ impl Client {
                     .iter()
                     .map(|member| (member.id.clone(), member.clone()))
                     .collect();
+                // The member is shown as the server lists them.
+                if let Some(me) = members.iter().find(|member| member.id == viewer.me.id) {
+                    viewer.me = me.clone();
+                    data.set_me(presenter::member(me, &me.id, Timestamp::now()));
+                }
                 let me = viewer.me.clone();
                 let now = Timestamp::now();
                 let rows: Vec<Member> = members
@@ -50,6 +56,11 @@ impl Client {
                     return;
                 };
                 let row = presenter::member(&member, &viewer.me.id, Timestamp::now());
+                // The member is shown as the server tells of them.
+                if member.id == viewer.me.id {
+                    viewer.me = member.clone();
+                    data.set_me(presenter::member(&member, &viewer.me.id, Timestamp::now()));
+                }
                 viewer.directory.insert(member.id.clone(), member);
                 let at = (0..self.models.members.row_count()).find(|at| {
                     self.models

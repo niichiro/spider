@@ -186,3 +186,30 @@ fn token(prefix: &str) -> String {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{prefix}{hex}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RefreshError, Sessions};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_token_that_died_takes_its_session_with_it() {
+        let sessions = Sessions::new(Duration::from_secs(10), Duration::from_secs(100));
+        let first = sessions.open("pavel", "artek-2026");
+        let renewed = sessions.refresh(&first.refresh_token).expect("renewed");
+
+        // Long after everything of the session died.
+        tokio::time::advance(Duration::from_secs(1000)).await;
+        assert_eq!(sessions.authenticate(&renewed.access_token), None);
+        assert_eq!(
+            sessions.refresh(&renewed.refresh_token).err(),
+            Some(RefreshError::Unknown)
+        );
+        // The session went with its last token: the traded-in one is no way
+        // back either.
+        assert_eq!(
+            sessions.refresh(&first.refresh_token).err(),
+            Some(RefreshError::Reused)
+        );
+    }
+}

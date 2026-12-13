@@ -1,30 +1,29 @@
-//! The core against the real server, in this process, over real gRPC: from
-//! the sign-in to a message read, with the network going away and coming
-//! back in between.
-//!
-//! Time is the real one here. Two sides wait on it — the actors of the mock
-//! and the timers of the core — and what goes between them is waited on for
-//! real too.
+//! What the tests of the engine stand on: a server in this process behind
+//! a door that can be shut, the core on a thread of its own, and ways to
+//! wait for what it tells the UI.
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::Path,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
 use spider_core::{
     Change, Command, Connection, Log, Options, PAGE, Page, Password, Thread,
+    api::Api,
     model::{Conversation, Delivery, Member, Message},
     run,
+    session::Session,
 };
-use spider_proto::spider::v1::Message as Said;
+use spider_proto::spider::v1::{self, Message as Said};
 use spider_server::mock::world::{Chat, ChatKind};
 use spider_server::{App, Config};
 use tokio::{
     io::copy_bidirectional,
     net::{TcpListener, TcpStream},
     sync::{mpsc, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
     time::{Instant, timeout, timeout_at},
 };
 
@@ -121,11 +120,13 @@ pub(super) async fn nowhere() -> SocketAddr {
     // `held` is let go of here: the port is nobody's.
 }
 
-/// The core as the UI has it, on a task of the test.
+/// The core as the UI has it: on a thread of its own, with a runtime of its
+/// own — the way [`spider_core::Core`] runs it.
 pub(super) struct Running {
     pub(super) commands: mpsc::UnboundedSender<Command>,
     pub(super) changes: mpsc::UnboundedReceiver<Change>,
-    pub(super) running: JoinHandle<()>,
+    /// The thread of the core; done once the core is.
+    running: JoinHandle<()>,
 }
 
 impl Running {
@@ -140,9 +141,18 @@ impl Running {
         let tell = move |change| {
             let _ = sent.send(change);
         };
-        let running = tokio::spawn(async move {
-            run(options, asked, &tell).await.expect("the core runs on");
-        });
+        let running = thread::Builder::new()
+            .name("spider-core".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime for the core");
+                runtime
+                    .block_on(run(options, asked, &tell))
+                    .expect("the core runs on");
+            })
+            .expect("the thread of the core starts");
         Self {
             commands,
             changes,
@@ -195,10 +205,15 @@ impl Running {
 
     /// Lets the core go, and waits until it ended.
     pub(super) async fn stop(self) {
-        drop(self.commands);
-        timeout(WHILE, self.running)
+        let Self {
+            commands, running, ..
+        } = self;
+        drop(commands);
+        let ended = tokio::task::spawn_blocking(move || running.join());
+        timeout(WHILE, ended)
             .await
             .expect("the core ends")
+            .expect("the thread of the core is joined")
             .expect("the core ends well");
     }
 }
@@ -452,7 +467,12 @@ pub(super) struct SignedIn {
 }
 
 pub(super) async fn signed_in() -> SignedIn {
-    let (server, app) = spider_server::start_in_background(Config::default())
+    signed_in_on(Config::default()).await
+}
+
+/// The same, on a server set up as `config` says.
+pub(super) async fn signed_in_on(config: Config) -> SignedIn {
+    let (server, app) = spider_server::start_in_background(config)
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -533,4 +553,22 @@ pub(super) async fn heed(
             return change;
         }
     }
+}
+
+/// The session as the data folder keeps it.
+pub(super) fn kept_session(data: &Path) -> Session {
+    spider_core::session::load(data)
+        .expect("the file of the session is read")
+        .expect("a session is kept")
+}
+
+/// Whether the server still opens its calls to `token`.
+pub(super) async fn still_open(server: SocketAddr, token: &str) -> bool {
+    let api = Api::new(&format!("http://{server}")).expect("the server is an address");
+    let request = v1::ListMessagesRequest {
+        conversation_id: GENERAL.into(),
+        before_seq: 0,
+        limit: 1,
+    };
+    api.list_messages(token, request).await.is_ok()
 }

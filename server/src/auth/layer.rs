@@ -78,3 +78,34 @@ fn bearer<B>(request: &Request<B>) -> Option<&str> {
         .ok()?
         .strip_prefix("Bearer ")
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderValue, Request};
+
+    use super::bearer;
+
+    fn request(value: Option<&[u8]>) -> Request<()> {
+        let mut request = Request::builder();
+        if let Some(value) = value {
+            request = request.header(
+                "authorization",
+                HeaderValue::from_bytes(value).expect("a header value"),
+            );
+        }
+        request.body(()).expect("a request")
+    }
+
+    #[test]
+    fn only_what_says_bearer_is_a_token() {
+        assert_eq!(bearer(&request(Some(b"Bearer sat_1"))), Some("sat_1"));
+        assert_eq!(bearer(&request(Some(b"bearer sat_1"))), None);
+        assert_eq!(bearer(&request(Some(b"Basic sat_1"))), None);
+        assert_eq!(bearer(&request(None)), None);
+    }
+
+    #[test]
+    fn a_header_that_is_no_text_is_no_token() {
+        assert_eq!(bearer(&request(Some(b"Bearer \xff"))), None);
+    }
+}

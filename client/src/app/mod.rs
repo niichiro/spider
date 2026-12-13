@@ -24,12 +24,13 @@ use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use spider_core::{Change, Command, Core, Options, Password};
 
 use crate::mentions;
-use crate::model::{self as domain, Preference, Timestamp};
+use crate::model::{self as domain, Preference};
 use crate::presenter::{self};
 use crate::{
     Actions, AppData, AppWindow, Conversation, Emoji, Member, MentionCompletion, Message,
     SidePanel, Theme, Workspace,
 };
+use jiff::Timestamp;
 
 /// Why the client could not be started.
 #[derive(Debug, thiserror::Error)]
@@ -386,7 +387,7 @@ fn merged(
 
 /// Where a message stands in a log: by its position, and what is still on
 /// its way after all that arrived.
-fn place(message: &domain::Message) -> (bool, u64, domain::Timestamp) {
+fn place(message: &domain::Message) -> (bool, u64, Timestamp) {
     (message.seq.is_none(), message.seq.unwrap_or(0), message.at)
 }
 

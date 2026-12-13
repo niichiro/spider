@@ -1,0 +1,491 @@
+//! What the member writes: a message on its way, and what it goes
+//! through when the server is away or will not take it; typing.
+
+use super::support::{
+    ANSWER_AFTER, EARLY, GENERAL, HEARTBEAT, IDLE, LATE, LENA, LENA_EMAIL, MAIN, ME, PASSWORD,
+    READ_AFTER, TYPING_AFTER, WHILE, WITH_LENA, got, log_where, mine_got, nowhere, offline, online,
+    opened, said_in, signed_in, the_one, thread_opened, thread_where, typing_where,
+};
+use jiff::Timestamp;
+use spider_core::{
+    Change, Command, Connection,
+    api::Api,
+    model::{Delivery, Message},
+};
+use spider_proto::spider::v1::{EventEnvelope, TypingEvent, event_envelope::Event};
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
+use tokio_stream::StreamExt;
+use tonic::codec::Streaming;
+
+#[tokio::test]
+async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to_it() {
+    let mut signed = signed_in().await;
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    opened(&mut signed.core).await;
+    let sent_at = Instant::now();
+    signed.core.ask(Command::Send {
+        conversation_id: WITH_LENA.into(),
+        thread_root_id: None,
+        text: "The receipts are in.".into(),
+    });
+    // On its way at once.
+    let sending = mine_got(&mut signed.core, Delivery::Sending).await;
+    assert_eq!(sending.text, "The receipts are in.");
+    assert!(sent_at.elapsed() < TYPING_AFTER - EARLY);
+    let key = sending.id;
+    // What the server made of it takes the place of what waited for it.
+    let (sent, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
+    assert_ne!(sent[0].id, key);
+    assert_eq!(removed, [key]);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "The receipts are in.");
+    assert_eq!(sent[0].delivery(ME), Some(Delivery::Sent));
+    // Lena types, reads and answers: each as it happens, not before.
+    assert_eq!(
+        typing_where(&mut signed.core, None, |who| !who.is_empty()).await,
+        (None, vec![signed.lena.clone()])
+    );
+    assert!(
+        sent_at.elapsed() >= TYPING_AFTER - EARLY,
+        "she types after a second"
+    );
+    // Every message of the member's is told of with it.
+    log_where(&mut signed.core, |upserted, _| {
+        upserted
+            .iter()
+            .any(|row| row.id == sent[0].id && row.delivery(ME) == Some(Delivery::Read))
+    })
+    .await;
+    assert!(
+        sent_at.elapsed() >= READ_AFTER - EARLY,
+        "she reads after two and a half"
+    );
+    // And answers; the moment the answer lands she is typing no more.
+    let mut answered = false;
+    let mut quiet = false;
+    signed
+        .core
+        .until(|change| {
+            answered |= matches!(change, Change::LogChanged { upserted, .. }
+                if upserted.iter().any(|row| row.author_id == LENA));
+            quiet |= matches!(change, Change::Typing { members, .. } if members.is_empty());
+            answered && quiet
+        })
+        .await;
+    assert!(
+        sent_at.elapsed() >= ANSWER_AFTER - EARLY,
+        "she answers after four"
+    );
+}
+
+#[tokio::test]
+async fn a_message_the_server_will_not_take_is_shown_failed_and_can_be_tried_or_dropped() {
+    let mut signed = signed_in().await;
+    // The member is taken out of the chat behind the client's back.
+    signed.app.with_world(|world| {
+        for chat in world.chats.iter_mut().filter(|chat| chat.id == GENERAL) {
+            chat.member_ids.retain(|member| member != ME);
+        }
+    });
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: "Anybody there?".into(),
+    });
+    let sending = mine_got(&mut signed.core, Delivery::Sending).await;
+    assert_eq!(sending.text, "Anybody there?");
+    let key = sending.id;
+    assert_eq!(mine_got(&mut signed.core, Delivery::Failed).await.id, key);
+    // Tried again: the same way, to the same end.
+    signed.core.ask(Command::Retry {
+        message_id: key.clone(),
+    });
+    assert_eq!(mine_got(&mut signed.core, Delivery::Sending).await.id, key);
+    assert_eq!(mine_got(&mut signed.core, Delivery::Failed).await.id, key);
+    // Dropped: out of the log.
+    signed.core.ask(Command::Discard {
+        message_id: key.clone(),
+    });
+    let (left, removed) = log_where(&mut signed.core, |_, removed| !removed.is_empty()).await;
+    assert_eq!(removed, [key]);
+    assert!(left.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_back() {
+    let mut signed = signed_in().await;
+    let text = "Said while the server was away";
+    signed.door.opens_to(nowhere().await);
+    offline(&mut signed.core).await;
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: text.into(),
+    });
+    let waiting = mine_got(&mut signed.core, Delivery::Sending).await;
+    assert_eq!(waiting.text, text);
+    let key = waiting.id;
+    // It goes nowhere as long as the server cannot be reached, and nobody is
+    // told otherwise.
+    signed
+        .core
+        .hears_nothing_of(
+            |change| {
+                matches!(
+                    change,
+                    Change::LogChanged { .. } | Change::Connection(Connection::Online)
+                )
+            },
+            Duration::from_secs(2),
+        )
+        .await;
+    signed.door.opens_to(signed.server);
+    online(&mut signed.core).await;
+    let (sent, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
+    assert_eq!(removed, [key]);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, text);
+    assert_eq!(sent[0].delivery(ME), Some(Delivery::Sent));
+    // And it went once.
+    let said = said_in(GENERAL, &signed.app);
+    assert_eq!(said.iter().filter(|row| row.text == text).count(), 1);
+}
+
+#[tokio::test]
+async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end() {
+    let mut signed = signed_in().await;
+    // Lena, on a client of her own: the stream as the server gives it to her.
+    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
+    let hers = api
+        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+        .await
+        .expect("Lena signs in");
+    let mut events = api
+        .open_stream(&hers.access_token, 0)
+        .await
+        .expect("Lena's stream opens");
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    opened(&mut signed.core).await;
+    let started = Instant::now();
+    signed.core.ask(Command::Typing {
+        thread_root_id: None,
+        typing: true,
+    });
+    let first = typing_of(&mut events).await;
+    assert!(
+        first.until_ms > Timestamp::now().as_millisecond(),
+        "said to last into the future"
+    );
+    assert!(started.elapsed() < HEARTBEAT - EARLY, "said at once");
+    // Said of again while it goes on.
+    let second = typing_of(&mut events).await;
+    assert!(second.until_ms > Timestamp::now().as_millisecond());
+    let beat = started.elapsed();
+    assert!(
+        (HEARTBEAT - EARLY..IDLE - EARLY).contains(&beat),
+        "said again after {beat:?}"
+    );
+    // Left alone: said to have stopped, and nothing more comes of it.
+    let third = typing_of(&mut events).await;
+    assert_eq!(third.until_ms, 0, "nothing is left of it");
+    let stopped = started.elapsed();
+    assert!(
+        (IDLE - EARLY..IDLE + LATE).contains(&stopped),
+        "stopped after {stopped:?}"
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    assert!(typing_till(&mut events, until).await.is_none());
+}
+
+/// The next time Lena's stream says the member is typing in the chat with
+/// her, before `until`; `None` when it does not.
+async fn typing_till(events: &mut Streaming<EventEnvelope>, until: Instant) -> Option<TypingEvent> {
+    loop {
+        let envelope = match timeout_at(until, events.next()).await {
+            Ok(Some(Ok(envelope))) => envelope,
+            Ok(Some(Err(status))) => panic!("Lena's stream broke: {status}"),
+            Ok(None) => panic!("Lena's stream ended"),
+            Err(_elapsed) => return None,
+        };
+        if let Some(Event::Typing(typing)) = envelope.event
+            && typing.member_id == ME
+            && typing.conversation_id == WITH_LENA
+        {
+            return Some(typing);
+        }
+    }
+}
+
+async fn typing_of(events: &mut Streaming<EventEnvelope>) -> TypingEvent {
+    let until = Instant::now() + WHILE;
+    typing_till(events, until)
+        .await
+        .expect("the member is said to be typing")
+}
+
+#[tokio::test]
+async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
+    let mut signed = signed_in().await;
+    let before = said_in(GENERAL, &signed.app).len();
+    let of_the_log = |change: &Change| {
+        matches!(
+            change,
+            Change::LogChanged { .. } | Change::Opened(_) | Change::Failed(_)
+        )
+    };
+    // No text, or none but space.
+    for text in [String::new(), "  \n\t ".to_owned()] {
+        signed.core.ask(Command::Send {
+            conversation_id: GENERAL.into(),
+            thread_root_id: None,
+            text,
+        });
+    }
+    // A chat the member is not in, in its log or in a thread of it.
+    for thread_root_id in [None, Some("m1".to_owned())] {
+        signed.core.ask(Command::Send {
+            conversation_id: "nowhere".into(),
+            thread_root_id,
+            text: "Anybody there?".into(),
+        });
+    }
+    signed
+        .core
+        .hears_nothing_of(of_the_log, Duration::from_millis(500))
+        .await;
+    assert_eq!(said_in(GENERAL, &signed.app).len(), before);
+}
+
+#[tokio::test]
+async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_member() {
+    let mut signed = signed_in().await;
+    // Lena, on a client of her own: the stream as the server gives it to her.
+    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
+    let hers = api
+        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+        .await
+        .expect("Lena signs in");
+    let mut events = api
+        .open_stream(&hers.access_token, 0)
+        .await
+        .expect("Lena's stream opens");
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    let log = opened(&mut signed.core).await;
+    let root = log
+        .messages
+        .last()
+        .expect("a message to hang a thread on")
+        .id
+        .clone();
+    let key = |thread_root_id: Option<&str>, typing| Command::Typing {
+        thread_root_id: thread_root_id.map(str::to_owned),
+        typing,
+    };
+    let soon = Instant::now() + Duration::from_secs(3);
+
+    // A key, and the member thinks better of it: said, and taken back, at once.
+    signed.core.ask(key(None, true));
+    let started = typing_of(&mut events).await;
+    assert!(started.until_ms > 0, "{started:?}");
+    signed.core.ask(key(None, false));
+    let stopped = typing_of(&mut events).await;
+    assert_eq!(stopped.until_ms, 0, "taken back at once");
+    assert!(typing_till(&mut events, soon).await.is_none());
+
+    // From the log into the thread beside it: taken back from the log, and
+    // said of in the thread.
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    thread_opened(&mut signed.core).await;
+    signed.core.ask(key(None, true));
+    let in_the_log = typing_of(&mut events).await;
+    assert!(in_the_log.until_ms > 0 && in_the_log.thread_root_id.is_empty());
+    signed.core.ask(key(Some(&root), true));
+    let taken_back = typing_of(&mut events).await;
+    assert!(
+        taken_back.until_ms == 0 && taken_back.thread_root_id.is_empty(),
+        "from the log: {taken_back:?}"
+    );
+    let in_the_thread = typing_of(&mut events).await;
+    assert!(
+        in_the_thread.until_ms > 0 && in_the_thread.thread_root_id == root,
+        "{in_the_thread:?}"
+    );
+
+    // And on to another chat: taken back from the thread.
+    signed
+        .core
+        .ask(Command::OpenConversation { id: GENERAL.into() });
+    opened(&mut signed.core).await;
+    let taken_back = typing_of(&mut events).await;
+    assert!(
+        taken_back.until_ms == 0 && taken_back.thread_root_id == root,
+        "from the thread: {taken_back:?}"
+    );
+    let soon = Instant::now() + Duration::from_secs(3);
+    assert!(typing_till(&mut events, soon).await.is_none());
+}
+
+#[tokio::test]
+async fn typing_the_others_were_not_told_of_is_told_once_the_server_is_back() {
+    let mut signed = signed_in().await;
+    // Lena, on a client of her own.
+    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
+    let hers = api
+        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+        .await
+        .expect("Lena signs in");
+    let mut events = api
+        .open_stream(&hers.access_token, 0)
+        .await
+        .expect("Lena's stream opens");
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    opened(&mut signed.core).await;
+
+    // A key while the server is away: the others are not told.
+    signed.door.opens_to(nowhere().await);
+    offline(&mut signed.core).await;
+    let typed = Instant::now();
+    signed.core.ask(Command::Typing {
+        thread_root_id: None,
+        typing: true,
+    });
+    assert!(
+        typing_till(&mut events, Instant::now() + Duration::from_millis(500))
+            .await
+            .is_none()
+    );
+
+    // Told of as the stream is back — not a beat later.
+    signed.door.opens_to(signed.server);
+    online(&mut signed.core).await;
+    let back = Instant::now();
+    let told = typing_of(&mut events).await;
+    assert!(
+        told.until_ms > Timestamp::now().as_millisecond(),
+        "{told:?}"
+    );
+    assert!(
+        back.elapsed() < TYPING_AFTER - EARLY,
+        "told at once, after {:?}",
+        back.elapsed()
+    );
+    // No key came since: said of again on the beat, and by itself two
+    // heartbeats after the one there was, it ends.
+    loop {
+        let told = typing_of(&mut events).await;
+        if told.until_ms == 0 {
+            break;
+        }
+        assert!(
+            typed.elapsed() < IDLE + LATE,
+            "still told of after {:?}",
+            typed.elapsed()
+        );
+    }
+    assert!(
+        (IDLE - EARLY..IDLE + LATE).contains(&typed.elapsed()),
+        "ended after {:?}",
+        typed.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took_stays() {
+    let mut signed = signed_in().await;
+    let root = signed
+        .landing
+        .messages
+        .last()
+        .expect("a message to hang a thread on")
+        .id
+        .clone();
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    thread_opened(&mut signed.core).await;
+    // A reply that goes.
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: Some(root.clone()),
+        text: "Goes.".into(),
+    });
+    // A thread nobody else is in: the reply has nobody to wait for, so it is
+    // waited for by the key it goes under.
+    let sending = thread_where(&mut signed.core, |upserted, _| {
+        got(upserted, Delivery::Sending)
+    })
+    .await
+    .0;
+    let on_its_way = the_one(sending, Delivery::Sending).id;
+    let (went, removed) =
+        thread_where(&mut signed.core, |_, removed| removed.contains(&on_its_way)).await;
+    assert_eq!(removed, [on_its_way]);
+    let taken = the_one(went, Delivery::Read);
+    assert_eq!(taken.text, "Goes.");
+    let taken = taken.id;
+    // What the stream says of the reply is waited for, so that nothing of
+    // it is taken for what the dropping does.
+    let heard = |row: &Message| row.id == root && row.reply_count >= 1;
+    log_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
+    thread_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
+    // The member is taken out of the chat behind the client's back: the next
+    // reply is refused.
+    signed.app.with_world(|world| {
+        for chat in world.chats.iter_mut().filter(|chat| chat.id == GENERAL) {
+            chat.member_ids.retain(|member| member != ME);
+        }
+    });
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: Some(root.clone()),
+        text: "Anyone?".into(),
+    });
+    let refused = thread_where(&mut signed.core, |upserted, _| {
+        got(upserted, Delivery::Failed)
+    })
+    .await
+    .0;
+    let key = the_one(refused, Delivery::Failed).id;
+    let of_the_thread = |change: &Change| {
+        matches!(
+            change,
+            Change::ThreadChanged { .. } | Change::LogChanged { .. }
+        )
+    };
+
+    // Dropping what the server took already changes nothing.
+    signed.core.ask(Command::Discard {
+        message_id: taken.clone(),
+    });
+    signed
+        .core
+        .hears_nothing_of(of_the_thread, Duration::from_millis(500))
+        .await;
+    // Dropped: out of the thread.
+    signed.core.ask(Command::Discard {
+        message_id: key.clone(),
+    });
+    let (left, removed) = thread_where(&mut signed.core, |_, removed| !removed.is_empty()).await;
+    assert_eq!(removed, [key]);
+    assert!(left.is_empty());
+    // And out of what is kept: the thread shown again has the one reply that
+    // went.
+    signed.core.ask(Command::HideThread);
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    let again = thread_opened(&mut signed.core).await;
+    let texts: Vec<_> = again.replies.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(texts, ["Goes."]);
+}

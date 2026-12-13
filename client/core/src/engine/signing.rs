@@ -3,19 +3,22 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use crate::api::{Answer, Api, Failure, Reason};
+use crate::api::{Api, Failure, Reason};
 use crate::error::Error;
-use crate::model::{Member, SignInError, Timestamp};
+use crate::model::{Member, SignInError, moment};
 use crate::session::{self, Session};
 use crate::store::{account, conversation, member};
 use crate::wire;
 
 use super::stream::FromStream;
 use super::view::{Open, View};
-use super::{Change, Engine, Password, REFRESH_AHEAD, Refresh, SignedIn, Tell, open_cache};
+use super::{
+    Change, Engine, Password, REFRESH_AHEAD, REFRESH_RETRY, Refresh, SignedIn, Tell, open_cache,
+};
 
 impl Engine {
     pub(super) async fn sign_in(
@@ -52,7 +55,7 @@ impl Engine {
             user_id: member.id.clone(),
             workspace_id: workspace.id.clone(),
             access_token: opened.access_token,
-            access_expires_at_ms: u64::try_from(opened.access_expires_at_ms).unwrap_or(0),
+            access_expires_at: moment(opened.access_expires_at_ms),
             refresh_token: opened.refresh_token,
         };
         // The session file is for the next start. What cannot be written now
@@ -106,17 +109,26 @@ impl Engine {
                 member::put(db, me).and_then(|()| account::set_workspace_name(db, workspace))
             })?;
         }
-        let (me, workspace, open, members, chats) = self.cache().read(|db| {
+        let (me, workspace, open, members, chats) = self.cache_mut().write(|db| {
             let account = account::get(db)?;
+            // A cache made anew knows nobody, the member included: it knows
+            // them by their id from now on, and the stream says the rest.
+            let me = match member::get(db, &account.user_id)? {
+                Some(me) => me,
+                None => {
+                    let me = Member::by_id(&account.user_id);
+                    member::put(db, &me)?;
+                    me
+                }
+            };
             Ok::<_, rusqlite::Error>((
-                member::get(db, &account.user_id)?,
+                me,
                 account.workspace_name,
                 account.open_conversation_id,
                 member::all(db)?,
                 conversation::all(db)?,
             ))
         })?;
-        let me = me.ok_or(Error::NoMember)?;
         emit(Change::SignedIn { me, workspace });
         emit(Change::MemberList(members));
         emit(Change::ConversationList(chats));
@@ -134,7 +146,7 @@ impl Engine {
     pub(super) async fn sign_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         if self.synched
             && let Some(token) = self.token()
-            && let Err(failure) = self.api.clone().sign_out(token).await
+            && let Err(failure) = self.api.sign_out(&token).await
         {
             tracing::debug!(%failure, "the server was not told of the sign-out");
         }
@@ -201,8 +213,7 @@ impl Engine {
             return Refresh::Over;
         };
         signed.session.access_token = tokens.access_token;
-        signed.session.access_expires_at_ms =
-            u64::try_from(tokens.access_expires_at_ms).unwrap_or(0);
+        signed.session.access_expires_at = moment(tokens.access_expires_at_ms);
         signed.session.refresh_token = tokens.refresh_token;
         // The file is for the next start, as at the sign-in.
         if let Err(error) = session::save(&self.options.data_dir, &signed.session) {
@@ -214,20 +225,22 @@ impl Engine {
 
     /// Makes a call of the session, with its access token. A token the
     /// server refuses is renewed, and the call made once more.
-    pub(super) async fn call<T: Send>(
-        &mut self,
-        make: impl Fn(Api, String) -> Answer<T>,
-    ) -> Result<T, Failure> {
+    pub(super) async fn call<T, F>(&mut self, make: F) -> Result<T, Failure>
+    where
+        F: AsyncFn(Api, String) -> Result<T, Failure>,
+    {
         let Some(token) = self.token() else {
             return Err(Failure::SessionOver);
         };
-        let refused = match make(self.api.clone(), token).await {
+        match make(self.api.clone(), token).await {
             Ok(answer) => return Ok(answer),
-            // The access token died early, as after a restart of the server.
-            Err(failure) if failure.reason() == Some(Reason::Unauthenticated) => failure,
-            Err(failure) => return Err(failure),
-        };
-        let _ = refused;
+            Err(failure) if failure.reason() != Some(Reason::Unauthenticated) => {
+                return Err(failure);
+            }
+            // The access token died early, as after a restart of the server:
+            // the session is renewed, and the call is made once more.
+            Err(_) => {}
+        }
         match self.refresh().await {
             Refresh::Renewed => {}
             Refresh::Over => return Err(Failure::SessionOver),
@@ -243,13 +256,15 @@ impl Engine {
     /// if it is about to.
     fn plan_token(&mut self) {
         self.token_due = self.signed_in.as_ref().and_then(|signed| {
-            let left = signed
-                .session
-                .access_expires_at_ms
-                .saturating_sub(Timestamp::now().as_millis());
-            let until =
-                Duration::from_millis(left.saturating_sub(REFRESH_AHEAD.as_millis() as u64));
-            Instant::now().checked_add(until)
+            // The clock says how long; the timer counts it. A token that
+            // lives no longer than the head start would be due at once, and
+            // at once again: it is left to die, and the first call that finds
+            // it dead trades the session in (`Self::call`).
+            let wait = signed.session.renew_in(Timestamp::now(), REFRESH_AHEAD);
+            let wait = Duration::try_from(wait)
+                .unwrap_or_default()
+                .max(REFRESH_RETRY);
+            Instant::now().checked_add(wait)
         });
     }
 }

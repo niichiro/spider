@@ -3,48 +3,18 @@
 //! the presenter turns it into what the UI shows. Nothing here knows about
 //! either.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use jiff::Timestamp;
 
-const MILLIS_PER_SECOND: u64 = 1000;
-const MILLIS_PER_MINUTE: u64 = 60 * MILLIS_PER_SECOND;
+/// A moment as it is kept — on the wire and in the cache — from the
+/// milliseconds since the Unix epoch it is kept as. Before the epoch, or
+/// beyond what a moment can be, is the epoch.
+pub fn moment(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms.max(0)).unwrap_or(Timestamp::UNIX_EPOCH)
+}
 
-/// A point in time, in milliseconds since the Unix epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Timestamp(u64);
-
-impl Timestamp {
-    pub const fn from_millis(millis: u64) -> Self {
-        Self(millis)
-    }
-
-    pub fn now() -> Self {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since_epoch| since_epoch.as_millis());
-        Self(millis as u64)
-    }
-
-    pub fn as_millis(self) -> u64 {
-        self.0
-    }
-
-    pub fn as_secs(self) -> u64 {
-        self.0 / MILLIS_PER_SECOND
-    }
-
-    pub fn minutes_ago(self, minutes: u64) -> Self {
-        Self(self.0.saturating_sub(minutes * MILLIS_PER_MINUTE))
-    }
-
-    /// Whole minutes from `self` up to `later`.
-    pub fn minutes_until(self, later: Timestamp) -> u64 {
-        later.0.saturating_sub(self.0) / MILLIS_PER_MINUTE
-    }
-
-    /// This moment `millis` later.
-    pub fn later(self, millis: u64) -> Self {
-        Self(self.0.saturating_add(millis))
-    }
+/// A moment as it is kept, where zero means none.
+pub fn moment_or_none(ms: i64) -> Option<Timestamp> {
+    (ms > 0).then(|| moment(ms))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +48,21 @@ pub struct Member {
 }
 
 impl Member {
+    /// The member as a cache that was made anew knows them: by their id
+    /// alone. The stream says the rest.
+    pub(crate) fn by_id(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: String::new(),
+            full_name: String::new(),
+            title: String::new(),
+            email: String::new(),
+            presence: Presence::Offline,
+            color: 0,
+            utc_offset: 0,
+        }
+    }
+
     /// Initials of the first two words of the full name, e.g. "PS".
     pub fn initials(&self) -> String {
         self.full_name
@@ -314,7 +299,23 @@ pub enum SignInError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Delivery, Message, Reaction, Timestamp, set_reaction};
+    use jiff::Timestamp;
+
+    use super::{Delivery, Message, Reaction, moment, moment_or_none, set_reaction};
+
+    #[test]
+    fn a_moment_is_read_from_how_it_is_kept() {
+        assert_eq!(
+            moment(1_796_552_640_000),
+            Timestamp::constant(1_796_552_640, 0)
+        );
+        // Before the epoch, or beyond what a moment can be: the epoch.
+        assert_eq!(moment(-5), Timestamp::UNIX_EPOCH);
+        assert_eq!(moment(i64::MAX), Timestamp::UNIX_EPOCH);
+        assert_eq!(moment_or_none(0), None);
+        assert_eq!(moment_or_none(-1), None);
+        assert_eq!(moment_or_none(9), Some(Timestamp::constant(0, 9_000_000)));
+    }
 
     fn message() -> Message {
         Message {
@@ -323,7 +324,7 @@ mod tests {
             thread_root_id: None,
             author_id: "lena".into(),
             seq: None,
-            at: Timestamp::from_millis(0),
+            at: Timestamp::UNIX_EPOCH,
             text: "Hello".into(),
             edited: false,
             deleted: false,

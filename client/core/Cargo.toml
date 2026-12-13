@@ -14,12 +14,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spider-proto = { path = "../../proto" }
 thiserror = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
+# The waits between one try of the server and the next.
+backon = { version = "1.7", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-stream = { workspace = true }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
-# The `reason` of a call that did not go through.
-tonic-types = { workspace = true }
 tracing = "0.1"
 # The key a message is sent under, so that a retry makes no duplicate.
 uuid = { version = "1", features = ["v4"] }

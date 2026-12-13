@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use jiff::{SignedDuration, Timestamp};
+
 use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
 
 use crate::mentions;
-use crate::model::{self as domain, SignInError, Timestamp};
+use crate::model::{self as domain, SignInError};
 use crate::{
     AvatarData, Conversation, ConversationKind, Delivery, Emoji, Member, Message, Presence,
     Reaction, Workspace,
@@ -43,8 +45,8 @@ const QUICK_REACTIONS: [(&str, &str); 16] = [
 ];
 
 /// Slack folds a message into the one before it when the same author writes
-/// again within this many minutes.
-const FOLD_WINDOW_MINUTES: u64 = 7;
+/// again within this long.
+const FOLD_WINDOW: SignedDuration = SignedDuration::from_secs(7 * 60);
 
 /// How many of the people who replied are shown under the root message.
 const REPLY_AUTHORS_SHOWN: usize = 2;
@@ -306,7 +308,7 @@ impl<'a> MessageView<'a> {
         let folded = previous.is_some_and(|previous| {
             previous.author_id == message.author_id
                 && day_label(previous.at, offset, self.now) == date
-                && previous.at.minutes_until(message.at) <= FOLD_WINDOW_MINUTES
+                && message.at.duration_since(previous.at) <= FOLD_WINDOW
         });
         let author = self.members.get(&message.author_id);
 
@@ -369,12 +371,19 @@ const DELETED: &str = "This message was deleted.";
 
 #[cfg(test)]
 mod tests {
+    use jiff::ToSpan;
+
     use super::*;
     use crate::model::Presence as DomainPresence;
     use slint::Model;
 
     /// 2026-12-06 10:24:00 UTC.
-    const NOW: Timestamp = Timestamp::from_millis(1_796_552_640_000);
+    const NOW: Timestamp = Timestamp::constant(1_796_552_640, 0);
+
+    /// A message from this many minutes before `NOW`.
+    fn minutes_ago(minutes: i64) -> Timestamp {
+        NOW - minutes.minutes()
+    }
 
     fn member(id: &str, full_name: &str, utc_offset: i32) -> domain::Member {
         domain::Member {
@@ -461,14 +470,11 @@ mod tests {
     fn consecutive_messages_of_one_author_fold_within_the_window() {
         let members = members();
         let view = seen_by(&members["pavel"], &members);
-        let first = message("m1", "lena", NOW.minutes_ago(10));
+        let first = message("m1", "lena", minutes_ago(10));
 
-        let row = |id: &str, author: &str, minutes_ago: u64| {
-            view.message(
-                &message(id, author, NOW.minutes_ago(minutes_ago)),
-                Some(&first),
-            )
-            .compact
+        let row = |id: &str, author: &str, ago_by: i64| {
+            view.message(&message(id, author, minutes_ago(ago_by)), Some(&first))
+                .compact
         };
         assert!(row("m2", "lena", 5));
         assert!(!row("m3", "lena", 1));
@@ -482,12 +488,12 @@ mod tests {
         let members = members();
         let view = seen_by(&members["pavel"], &members);
 
-        let mut root = message("m1", "pavel", NOW.minutes_ago(60));
+        let mut root = message("m1", "pavel", minutes_ago(60));
         root.reactions
             .push(domain::Reaction::new("🎉", &["pavel", "timur"]));
         root.reply_count = 3;
         root.reply_authors = ["lena", "timur", "pavel"].map(Into::into).to_vec();
-        root.last_reply_at = Some(NOW.minutes_ago(40));
+        root.last_reply_at = Some(minutes_ago(40));
         root.unread_replies = 1;
 
         let row = view.message(&root, None);
@@ -586,7 +592,7 @@ mod tests {
     fn a_deleted_message_says_so_and_nothing_else() {
         let members = members();
         let view = seen_by(&members["pavel"], &members);
-        let mut gone = message("m1", "lena", NOW.minutes_ago(1));
+        let mut gone = message("m1", "lena", minutes_ago(1));
         gone.text = "A secret **was** here".into();
         gone.deleted = true;
 
@@ -655,7 +661,7 @@ mod tests {
     fn only_my_own_messages_carry_a_status() {
         let members = members();
         let view = seen_by(&members["pavel"], &members);
-        let mut mine = message("m1", "pavel", NOW.minutes_ago(5));
+        let mut mine = message("m1", "pavel", minutes_ago(5));
         mine.recipients = vec!["lena".into()];
 
         // Still on its way; refused by the server; taken; read.
@@ -670,7 +676,7 @@ mod tests {
         assert_eq!(view.message(&mine, None).delivery, Delivery::Read);
 
         // Somebody else's message is not mine to follow.
-        let theirs = message("m2", "lena", NOW.minutes_ago(4));
+        let theirs = message("m2", "lena", minutes_ago(4));
         assert_eq!(view.message(&theirs, None).delivery, Delivery::None);
     }
 
@@ -695,5 +701,57 @@ mod tests {
         ] {
             assert!(!said(error).is_empty());
         }
+    }
+
+    #[test]
+    fn a_member_is_shown_as_they_are_and_marked_as_the_member_when_they_are() {
+        let lena = member("lena", "Lena Mironova", 3);
+        let away = domain::Member {
+            presence: DomainPresence::Away,
+            ..lena.clone()
+        };
+        let shown = super::member(&away, "pavel", NOW);
+        assert_eq!(
+            (
+                shown.id.as_str(),
+                shown.name.as_str(),
+                shown.full_name.as_str()
+            ),
+            ("lena", "Lena", "Lena Mironova")
+        );
+        assert_eq!(shown.presence, Presence::Away);
+        assert!(!shown.is_me);
+        assert_eq!(shown.avatar.initials.as_str(), "LM");
+        assert_eq!(shown.avatar.tint, tint(0x112233));
+        assert!(super::member(&lena, "lena", NOW).is_me);
+    }
+
+    #[test]
+    fn a_workspace_is_listed_by_its_name_with_how_many_are_in_it() {
+        let artek = domain::Workspace {
+            id: "artek-2026".into(),
+            name: "Artek 2026".into(),
+            member_count: 9,
+        };
+        let listed = super::workspace(&artek);
+        assert_eq!(
+            (
+                listed.id.as_str(),
+                listed.name.as_str(),
+                listed.member_count
+            ),
+            ("artek-2026", "Artek 2026", 9)
+        );
+    }
+
+    #[test]
+    fn a_reaction_is_named_for_assistive_tech_and_is_only_a_reaction_if_unknown() {
+        let (known, label) = QUICK_REACTIONS[0];
+        let named = reaction(&domain::Reaction::new(known, &["lena"]), "pavel");
+        assert_eq!(named.label.as_str(), label);
+        assert!(!named.mine);
+        let unknown = reaction(&domain::Reaction::new(":shrug:", &["pavel"]), "pavel");
+        assert_eq!(unknown.label.as_str(), "reaction");
+        assert!(unknown.mine);
     }
 }

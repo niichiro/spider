@@ -3,7 +3,7 @@
 
 mod failure;
 
-use std::{future::Future, pin::Pin, time::Duration};
+use std::time::Duration;
 
 use spider_proto::spider::v1;
 use spider_proto::spider::v1::{
@@ -26,10 +26,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// without a word is noticed.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The answer to a call, as a future that owns what it needs to get it: it
-/// outlives the moment it was made in.
-pub type Answer<T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send>>;
 
 #[derive(Clone)]
 pub struct Api {
@@ -89,14 +85,14 @@ impl Api {
             .into_inner())
     }
 
+    // ---- of the session ----
+
     /// Ends the session the token belongs to.
-    pub fn sign_out(self, token: String) -> Answer<()> {
-        Box::pin(async move {
-            AuthClient::new(self.channel)
-                .sign_out(authorized(&token, v1::SignOutRequest {}))
-                .await?;
-            Ok(())
-        })
+    pub async fn sign_out(&self, token: &str) -> Result<(), Failure> {
+        AuthClient::new(self.channel.clone())
+            .sign_out(authorized(token, v1::SignOutRequest {}))
+            .await?;
+        Ok(())
     }
 
     /// Everything that happens to the member from `after_seq` on, in order.
@@ -112,107 +108,101 @@ impl Api {
             .into_inner())
     }
 
-    // ---- of the session ----
-
-    pub fn send_message(
-        self,
-        token: String,
+    pub async fn send_message(
+        &self,
+        token: &str,
         request: v1::SendMessageRequest,
-    ) -> Answer<v1::Message> {
-        Box::pin(async move {
-            Ok(self
-                .messages()
-                .send_message(authorized(&token, request))
-                .await?
-                .into_inner())
-        })
+    ) -> Result<v1::Message, Failure> {
+        Ok(self
+            .messages()
+            .send_message(authorized(token, request))
+            .await?
+            .into_inner())
     }
 
-    pub fn list_messages(
-        self,
-        token: String,
+    pub async fn list_messages(
+        &self,
+        token: &str,
         request: v1::ListMessagesRequest,
-    ) -> Answer<v1::ListMessagesResponse> {
-        Box::pin(async move {
-            Ok(self
-                .messages()
-                .list_messages(authorized(&token, request))
-                .await?
-                .into_inner())
-        })
+    ) -> Result<v1::ListMessagesResponse, Failure> {
+        Ok(self
+            .messages()
+            .list_messages(authorized(token, request))
+            .await?
+            .into_inner())
     }
 
-    pub fn list_replies(
-        self,
-        token: String,
+    pub async fn list_replies(
+        &self,
+        token: &str,
         request: v1::ListRepliesRequest,
-    ) -> Answer<v1::ListRepliesResponse> {
-        Box::pin(async move {
-            Ok(self
-                .messages()
-                .list_replies(authorized(&token, request))
-                .await?
-                .into_inner())
-        })
+    ) -> Result<v1::ListRepliesResponse, Failure> {
+        Ok(self
+            .messages()
+            .list_replies(authorized(token, request))
+            .await?
+            .into_inner())
     }
 
     /// Sets, not toggles: whether the member reacts with the emoji.
-    pub fn set_reaction(self, token: String, request: v1::SetReactionRequest) -> Answer<()> {
-        Box::pin(async move {
-            self.messages()
-                .set_reaction(authorized(&token, request))
-                .await?;
-            Ok(())
-        })
+    pub async fn set_reaction(
+        &self,
+        token: &str,
+        request: v1::SetReactionRequest,
+    ) -> Result<(), Failure> {
+        self.messages()
+            .set_reaction(authorized(token, request))
+            .await?;
+        Ok(())
     }
 
     /// Tells the others that the member is typing; nothing is stored.
-    pub fn set_typing(self, token: String, request: v1::SetTypingRequest) -> Answer<()> {
-        Box::pin(async move {
-            self.messages()
-                .set_typing(authorized(&token, request))
-                .await?;
-            Ok(())
-        })
+    pub async fn set_typing(
+        &self,
+        token: &str,
+        request: v1::SetTypingRequest,
+    ) -> Result<(), Failure> {
+        self.messages()
+            .set_typing(authorized(token, request))
+            .await?;
+        Ok(())
     }
 
-    pub fn set_preference(
-        self,
-        token: String,
+    pub async fn set_preference(
+        &self,
+        token: &str,
         request: v1::SetPreferenceRequest,
-    ) -> Answer<v1::Conversation> {
-        Box::pin(async move {
-            Ok(self
-                .conversations()
-                .set_preference(authorized(&token, request))
-                .await?
-                .into_inner())
-        })
+    ) -> Result<v1::Conversation, Failure> {
+        Ok(self
+            .conversations()
+            .set_preference(authorized(token, request))
+            .await?
+            .into_inner())
     }
 
     /// The direct chat of the member and the other one, made on first use.
-    pub fn open_direct(
-        self,
-        token: String,
+    pub async fn open_direct(
+        &self,
+        token: &str,
         request: v1::OpenDirectRequest,
-    ) -> Answer<v1::Conversation> {
-        Box::pin(async move {
-            Ok(self
-                .conversations()
-                .open_direct(authorized(&token, request))
-                .await?
-                .into_inner())
-        })
+    ) -> Result<v1::Conversation, Failure> {
+        Ok(self
+            .conversations()
+            .open_direct(authorized(token, request))
+            .await?
+            .into_inner())
     }
 
     /// Moves the member's read mark forward; it never moves back.
-    pub fn mark_read(self, token: String, request: v1::MarkReadRequest) -> Answer<()> {
-        Box::pin(async move {
-            self.conversations()
-                .mark_read(authorized(&token, request))
-                .await?;
-            Ok(())
-        })
+    pub async fn mark_read(
+        &self,
+        token: &str,
+        request: v1::MarkReadRequest,
+    ) -> Result<(), Failure> {
+        self.conversations()
+            .mark_read(authorized(token, request))
+            .await?;
+        Ok(())
     }
 
     fn messages(&self) -> MessagesClient<Channel> {
@@ -233,4 +223,35 @@ fn authorized<T>(token: &str, message: T) -> Request<T> {
         request.metadata_mut().insert("authorization", value);
     }
     request
+}
+
+#[cfg(test)]
+mod tests {
+    use spider_proto::spider::v1;
+
+    use super::{Api, Reason};
+
+    #[test]
+    fn an_address_that_is_no_address_is_not_an_api() {
+        let error = Api::new("not an address")
+            .err()
+            .expect("no address, no api");
+        assert!(error.to_string().contains("invalid URI"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_token_that_is_no_header_value_goes_without_and_the_server_says_so() {
+        let (address, _app) = spider_server::start_in_background(spider_server::Config::default())
+            .await
+            .expect("the server starts");
+        let api = Api::new(&format!("http://{address}")).expect("an address");
+        // A newline is not allowed in a header value: the call is made all
+        // the same, with no token on it.
+        let failure = api
+            .list_messages("sat_\n", v1::ListMessagesRequest::default())
+            .await
+            .expect_err("a token that is not on the call opens nothing");
+        assert!(!failure.not_reached(), "{failure}");
+        assert_eq!(failure.reason(), Some(Reason::Unauthenticated));
+    }
 }

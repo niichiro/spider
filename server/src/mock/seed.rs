@@ -3,10 +3,7 @@
 
 use spider_proto::spider::v1::{Member, Message, Presence, Reaction};
 
-use super::world::{Chat, ChatKind, Millis, Space};
-
-/// A minute, for laying the history out before `now`.
-const MILLIS_PER_MINUTE: Millis = 60_000;
+use super::world::{Chat, ChatKind, Millis, Space, minutes_before};
 
 pub(super) const MAIN: &str = "artek-2026";
 pub(super) const LOUNGE: &str = "artek-lounge";
@@ -156,7 +153,7 @@ pub(super) fn chats() -> Vec<Chat> {
 /// The chats Pavel has unread messages in, and when he last read them: the
 /// direct chat with Lena up to her “Agreed”, #random up to Olga's invitation,
 /// #announce never.
-pub(super) const PAVEL_LAST_READ_MINUTES_AGO: [(&str, u64); 3] =
+pub(super) const PAVEL_LAST_READ_MINUTES_AGO: [(&str, i64); 3] =
     [("dm-pavel-lena", 258), ("announce", 2881), ("random", 200)];
 
 pub(super) fn history(now: Millis) -> Vec<Message> {
@@ -485,7 +482,7 @@ impl Seeder {
         &mut self,
         chat: &str,
         author: &str,
-        minutes_ago: u64,
+        minutes_ago: i64,
         text: impl Into<String>,
     ) -> String {
         self.post(chat, None, author, minutes_ago, text, &[])
@@ -496,7 +493,7 @@ impl Seeder {
         &mut self,
         chat: &str,
         author: &str,
-        minutes_ago: u64,
+        minutes_ago: i64,
         text: impl Into<String>,
         reactions: &[(&str, &[&str])],
     ) -> String {
@@ -515,7 +512,7 @@ impl Seeder {
         &mut self,
         root: &str,
         author: &str,
-        minutes_ago: u64,
+        minutes_ago: i64,
         text: impl Into<String>,
     ) -> String {
         let chat = self
@@ -537,7 +534,7 @@ impl Seeder {
         chat: &str,
         root: Option<&str>,
         author: &str,
-        minutes_ago: u64,
+        minutes_ago: i64,
         text: impl Into<String>,
         reactions: &[Reaction],
     ) -> String {
@@ -547,7 +544,7 @@ impl Seeder {
             conversation_id: chat.into(),
             thread_root_id: root.unwrap_or_default().into(),
             author_id: author.into(),
-            created_ms: self.now - minutes_ago as Millis * MILLIS_PER_MINUTE,
+            created_ms: minutes_before(self.now, minutes_ago),
             text: text.into(),
             reactions: reactions.to_vec(),
             // Filled in by the world, which knows the chats.

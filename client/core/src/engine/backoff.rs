@@ -3,33 +3,41 @@
 
 use std::time::Duration;
 
-/// After what went wrong once.
-const FIRST: Duration = Duration::from_millis(500);
-/// After what kept going wrong.
+use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
+
+/// After what kept going wrong: the longest wait.
 const LONGEST: Duration = Duration::from_secs(30);
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Backoff {
-    wait: Duration,
-}
+/// The waits from one try to the next: half a second, twice as long each
+/// time, up to [`LONGEST`]. `backon` makes them.
+pub(super) struct Backoff(ExponentialBackoff);
 
-impl Default for Backoff {
-    fn default() -> Self {
-        Self { wait: FIRST }
-    }
+/// Half a second, and for as long as the server is away.
+fn made() -> ExponentialBackoff {
+    ExponentialBuilder::new()
+        .with_min_delay(Duration::from_millis(500))
+        .with_max_delay(LONGEST)
+        .with_factor(2.0)
+        .without_max_times()
+        .build()
 }
 
 impl Backoff {
     /// How long to wait this time; the next time is longer.
     pub fn next(&mut self) -> Duration {
-        let wait = self.wait;
-        self.wait = self.wait.saturating_mul(2).min(LONGEST);
-        wait
+        // The waits are made without end, so there is always one.
+        self.0.next().unwrap_or(LONGEST)
     }
 
     /// What went wrong stopped going wrong: the next wait is short again.
     pub fn reset(&mut self) {
-        self.wait = FIRST;
+        self.0 = made();
+    }
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self(made())
     }
 }
 
@@ -66,5 +74,17 @@ mod tests {
         }
         backoff.reset();
         assert_eq!(backoff.next(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn the_waits_go_on_as_long_as_the_server_is_away() {
+        let mut backoff = Backoff::default();
+        for _ in 0..6 {
+            backoff.next();
+        }
+        // The crate's own waits end after a few; these are made to go on.
+        for _ in 0..100 {
+            assert_eq!(backoff.next(), Duration::from_secs(30));
+        }
     }
 }

@@ -12,8 +12,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use jiff::{Timestamp, ToSpan};
 use spider_proto::spider::v1::{
     Conversation, ConversationKind, ConversationState, EventEnvelope, Member, Message, Workspace,
 };
@@ -42,8 +42,6 @@ pub const TYPING_WINDOW: Millis = 6000;
 pub const DEFAULT_PAGE: usize = 30;
 pub const MAX_PAGE: usize = 100;
 
-const MILLIS_PER_MINUTE: Millis = 60_000;
-
 /// What the members answer with, in turn.
 const ANSWERS: [&str; 3] = [
     "On it!",
@@ -51,12 +49,18 @@ const ANSWERS: [&str; 3] = [
     "Sounds good, give me a few minutes.",
 ];
 
-/// Now, in milliseconds since the Unix epoch.
+/// Now, as the wire says a moment: in milliseconds since the Unix epoch.
 pub fn now() -> Millis {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+    Timestamp::now().as_millisecond()
+}
+
+/// The moment `ms` says, this many minutes earlier, as the wire says it.
+/// A moment too far back to be had is the one asked of.
+pub fn minutes_before(ms: Millis, minutes: i64) -> Millis {
+    let moment = Timestamp::from_millisecond(ms).unwrap_or(Timestamp::UNIX_EPOCH);
+    moment
+        .checked_sub(minutes.minutes())
+        .map_or(ms, Timestamp::as_millisecond)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,7 +270,7 @@ impl World {
             }
         }
         for (chat, minutes_ago) in seed::PAVEL_LAST_READ_MINUTES_AGO {
-            let left_at = now - minutes_ago as Millis * MILLIS_PER_MINUTE;
+            let left_at = minutes_before(now, minutes_ago);
             let up_to = self
                 .messages
                 .iter()

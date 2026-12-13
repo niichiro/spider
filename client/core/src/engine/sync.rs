@@ -12,12 +12,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
 use super::stream::FromStream;
-use super::view::{Open, Place, View};
+use super::view::{Open, Place, Typing, View};
 use super::{Engine, Tell};
 use crate::error::Error;
-use crate::model::{Conversation, Member, Timestamp};
+use crate::model::{Conversation, Member, moment};
 use crate::store::{account, conversation, member, message, receipt};
 use crate::{Change, wire};
+use jiff::Timestamp;
 
 /// Whether the stream goes on from here, or the client has to start over.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,6 +183,11 @@ fn came(
         }
         message::put(db, &row)?;
     } else {
+        // Of a chat the cache let go — the member left it, or a snapshot came
+        // without it — nothing is kept: an echo does not bring the chat back.
+        if conversation::get(db, &row.conversation_id)?.is_none() {
+            return Ok(());
+        }
         // What the server made of a message of the member's takes the place
         // of what waited for it.
         let waited =
@@ -384,13 +390,18 @@ impl Engine {
         }
         self.show_touched(&touched, emit)?;
         let now = Instant::now();
-        let now_ms = Timestamp::now().as_millis() as i64;
+        let seen_at = Timestamp::now();
         let typing = !touched.typing.is_empty();
         for (place, who, until_ms) in touched.typing {
-            // The server says until when in wall-clock time; how long that is
-            // from now is what the core keeps.
-            let left = Duration::from_millis(until_ms.saturating_sub(now_ms).max(0) as u64);
-            self.view.typing_came(place, who, now + left);
+            // The server says until when on the clock. How long that is from
+            // now is what the core keeps, and it counts it on its own clock.
+            let left =
+                Duration::try_from(moment(until_ms).duration_since(seen_at)).unwrap_or_default();
+            // An end too far off to be counted is one that never comes.
+            let Some(until) = now.checked_add(left) else {
+                continue;
+            };
+            self.view.typing_came(place, who, until);
         }
         if typing {
             self.show_typing(emit)?;
@@ -488,6 +499,10 @@ impl Engine {
         self.send_what_waits(emit).await?;
         // What is read is told of, now that the server listens again.
         self.view.mark_all(Instant::now());
+        // And so is the member's typing, if the others were not told of it.
+        if let Some(Typing::Still(place)) = self.view.typing_tick(Instant::now()) {
+            self.tell_typing(&place, true).await;
+        }
         Ok(())
     }
 }

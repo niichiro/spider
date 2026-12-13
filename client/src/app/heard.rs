@@ -48,7 +48,8 @@ impl Client {
                     .iter()
                     .map(|member| presenter::member(member, &me.id, now))
                     .collect();
-                self.models.members.set_vec(rows);
+                // In place, row by row: whoever is still there is not made anew.
+                put(&self.models.members, rows, |row| row.id.as_str(), None);
                 self.show_conversations(&ui);
             }
             Change::MemberUpdated(member) => {
@@ -307,12 +308,25 @@ impl Client {
         .message(&thread.root, None)
     }
 
-    /// A chat the core brought, or had, becomes the open one.
+    /// A chat the core brought, or had, becomes the open one. The chat that
+    /// is open already stays as it is: its log is put in place, row by row,
+    /// and the thread, the profile and the scroll stay.
     fn show_log(&mut self, ui: &AppWindow, log: Log) {
+        // Told of again, as it stands now after a snapshot.
+        let same_chat = self
+            .log
+            .as_ref()
+            .is_some_and(|shown| shown.conversation_id == log.conversation_id);
         self.mention_candidates = self.candidates_of(&log.conversation_id);
         let has_older = log.has_older;
         self.log = Some(log);
         let rows = self.rows_of(self.log.as_ref().map(|log| &log.messages));
+        if same_chat {
+            put(&self.models.messages, rows, |row| row.id.as_str(), None);
+            data(ui).set_has_older(has_older);
+            self.show_active_chat(ui);
+            return;
+        }
         self.models.messages.set_vec(rows);
         // The thread beside the log belonged to the chat that was open.
         self.thread = None;
@@ -381,15 +395,35 @@ impl Client {
         data(ui).set_has_older(has_older);
     }
 
+    /// A thread the core brought, or had, becomes the one beside the log.
+    /// The thread that is there already stays as it is: its replies are put
+    /// in place, row by row, and whoever was typing goes on being said of.
     fn show_thread(&mut self, ui: &AppWindow, thread: Thread) {
+        // Told of again, as it stands now after a snapshot.
+        let same_thread = self
+            .thread
+            .as_ref()
+            .is_some_and(|shown| shown.root.id == thread.root.id);
         self.thread = Some(thread);
         let root = self.thread_root_row();
         let rows = self.rows_of(self.thread.as_ref().map(|thread| &thread.replies));
+        let data = data(ui);
+        let has_older = self.thread.as_ref().is_some_and(|thread| thread.has_older);
+        if same_thread {
+            put(
+                &self.models.thread_replies,
+                rows,
+                |row| row.id.as_str(),
+                None,
+            );
+            data.set_thread_root(root);
+            data.set_thread_has_older(has_older);
+            return;
+        }
         self.models.thread_replies.set_vec(rows);
 
-        let data = data(ui);
         data.set_thread_root(root);
-        data.set_thread_has_older(self.thread.as_ref().is_some_and(|thread| thread.has_older));
+        data.set_thread_has_older(has_older);
         data.set_thread_typing(SharedString::new());
         data.set_side_panel(SidePanel::Thread);
     }

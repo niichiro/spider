@@ -121,7 +121,7 @@ pub(super) async fn nowhere() -> SocketAddr {
 }
 
 /// The core as the UI has it: on a thread of its own, with a runtime of its
-/// own — the way [`spider_core::Core`] runs it.
+/// own — the way `spider_core::start` runs it.
 pub(super) struct Running {
     pub(super) commands: mpsc::UnboundedSender<Command>,
     pub(super) changes: mpsc::UnboundedReceiver<Change>,

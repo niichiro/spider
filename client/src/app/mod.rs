@@ -3,12 +3,11 @@
 //! `AppData`. The thread of the UI holds the models and nothing else; the
 //! cache and the server are the core's, on a thread of its own.
 //!
-//! The threads talk over channels and nothing else. Into the core: the
-//! `commands` of [`Core`]. Out of it: the queue of the event loop — the core
-//! hands every change to [`told`], which puts it there for the thread of the
-//! UI to take, one change to a turn. The window goes on answering however
-//! much the core has to say: there is nothing on this thread that waits or
-//! goes round.
+//! The threads talk over channels and nothing else. Into the core:
+//! [`Core::ask`]. Out of it: the queue of the event loop — the core hands
+//! every change to [`told`], which puts it there for the thread of the UI to
+//! take, one change to a turn. The window goes on answering however much the
+//! core has to say: there is nothing on this thread that waits or goes round.
 //!
 //! What comes over it is made the UI's in [`heard`].
 
@@ -21,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use spider_core::{Change, Command, Core, Options, Password};
+use spider_core::{Change, Command, Core, Options, Password, start};
 
 use crate::mentions;
 use crate::model::{self as domain, Preference};
@@ -118,8 +117,9 @@ struct Thread {
 struct Client {
     /// Held weakly: the window is what keeps the client alive.
     window: slint::Weak<AppWindow>,
-    /// What the core is asked through.
-    core: Core,
+    /// What the core is asked through. The core is known by nothing else
+    /// here.
+    core: Box<dyn Core>,
     /// `None` while the sign-in screen is up.
     viewer: Option<Viewer>,
     models: Models,
@@ -139,7 +139,7 @@ struct Client {
 pub fn build(options: Options) -> Result<AppWindow, StartError> {
     let ui = AppWindow::new()?;
     let mention_color = ui.global::<Theme>().get_accent();
-    let core = Core::start(options, told)?;
+    let core = start(options, told)?;
     let client = Rc::new(RefCell::new(Client {
         window: ui.as_weak(),
         core,
@@ -402,7 +402,7 @@ impl Client {
 
     /// Asks the core. A core that is gone is asked in vain, and that is all.
     fn ask(&self, command: Command) {
-        let _ = self.core.commands.send(command);
+        self.core.ask(command);
     }
 
     fn sign_in(&mut self, email: &str, workspace_id: &str, password: &str) {
@@ -417,7 +417,23 @@ impl Client {
         });
     }
 
+    /// Asks for the chat to be the open one, on its own. A thread that was
+    /// open beside it gives way — here, and the core closes it as it opens
+    /// the chat — and so does the profile over it. What the core tells of
+    /// the chat afterwards changes nothing else ([`heard`]).
     fn open_conversation(&mut self, conversation_id: &str) {
+        let ui = self.ui();
+        if self.thread.take().is_some() {
+            self.models.thread_replies.clear();
+            let data = data(&ui);
+            data.set_thread_root(Message::default());
+            data.set_thread_has_older(false);
+            data.set_thread_typing(SharedString::new());
+            if data.get_side_panel() == SidePanel::Thread {
+                data.set_side_panel(SidePanel::None);
+            }
+            data.set_profile_open(false);
+        }
         self.ask(Command::OpenConversation {
             id: conversation_id.to_owned(),
         });

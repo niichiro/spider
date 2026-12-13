@@ -12,6 +12,7 @@ use super::{Flow, Touched, apply};
 use crate::Change;
 use crate::engine::view::{Open, View};
 use crate::model::{Message as Kept, Preference, Presence as KeptPresence};
+use crate::port::Cache;
 use crate::store::{Store, account, conversation, member, message, receipt};
 use crate::wire;
 use jiff::Timestamp;
@@ -118,9 +119,9 @@ fn applied(
     let mut touched = Touched::default();
     let mut flow = Flow::GoOn;
     store
-        .write(|db| {
+        .together(|cache| {
             for event in &events {
-                flow = apply(view, ME, db, event, &mut changes, &mut touched)?;
+                flow = apply(view, ME, cache, event, &mut changes, &mut touched)?;
             }
             Ok(())
         })

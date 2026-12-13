@@ -1,80 +1,39 @@
-//! Why a call did not go through, what the server says about it, and
+//! How a call that did not go through is told of, from what the gRPC client
+//! got: whether the server was reached, why it turned the call down, and
 //! whether it is worth trying again.
 
 use std::error::Error as _;
 
 use tonic::Status;
 
-/// Why the server turned a call down. It is what the client may tell
-/// apart, and part of the contract with the server: it comes typed off the
-/// status, the way `spider_proto::failure` puts it there.
-pub use spider_proto::spider::v1::Reason;
+use crate::port::{Failure, Reason};
 
-/// What spoiled a call.
-#[derive(Debug, thiserror::Error)]
-pub enum Failure {
-    /// The server was not reached, or did not answer in time.
-    #[error("the server was not reached")]
-    Unreachable(#[source] tonic::transport::Error),
-    #[error(transparent)]
-    Status(#[from] Status),
-    /// The server answered, but not with what the answer is made of.
-    #[error("the answer is not whole: {0}")]
-    Incomplete(&'static str),
-    /// The server would not keep the session alive.
-    #[error("the session is over")]
-    SessionOver,
-}
-
-impl From<tonic::transport::Error> for Failure {
-    fn from(error: tonic::transport::Error) -> Self {
-        Self::Unreachable(error)
+impl From<Status> for Failure {
+    fn from(status: Status) -> Self {
+        // Whatever became of it on the way, the server said nothing against
+        // it: the client makes such a status itself, and what it makes has a
+        // source; what the server sends has none.
+        if status.source().is_some() {
+            return Self::Unreachable(Box::new(status));
+        }
+        let reason = spider_proto::failure::reason_of(&status);
+        Self::TurnedDown {
+            reason,
+            transient: again(&status, reason),
+            told: status.message().to_owned(),
+        }
     }
 }
 
-impl Failure {
-    /// Whether nothing answered: the server was not reached, or did not
-    /// answer in time. The client makes such a status itself, and what it
-    /// makes has a source; what the server sends has none.
-    pub fn not_reached(&self) -> bool {
-        match self {
-            Failure::Unreachable(_) => true,
-            Failure::Status(status) => status.source().is_some(),
-            Failure::Incomplete(_) | Failure::SessionOver => false,
-        }
-    }
-
-    /// Why the server turned the call down; `None` when the server was not
-    /// reached, or does not say.
-    pub fn reason(&self) -> Option<Reason> {
-        let Failure::Status(status) = self else {
-            return None;
-        };
-        spider_proto::failure::reason_of(status)
-    }
-
-    /// Whether the same call may be tried again later. What the server
-    /// turned down for good is not.
-    pub fn transient(&self) -> bool {
-        match self {
-            Failure::Unreachable(_) => true,
-            // Whatever became of it on the way, the server said nothing
-            // against it.
-            Failure::Status(status) if status.source().is_some() => true,
-            Failure::Status(status) => match status.code() {
-                tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => true,
-                // The address has to wait; a server that is out of breath
-                // may not be in a moment.
-                tonic::Code::ResourceExhausted => self.reason() != Some(Reason::TooManyAttempts),
-                _ => false,
-            },
-            Failure::Incomplete(_) | Failure::SessionOver => false,
-        }
-    }
-
-    /// Whether nothing can be called any more under this session.
-    pub fn session_over(&self) -> bool {
-        matches!(self, Failure::SessionOver)
+/// Whether the same call may be tried again later. What the server turned
+/// down for good is not.
+fn again(status: &Status, reason: Option<Reason>) -> bool {
+    match status.code() {
+        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => true,
+        // The address has to wait; a server that is out of breath may not
+        // be in a moment.
+        tonic::Code::ResourceExhausted => reason != Some(Reason::TooManyAttempts),
+        _ => false,
     }
 }
 

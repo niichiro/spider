@@ -3,19 +3,7 @@
 use rusqlite::{Connection, params};
 
 use super::whole;
-
-/// Whose cache it is, and where it stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Account {
-    pub user_id: String,
-    pub workspace_id: String,
-    /// As the sign-in screen lists it; shown in the title bar.
-    pub workspace_name: String,
-    /// The last position of the member's event stream that is in the tables.
-    pub stream_seq: u64,
-    /// The chat the UI had open.
-    pub open_conversation_id: Option<String>,
-}
+use crate::port::Account;
 
 const COLUMNS: &str = "user_id, workspace_id, workspace_name, stream_seq, open_conversation_id";
 

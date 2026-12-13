@@ -349,6 +349,13 @@ pub fn hold_server() {
     });
 }
 
+/// Makes the server say that the member missed too much: the core asks for
+/// everything anew, from a snapshot, and is told of the open chat again.
+pub fn resync(member: &str) {
+    let app = SERVER.get().expect("the server is up");
+    app.resync(member);
+}
+
 fn window_size(size: Point) -> WindowSize {
     WindowSize::Logical(LogicalSize::new(size.0, size.1))
 }

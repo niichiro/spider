@@ -1,6 +1,6 @@
 //! Messages on their way, against the actors of the mock server.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -8,12 +8,12 @@ use slint::{ComponentHandle, Model};
 
 use spider::{Delivery, SidePanel};
 
-use super::by_hand::{open_chat, sign_in};
+use super::by_hand::{open_chat, open_thread, show_profile, sign_in};
 use super::look::{actions, channel, data, direct, expect, expect_header, last_message, plain};
 use super::{
     ACCENT, HIGHLIGHT, LENA_BADGE, PAVEL_EMAIL, STATUS_EDGE, Scene, THREAD_BADGE, TYPING_NOTICE,
-    Timing, WHITE, WIDE, dark_pixels, hold_server, once, pixels_of, scene, scene_shown, steps,
-    window_size,
+    Timing, WHITE, WIDE, dark_pixels, hold_server, once, pixels_of, resync, scene, scene_shown,
+    steps, window_size,
 };
 
 /// What the server does on its own once given time: a message of mine is
@@ -30,6 +30,17 @@ pub(super) fn scenes() -> Vec<Scene> {
     let single_check = Rc::new(Cell::new(0));
     // Longer than the actors ever need for a message.
     const WITHIN: Duration = Duration::from_secs(12);
+    // What was on screen before the chat that is open was asked for again.
+    struct Shown {
+        root: String,
+        rows: usize,
+    }
+    let shown = Rc::new(RefCell::new(Shown {
+        root: String::new(),
+        rows: 0,
+    }));
+    let kept = shown.clone();
+    let noted = shown;
     vec![
         scene(
             "39-back-as-pavel",
@@ -489,8 +500,62 @@ pub(super) fn scenes() -> Vec<Scene> {
                 )
             },
         ),
+        // The server says too much came without being seen: the core asks
+        // for everything anew, from a snapshot, and is told of the chat that
+        // is open again. Nothing on screen is made anew: the thread and the
+        // profile over it stay, and the log is not drawn again.
+        steps(
+            steps(
+                steps(
+                    scene(
+                        "53-same-chat-again",
+                        |ui| {
+                            ui.window().set_size(window_size(WIDE));
+                            // In first, as anybody has to be before they open a
+                            // chat.
+                            actions(ui).invoke_sign_out();
+                            sign_in(ui, PAVEL_EMAIL);
+                            // Asked for at once: the core opens it as soon as
+                            // it is in.
+                            open_chat(ui, "general");
+                        },
+                        move |ui| {
+                            let data = data(ui);
+                            expect(
+                                data.get_active_conversation_id() == "general",
+                                "not in #general",
+                            )?;
+                            expect(
+                                data.get_side_panel() == SidePanel::Thread,
+                                "the thread closed",
+                            )?;
+                            expect(data.get_profile_open(), "the profile closed")?;
+                            let shown = kept.borrow();
+                            expect(
+                                data.get_thread_root().id.as_str() == shown.root,
+                                "another thread is open",
+                            )?;
+                            expect(
+                                data.get_messages().row_count() == shown.rows,
+                                "the log is not what it was",
+                            )
+                        },
+                    ),
+                    |ui| open_thread(ui, "🎉"),
+                ),
+                |ui| show_profile(ui, "marina"),
+            ),
+            move |ui| {
+                let data = data(ui);
+                *noted.borrow_mut() = Shown {
+                    root: data.get_thread_root().id.to_string(),
+                    rows: data.get_messages().row_count(),
+                };
+                resync("pavel");
+            },
+        ),
         scene(
-            "53-signed-out",
+            "54-signed-out",
             |ui| {
                 ui.window().set_size(window_size(WIDE));
                 actions(ui).invoke_sign_out();

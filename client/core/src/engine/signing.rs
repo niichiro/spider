@@ -7,21 +7,16 @@ use jiff::Timestamp;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use crate::api::{Api, Failure, Reason};
 use crate::error::Error;
-use crate::model::{Member, SignInError, moment};
+use crate::model::{Member, SignInError};
+use crate::port::{Cache, Change, Failure, Password, Reason, Remote};
 use crate::session::{self, Session};
-use crate::store::{account, conversation, member};
-use crate::wire;
 
 use super::stream::FromStream;
 use super::view::{Open, View};
-use super::{
-    Change, Connection, Engine, Password, REFRESH_AHEAD, REFRESH_RETRY, Refresh, SignedIn, Tell,
-    open_cache,
-};
+use super::{Engine, REFRESH_AHEAD, REFRESH_RETRY, Refresh, SignedIn, Tell, open_cache};
 
-impl Engine {
+impl<R: Remote, C: Cache> Engine<R, C> {
     pub(super) async fn sign_in(
         &mut self,
         workspace_id: String,
@@ -30,12 +25,12 @@ impl Engine {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        let opened = match self
-            .api
+        let let_in = match self
+            .remote
             .sign_in(&workspace_id, &email, password.expose())
             .await
         {
-            Ok(opened) => opened,
+            Ok(let_in) => let_in,
             Err(failure) => {
                 emit(Change::SignInFailed(self.sign_in_error(
                     &failure,
@@ -45,34 +40,27 @@ impl Engine {
                 // The server went while the member sat at the sign-in: it is
                 // looked for again, as when it was not there at the start.
                 if failure.not_reached() {
-                    self.set_connection(Connection::Offline, emit);
-                    self.reconnect = Some(Instant::now() + self.backoff.next());
+                    self.link.away(emit);
                 }
                 return Ok(());
             }
         };
-        // The answer is made of the member and their workspace; without
-        // both there is nobody to sign in as.
-        let (Some(member), Some(workspace)) = (opened.user, opened.workspace) else {
-            emit(Change::SignInFailed(SignInError::Failed));
-            return Ok(());
-        };
         let session = Session {
             server: self.options.server.clone(),
-            user_id: member.id.clone(),
-            workspace_id: workspace.id.clone(),
-            access_token: opened.access_token,
-            access_expires_at: moment(opened.access_expires_at_ms),
-            refresh_token: opened.refresh_token,
+            user_id: let_in.me.id.clone(),
+            workspace_id: let_in.workspace.id.clone(),
+            access_token: let_in.tokens.access_token,
+            access_expires_at: let_in.tokens.access_expires_at,
+            refresh_token: let_in.tokens.refresh_token,
         };
         // The session file is for the next start. What cannot be written now
         // is mended by the next sign-in.
         if let Err(error) = session::save(&self.options.data_dir, &session) {
             tracing::error!(%error, "the session could not be kept");
         }
-        let store = open_cache(&self.options.data_dir, &session)?;
-        self.signed_in = Some(SignedIn { session, store });
-        self.enter(Some((wire::member(&member), workspace.name)), events, emit)
+        let cache = open_cache(&self.options.data_dir, &session)?;
+        self.signed_in = Some(SignedIn { session, cache });
+        self.enter(Some((let_in.me, let_in.workspace.name)), events, emit)
     }
 
     /// Why the sign-in did not go through, as the sign-in screen says it.
@@ -109,31 +97,32 @@ impl Engine {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.stop_stream();
+        self.link.stops();
         self.view = View::default();
         if let Some((me, workspace)) = &signed_in_as {
-            self.cache_mut().write(|db| {
-                member::put(db, me).and_then(|()| account::set_workspace_name(db, workspace))
+            self.cache_mut().together(|cache| {
+                cache.keep_member(me)?;
+                cache.set_workspace_name(workspace)
             })?;
         }
-        let (me, workspace, open, members, chats) = self.cache_mut().write(|db| {
-            let account = account::get(db)?;
+        let (me, workspace, open, members, chats) = self.cache_mut().together(|cache| {
+            let account = cache.account()?;
             // A cache made anew knows nobody, the member included: it knows
             // them by their id from now on, and the stream says the rest.
-            let me = match member::get(db, &account.user_id)? {
+            let me = match cache.member(&account.user_id)? {
                 Some(me) => me,
                 None => {
                     let me = Member::by_id(&account.user_id);
-                    member::put(db, &me)?;
+                    cache.keep_member(&me)?;
                     me
                 }
             };
-            Ok::<_, rusqlite::Error>((
+            Ok((
                 me,
                 account.workspace_name,
                 account.open_conversation_id,
-                member::all(db)?,
-                conversation::all(db)?,
+                cache.members()?,
+                cache.conversations()?,
             ))
         })?;
         emit(Change::SignedIn { me, workspace });
@@ -151,9 +140,9 @@ impl Engine {
     }
 
     pub(super) async fn sign_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
-        if self.synched
+        if self.link.in_step()
             && let Some(token) = self.token()
-            && let Err(failure) = self.api.sign_out(&token).await
+            && let Err(failure) = self.remote.sign_out(&token).await
         {
             tracing::debug!(%failure, "the server was not told of the sign-out");
         }
@@ -166,8 +155,7 @@ impl Engine {
     /// Ends the session where the client stands: the stream is closed, and
     /// the data folder forgets the session and the cache of the account.
     fn leave(&mut self) {
-        self.stop_stream();
-        self.synched = false;
+        self.link.stops();
         // What never went is not the next session's to send.
         self.early.clear();
         self.retry = None;
@@ -177,8 +165,8 @@ impl Engine {
         };
         // The cache is closed before its file is taken away: Windows holds
         // on to a file that is open.
-        let SignedIn { session, store } = signed;
-        drop(store);
+        let SignedIn { session, cache } = signed;
+        drop(cache);
         // What the folder keeps by mistake is mended by the next sign-in.
         if let Err(error) = session::clear(&self.options.data_dir)
             .and_then(|()| session.remove_cache(&self.options.data_dir))
@@ -207,7 +195,7 @@ impl Engine {
         else {
             return Refresh::Over;
         };
-        let tokens = match self.api.refresh(&refresh_token).await {
+        let tokens = match self.remote.refresh(&refresh_token).await {
             Ok(tokens) => tokens,
             Err(failure) => {
                 return match failure.reason() {
@@ -220,7 +208,7 @@ impl Engine {
             return Refresh::Over;
         };
         signed.session.access_token = tokens.access_token;
-        signed.session.access_expires_at = moment(tokens.access_expires_at_ms);
+        signed.session.access_expires_at = tokens.access_expires_at;
         signed.session.refresh_token = tokens.refresh_token;
         // The file is for the next start, as at the sign-in.
         if let Err(error) = session::save(&self.options.data_dir, &signed.session) {
@@ -234,12 +222,12 @@ impl Engine {
     /// server refuses is renewed, and the call made once more.
     pub(super) async fn call<T, F>(&mut self, make: F) -> Result<T, Failure>
     where
-        F: AsyncFn(Api, String) -> Result<T, Failure>,
+        F: AsyncFn(&R, &str) -> Result<T, Failure>,
     {
         let Some(token) = self.token() else {
             return Err(Failure::SessionOver);
         };
-        match make(self.api.clone(), token).await {
+        match make(&self.remote, &token).await {
             Ok(answer) => return Ok(answer),
             Err(failure) if failure.reason() != Some(Reason::Unauthenticated) => {
                 return Err(failure);
@@ -256,7 +244,7 @@ impl Engine {
         let Some(token) = self.token() else {
             return Err(Failure::SessionOver);
         };
-        make(self.api.clone(), token).await
+        make(&self.remote, &token).await
     }
 
     /// Notes when the access token is to be renewed: before it dies, or now

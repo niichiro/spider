@@ -1,6 +1,7 @@
 //! Spider client: the Slint UI in `ui/`, driven by the core in `core/`
 //! through the wiring in `app`. The thread of the UI holds models only; the
-//! cache, the server and everything that waits on time are the core's.
+//! cache, the server and everything that waits on time are the core's. The
+//! UI knows the core only as `spider_core::Core`: it asks, and never waits.
 
 mod app;
 mod mentions;

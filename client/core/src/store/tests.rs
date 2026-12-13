@@ -5,6 +5,7 @@
 
 use crate::PAGE;
 use crate::model::{Conversation, ConversationKind, Member, Message, Presence, Reaction, moment};
+use crate::port::Account;
 
 use super::{Store, account, conversation, member, message, receipt};
 
@@ -130,7 +131,7 @@ fn the_account_of_a_cache_is_written_once_and_keeps_its_place() {
         .expect("the account is noted");
     assert_eq!(
         store.read(account::get).expect("the account"),
-        account::Account {
+        Account {
             user_id: ME.into(),
             workspace_id: "artek-2026".into(),
             workspace_name: "Artek".into(),

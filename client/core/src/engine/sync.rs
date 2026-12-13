@@ -1,11 +1,10 @@
 //! Applying what the server streams to the cache, one event at a time, and
 //! taking note of what the UI has to be told of. The caller puts a whole
-//! batch through one transaction, with the position of the stream it was
-//! applied up to.
+//! batch through one [`Cache::together`], with the position of the stream
+//! it was applied up to.
 
 use std::time::Duration;
 
-use rusqlite::Connection;
 use spider_proto::spider::v1;
 use spider_proto::spider::v1::event_envelope::Event;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -16,7 +15,7 @@ use super::view::{Open, Place, Typing, View};
 use super::{Engine, Tell};
 use crate::error::Error;
 use crate::model::{Conversation, Member, moment};
-use crate::store::{account, conversation, member, message, receipt};
+use crate::port::{Cache, Remote};
 use crate::{Change, wire};
 use jiff::Timestamp;
 
@@ -53,31 +52,31 @@ pub(super) struct Touched {
 pub(super) fn apply(
     view: &View,
     me: &str,
-    db: &Connection,
+    cache: &dyn Cache,
     envelope: &v1::EventEnvelope,
     changes: &mut Vec<Change>,
     touched: &mut Touched,
-) -> rusqlite::Result<Flow> {
+) -> Result<Flow, Error> {
     match envelope.event.as_ref() {
-        Some(Event::Ready(ready)) => snapshot(db, ready, changes, touched)?,
+        Some(Event::Ready(ready)) => snapshot(cache, ready, changes, touched)?,
         Some(Event::CaughtUp(_)) => touched.synced = true,
         Some(Event::ResyncRequired(_)) => return Ok(Flow::StartOver),
-        Some(Event::MessageNew(new)) => came(view, me, db, new, touched)?,
-        Some(Event::MessageUpdated(updated)) => changed(view, db, updated, touched)?,
+        Some(Event::MessageNew(new)) => came(view, me, cache, new, touched)?,
+        Some(Event::MessageUpdated(updated)) => changed(view, cache, updated, touched)?,
         Some(Event::MessageDeleted(gone)) => {
-            if message::set_deleted(db, &gone.id)? {
-                shows(view, db, &gone.id, touched)?;
+            if cache.set_deleted(&gone.id)? {
+                shows(view, cache, &gone.id, touched)?;
             }
         }
         Some(Event::ReactionSet(set)) => {
-            if message::react(db, &set.message_id, &set.emoji, &set.member_id, set.active)? {
-                shows(view, db, &set.message_id, touched)?;
+            if cache.react(&set.message_id, &set.emoji, &set.member_id, set.active)? {
+                shows(view, cache, &set.message_id, touched)?;
             }
         }
-        Some(Event::ReadReceipt(mark)) => read(view, me, db, mark, touched)?,
-        Some(Event::ConversationUpdated(told)) => conversation_updated(db, told, changes)?,
+        Some(Event::ReadReceipt(mark)) => read(view, me, cache, mark, touched)?,
+        Some(Event::ConversationUpdated(told)) => conversation_updated(cache, told, changes)?,
         Some(Event::ConversationRemoved(gone)) => {
-            conversation::remove(db, &gone.conversation_id)?;
+            cache.remove_conversation(&gone.conversation_id)?;
             changes.push(Change::ConversationRemoved(gone.conversation_id.clone()));
         }
         Some(Event::Typing(typing)) => touched.typing.push((
@@ -90,13 +89,13 @@ pub(super) fn apply(
             typing.until_ms,
         )),
         Some(Event::PresenceChanged(presence)) => {
-            member::set_presence(db, &presence.member_id, wire::presence(presence.presence))?;
-            told_of(db, &presence.member_id, changes)?;
+            cache.set_presence(&presence.member_id, wire::presence(presence.presence))?;
+            told_of(cache, &presence.member_id, changes)?;
         }
         Some(Event::MemberUpdated(told)) => {
             if let Some(from) = &told.member {
                 let member = wire::member(from);
-                member::put(db, &member)?;
+                cache.keep_member(&member)?;
                 changes.push(Change::MemberUpdated(member));
             }
         }
@@ -108,11 +107,11 @@ pub(super) fn apply(
 /// The state as it stands takes the place of what was kept: everybody, the
 /// chats and the marks are what the server lists now.
 fn snapshot(
-    db: &Connection,
+    cache: &dyn Cache,
     ready: &v1::ReadyEvent,
     changes: &mut Vec<Change>,
     touched: &mut Touched,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     let listed: Vec<Member> = ready.members.iter().map(wire::member).collect();
     // The member is in it whatever the list says: the cache belongs to them.
     let members = match &ready.me {
@@ -121,22 +120,21 @@ fn snapshot(
         }
         _ => listed,
     };
-    member::replace(db, &members)?;
+    cache.replace_members(&members)?;
     let conversations: Vec<Conversation> =
         ready.conversations.iter().map(wire::conversation).collect();
-    conversation::replace(db, &conversations)?;
-    let account = account::get(db)?;
+    cache.replace_conversations(&conversations)?;
+    let account = cache.account()?;
     if let Some(workspace) = ready
         .workspaces
         .iter()
         .find(|workspace| workspace.id == account.workspace_id)
     {
-        account::set_workspace_name(db, &workspace.name)?;
+        cache.set_workspace_name(&workspace.name)?;
     }
-    receipt::clear(db)?;
+    cache.forget_marks()?;
     for mark in &ready.receipts {
-        receipt::put(
-            db,
+        cache.keep_mark(
             &mark.conversation_id,
             &mark.thread_root_id,
             &mark.member_id,
@@ -157,10 +155,10 @@ fn snapshot(
 fn came(
     view: &View,
     me: &str,
-    db: &Connection,
+    cache: &dyn Cache,
     new: &v1::MessageNewEvent,
     touched: &mut Touched,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     let Some(from) = &new.message else {
         return Ok(());
     };
@@ -168,30 +166,31 @@ fn came(
     if from.client_message_id.is_empty() {
         let thread_root_id = row.thread_root_id.as_deref();
         let kept = match thread_root_id {
-            Some(root) => message::replies_loaded(db, root)?,
-            None => conversation::is_loaded(db, &row.conversation_id)?,
+            Some(root) => cache.replies_loaded(root)?,
+            None => cache.log_loaded(&row.conversation_id)?,
         };
         if !kept {
             return Ok(());
         }
-        let oldest = message::oldest(db, &row.conversation_id, thread_root_id)?;
+        let oldest = cache.oldest(&row.conversation_id, thread_root_id)?;
         if row
             .seq
             .is_some_and(|seq| oldest.is_some_and(|oldest| seq < oldest))
         {
             return Ok(());
         }
-        message::put(db, &row)?;
+        cache.keep_message(&row)?;
     } else {
         // Of a chat the cache let go — the member left it, or a snapshot came
         // without it — nothing is kept: an echo does not bring the chat back.
-        if conversation::get(db, &row.conversation_id)?.is_none() {
+        if cache.conversation(&row.conversation_id)?.is_none() {
             return Ok(());
         }
         // What the server made of a message of the member's takes the place
         // of what waited for it.
-        let waited =
-            message::get(db, &from.client_message_id)?.filter(|waited| waited.seq.is_none());
+        let waited = cache
+            .message(&from.client_message_id)?
+            .filter(|waited| waited.seq.is_none());
         if let Some(waited) = &waited {
             let gone = if waited.is_reply() {
                 &mut touched.thread_gone
@@ -200,9 +199,9 @@ fn came(
             };
             gone.push(waited.id.clone());
         }
-        message::accept(db, &row, &from.client_message_id)?;
+        cache.accept(&row, &from.client_message_id)?;
     }
-    shows(view, db, &row.id, touched)?;
+    shows(view, cache, &row.id, touched)?;
     if row.author_id != me {
         touched.fresh.push(Place {
             conversation_id: row.conversation_id.clone(),
@@ -216,19 +215,19 @@ fn came(
 /// came in a chat the client had not opened.
 fn changed(
     view: &View,
-    db: &Connection,
+    cache: &dyn Cache,
     updated: &v1::MessageUpdatedEvent,
     touched: &mut Touched,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     let Some(from) = &updated.message else {
         return Ok(());
     };
-    if message::get(db, &from.id)?.is_none() {
+    if cache.message(&from.id)?.is_none() {
         return Ok(());
     }
     let row = wire::message(from);
-    message::put(db, &row)?;
-    shows(view, db, &row.id, touched)
+    cache.keep_message(&row)?;
+    shows(view, cache, &row.id, touched)
 }
 
 /// A mark moved. Only the fate of the member's own messages moves with it,
@@ -236,12 +235,11 @@ fn changed(
 fn read(
     view: &View,
     me: &str,
-    db: &Connection,
+    cache: &dyn Cache,
     mark: &v1::ReadReceiptEvent,
     touched: &mut Touched,
-) -> rusqlite::Result<()> {
-    receipt::put(
-        db,
+) -> Result<(), Error> {
+    cache.keep_mark(
         &mark.conversation_id,
         &mark.thread_root_id,
         &mark.member_id,
@@ -256,12 +254,7 @@ fn read(
     else {
         return Ok(());
     };
-    let own = message::own_in(
-        db,
-        &place.conversation_id,
-        place.thread_root_id.as_deref(),
-        me,
-    )?;
+    let own = cache.own_in(&place.conversation_id, place.thread_root_id.as_deref(), me)?;
     let shown = if place.thread_root_id.is_some() {
         &mut touched.thread
     } else {
@@ -272,8 +265,8 @@ fn read(
 }
 
 /// Notes that the row of the message changed, for wherever the UI shows it.
-fn shows(view: &View, db: &Connection, id: &str, touched: &mut Touched) -> rusqlite::Result<()> {
-    let Some(row) = message::get(db, id)? else {
+fn shows(view: &View, cache: &dyn Cache, id: &str, touched: &mut Touched) -> Result<(), Error> {
+    let Some(row) = cache.message(id)? else {
         return Ok(());
     };
     let Some(open) = &view.open else {
@@ -297,21 +290,21 @@ fn shows(view: &View, db: &Connection, id: &str, touched: &mut Touched) -> rusql
 }
 
 fn conversation_updated(
-    db: &Connection,
+    cache: &dyn Cache,
     told: &v1::ConversationUpdatedEvent,
     changes: &mut Vec<Change>,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     if let Some(from) = &told.conversation {
         let conversation = wire::conversation(from);
-        conversation::put(db, &conversation)?;
+        cache.keep_conversation(&conversation)?;
         changes.push(Change::ConversationUpdated(conversation));
     }
     Ok(())
 }
 
 /// Tells the UI of the member as the cache has them now.
-fn told_of(db: &Connection, id: &str, changes: &mut Vec<Change>) -> rusqlite::Result<()> {
-    if let Some(member) = member::get(db, id)? {
+fn told_of(cache: &dyn Cache, id: &str, changes: &mut Vec<Change>) -> Result<(), Error> {
+    if let Some(member) = cache.member(id)? {
         changes.push(Change::MemberUpdated(member));
     }
     Ok(())
@@ -322,7 +315,7 @@ mod tests;
 
 /// What the stream brought, as the engine takes it: applied to the
 /// cache, and what could not be asked for until now asked for.
-impl Engine {
+impl<R: Remote, C: Cache> Engine<R, C> {
     /// Applies a batch of events to the cache, in one transaction with the
     /// position of the stream, and tells the UI of what changed.
     pub(super) async fn apply(
@@ -336,8 +329,8 @@ impl Engine {
         let mut touched = Touched::default();
         let mut over = false;
         if let Some(signed) = self.signed_in.as_mut() {
-            signed.store.write(|db| {
-                let mut position = account::get(db)?.stream_seq;
+            signed.cache.together(|cache| {
+                let mut position = cache.account()?.stream_seq;
                 for envelope in &batch {
                     // A snapshot is where a stream from zero starts, wherever
                     // the member's events stand.
@@ -347,7 +340,7 @@ impl Engine {
                     // The stream has no gaps: one means the client does not
                     // have what came before it.
                     let flow = if envelope.seq == position + 1 {
-                        apply(&self.view, &me, db, envelope, &mut changes, &mut touched)?
+                        apply(&self.view, &me, cache, envelope, &mut changes, &mut touched)?
                     } else {
                         Flow::StartOver
                     };
@@ -355,15 +348,15 @@ impl Engine {
                         // What is kept is no longer known to be whole. The
                         // server is asked for it again, from a snapshot; what
                         // is still on its way is the member's and stays.
-                        message::forget_taken(db)?;
-                        conversation::unload_all(db)?;
-                        account::set_stream_seq(db, 0)?;
+                        cache.forget_taken()?;
+                        cache.unload_logs()?;
+                        cache.set_stream_seq(0)?;
                         over = true;
                         return Ok(());
                     }
                     position = envelope.seq;
                 }
-                account::set_stream_seq(db, position)
+                cache.set_stream_seq(position)
             })?;
         }
         let open = self
@@ -417,15 +410,14 @@ impl Engine {
                 conversation_id: first.clone(),
                 thread_root_id: None,
             });
-            self.cache_mut()
-                .write(|db| account::set_open(db, Some(&first)))?;
+            self.cache_mut().set_open(Some(&first))?;
         }
         // The chat that was open went with what came.
         if took_the_open {
             self.settle(emit).await?;
         }
         if touched.synced {
-            self.synched = true;
+            self.link.brought_in_step();
             self.catch_up(emit).await?;
         }
         Ok(())
@@ -433,15 +425,12 @@ impl Engine {
 
     /// The chat to land in when none was open: the first channel there is.
     fn landing(&self) -> Result<Option<String>, Error> {
-        let first = self.cache().read(|db| {
-            Ok::<_, rusqlite::Error>(
-                conversation::all(db)?
-                    .into_iter()
-                    .find(|chat| chat.kind == crate::model::ConversationKind::Channel)
-                    .map(|chat| chat.id),
-            )
-        })?;
-        Ok(first)
+        Ok(self
+            .cache()
+            .conversations()?
+            .into_iter()
+            .find(|chat| chat.kind == crate::model::ConversationKind::Channel)
+            .map(|chat| chat.id))
     }
 
     /// A chat the cache does not list is not open any more, whatever was
@@ -456,10 +445,7 @@ impl Engine {
         else {
             return Ok(());
         };
-        let listed = self
-            .cache()
-            .read(|db| conversation::get(db, &id))?
-            .is_some();
+        let listed = self.cache().conversation(&id)?.is_some();
         if listed {
             return Ok(());
         }
@@ -479,14 +465,11 @@ impl Engine {
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
-        if !self
-            .cache()
-            .read(|db| conversation::is_loaded(db, &open.conversation_id))?
-        {
+        if !self.cache().log_loaded(&open.conversation_id)? {
             self.bring_log(&open.conversation_id, emit).await?;
         }
         if let Some(root) = &open.thread_root_id
-            && !self.cache().read(|db| message::replies_loaded(db, root))?
+            && !self.cache().replies_loaded(root)?
         {
             self.bring_replies(root, emit).await?;
         }

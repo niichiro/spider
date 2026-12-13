@@ -1,25 +1,21 @@
 //! What the UI is shown: what the cache holds of the chat and the
 //! thread that are open, and what is brought from the server for it.
 
-use spider_proto::spider::v1;
 use tokio::time::Instant;
 
 use crate::error::Error;
 use crate::model::Message;
-use crate::store::{conversation, member, message};
-use crate::wire;
+use crate::port::{Cache, Change, Log, Remote, Thread};
 
 use super::sync::Touched;
-use super::{Change, Engine, Log, Tell, Thread};
+use super::{Engine, Tell};
 
-impl Engine {
+impl<R: Remote, C: Cache> Engine<R, C> {
     pub(super) fn show_log(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
-        let (messages, has_older) = self
-            .cache()
-            .read(|db| message::log(db, &open.conversation_id))?;
+        let (messages, has_older) = self.cache().log(&open.conversation_id)?;
         emit(Change::Opened(Box::new(Log {
             conversation_id: open.conversation_id,
             messages,
@@ -37,18 +33,17 @@ impl Engine {
         else {
             return Ok(());
         };
-        let thread = self.cache().read(|db| {
-            let Some(root_row) = message::get(db, &root)? else {
-                return Ok(None);
-            };
-            Ok(
-                message::replies(db, &root)?.map(|(replies, has_older)| Thread {
-                    root: root_row,
-                    replies,
-                    has_older,
-                }),
-            )
-        })?;
+        let Some(root_row) = self.cache().message(&root)? else {
+            return Ok(());
+        };
+        let thread = self
+            .cache()
+            .replies(&root)?
+            .map(|(replies, has_older)| Thread {
+                root: root_row,
+                replies,
+                has_older,
+            });
         if let Some(thread) = thread {
             emit(Change::ThreadOpened(Box::new(thread)));
         }
@@ -61,13 +56,12 @@ impl Engine {
         conversation_id: &str,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        let request = v1::ListMessagesRequest {
-            conversation_id: conversation_id.to_owned(),
-            before_seq: 0,
-            limit: crate::PAGE as u32,
-        };
         let page = match self
-            .call(async |api, token| api.list_messages(&token, request.clone()).await)
+            .call(async |remote, token| {
+                remote
+                    .log(token, conversation_id, 0, crate::PAGE as u32)
+                    .await
+            })
             .await
         {
             Ok(page) => page,
@@ -77,26 +71,21 @@ impl Engine {
                 return Ok(());
             }
         };
-        let rows: Vec<Message> = page.messages.iter().map(wire::message).collect();
-        self.cache_mut().write(|db| {
-            message::clear_log(db, conversation_id)?;
+        let rows = page.messages;
+        self.cache_mut().together(|cache| {
+            cache.clear_log(conversation_id)?;
             for row in &rows {
-                message::put(db, row)?;
+                cache.keep_message(row)?;
             }
-            conversation::set_window(db, conversation_id, page.has_more)
+            cache.set_log_window(conversation_id, page.has_older)
         })?;
         self.show_log(emit)
     }
 
     /// Brings the newest page of the thread's replies and shows the thread.
     pub(super) async fn bring_replies(&mut self, root: &str, emit: Tell<'_>) -> Result<(), Error> {
-        let request = v1::ListRepliesRequest {
-            root_id: root.to_owned(),
-            before_seq: 0,
-            limit: crate::PAGE as u32,
-        };
         let page = match self
-            .call(async |api, token| api.list_replies(&token, request.clone()).await)
+            .call(async |remote, token| remote.replies(token, root, 0, crate::PAGE as u32).await)
             .await
         {
             Ok(page) => page,
@@ -105,21 +94,21 @@ impl Engine {
                 return Ok(());
             }
         };
-        let rows: Vec<Message> = page.replies.iter().map(wire::message).collect();
-        let told = page.root.as_ref().map(wire::message);
-        self.cache_mut().write(|db| {
+        let rows = page.messages;
+        let told = page.root;
+        self.cache_mut().together(|cache| {
             // The root is told of as the caller sees it; only if the cache holds it.
             if let Some(told) = &told
-                && message::get(db, root)?.is_some()
+                && cache.message(root)?.is_some()
             {
-                message::put(db, told)?;
+                cache.keep_message(told)?;
             }
-            message::clear_replies(db, root)?;
+            cache.clear_replies(root)?;
             for row in &rows {
-                message::put(db, row)?;
+                cache.keep_message(row)?;
             }
-            message::set_replies_loaded(db, root)?;
-            message::set_has_older_replies(db, root, page.has_more)
+            cache.set_replies_loaded(root)?;
+            cache.set_has_older_replies(root, page.has_older)
         })?;
         self.show_thread_as_cached(emit)
     }
@@ -164,7 +153,7 @@ impl Engine {
     ) -> Result<Vec<Message>, Error> {
         let mut rows = Vec::new();
         for id in ids {
-            let row = self.cache().read(|db| message::get(db, id))?;
+            let row = self.cache().message(id)?;
             if let Some(row) = row.filter(|row| is_shown(row)) {
                 rows.push(row);
             }
@@ -184,11 +173,13 @@ impl Engine {
         places.extend(open.thread());
         for place in places {
             let who = self.view.typing_in(&place, now);
-            let members = self.cache().read(|db| {
-                who.iter()
-                    .filter_map(|id| member::get(db, id).transpose())
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
+            let members = who
+                .iter()
+                .map(|id| self.cache().member(id))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect();
             emit(Change::Typing {
                 thread_root_id: place.thread_root_id,
                 members,

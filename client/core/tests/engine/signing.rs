@@ -152,10 +152,7 @@ async fn signing_out_ends_the_session_on_the_server_and_forgets_it_on_the_disk()
         .open_stream(&token, 0)
         .await
         .expect_err("the session is over");
-    assert_eq!(
-        refused.reason(),
-        Some(spider_core::api::Reason::Unauthenticated)
-    );
+    assert_eq!(refused.reason(), Some(spider_core::Reason::Unauthenticated));
 }
 
 #[tokio::test]

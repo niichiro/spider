@@ -11,7 +11,7 @@ use spider::SidePanel;
 use super::{
     DEMO_PASSWORD, MINIMUM, PAVEL_EMAIL, Point, QHD, Region, Scene, Timing, WIDE, click,
     dark_pixels, drag, hold_server, hover, once, pixels_of, press, press_escape, region_hash,
-    scene, scene_shown, steps, type_text, wheel, window_size,
+    resync, scene, scene_shown, steps, type_text, wheel, window_size,
 };
 use by_hand::{
     add_reaction, open_busy_screen, open_chat, open_thread, reply_in_open_thread, send_to_channel,

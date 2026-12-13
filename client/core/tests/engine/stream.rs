@@ -2,12 +2,12 @@
 //! what the server says was missed, and a session that is over.
 
 use super::support::{
-    GENERAL, ME, RANDOM, Running, conversations, fill, ids, members, nowhere, offline, online,
-    opened, prepended, said_ids, said_in, signed_in,
+    GENERAL, LENA, ME, RANDOM, Running, conversations, fill, ids, log_where, members, nowhere,
+    offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
 };
 use spider_core::{
     Change, Command, Connection, PAGE,
-    model::{Conversation, Member, SignInError},
+    model::{Conversation, Delivery, Member, SignInError},
 };
 use spider_server::Config;
 use std::time::Duration;
@@ -77,6 +77,28 @@ fn chat_ids(chats: &[Conversation]) -> Vec<&str> {
 async fn what_the_server_says_was_missed_is_asked_for_anew() {
     let mut signed = signed_in().await;
     let all = said_in(GENERAL, &signed.app);
+    // A thread is open beside the chat.
+    let root = signed
+        .landing
+        .messages
+        .last()
+        .expect("a message to hang a thread on")
+        .id
+        .clone();
+    signed.app.with_world(|world| {
+        world
+            .answer(
+                LENA,
+                GENERAL,
+                &root,
+                "A reply to be asked for anew".to_owned(),
+            )
+            .expect("posted");
+    });
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    let thread = thread_opened(&mut signed.core).await;
     signed.app.resync(ME);
     // From a snapshot: everybody and every chat again, and the open chat's
     // log anew.
@@ -86,6 +108,7 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
         signed.chats.len()
     );
     let log = opened(&mut signed.core).await;
+    assert_eq!(log.conversation_id, GENERAL);
     assert_eq!(
         ids(&log.messages),
         said_ids(&all[all.len().saturating_sub(PAGE)..])
@@ -94,6 +117,10 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
     once.sort();
     once.dedup();
     assert_eq!(once.len(), log.messages.len(), "and once");
+    // And the thread beside it: the same one, as it stands.
+    let told = thread_opened(&mut signed.core).await;
+    assert_eq!(told.root.id, root);
+    assert_eq!(ids(&told.replies), ids(&thread.replies));
 }
 
 #[tokio::test]
@@ -127,4 +154,39 @@ async fn a_session_the_server_no_longer_knows_ends_in_the_sign_in_screen() {
         "the spaces are listed again"
     );
     assert!(!signed.data.path().join("session.json").exists());
+}
+
+#[tokio::test]
+async fn the_stream_stays_open_while_nothing_comes_for_longer_than_a_call_may_take() {
+    let mut signed = signed_in().await;
+    // A call gives up after ten seconds. The stream is no call: it waits for
+    // as long as it lives, and the connection stands as it was.
+    signed
+        .core
+        .hears_nothing_of(
+            |change| matches!(change, Change::Connection(_)),
+            Duration::from_secs(12),
+        )
+        .await;
+    // What comes after the silence comes all the same.
+    let text = "Said after a long silence";
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: text.into(),
+    });
+    let (read, _) = log_where(&mut signed.core, |upserted, _| {
+        upserted
+            .iter()
+            .any(|row| row.text == text && row.delivery(ME) == Some(Delivery::Read))
+    })
+    .await;
+    assert_eq!(read.iter().filter(|row| row.text == text).count(), 1);
+    assert_eq!(
+        said_in(GENERAL, &signed.app)
+            .iter()
+            .filter(|said| said.text == text)
+            .count(),
+        1
+    );
 }

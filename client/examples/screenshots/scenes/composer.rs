@@ -1,6 +1,3 @@
-//! What is typed into the composer, and the list of names that comes up
-//! under `@`.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -9,19 +6,21 @@ use slint::{ComponentHandle, Model};
 
 use spider::{AppWindow, SidePanel};
 
-use super::by_hand::{open_chat, open_thread, show_profile};
-use super::look::{actions, data, expect, last_message, marked, typing};
+use super::kit::{
+    actions, data, expect, last_message, marked, open_chat, open_thread, show_profile, typing,
+};
 use super::{
     ACCENT, COMPOSER, EMAIL, EMAIL_END, EMAIL_START, HIGHLIGHT, ILYA_TINT, LENA_TINT,
     MENTION_FIRST_ROW, MENTION_LAST_ROW, MENTION_LIST, MENTION_ONE_ROW, PAVEL_TINT, SELECTION,
-    SENT_TEXT, SENT_TEXT_END, SENT_TEXT_START, Scene, THREAD_COMPOSER, THREAD_ROW_LENA,
-    THREAD_SENT_TEXT, Timing, WIDE, click, drag, pixels_of, press, press_escape, region_hash,
-    scene, scene_shown, steps, type_text, window_size,
+    SENT_TEXT, SENT_TEXT_END, SENT_TEXT_START, THREAD_COMPOSER, THREAD_ROW_LENA, THREAD_SENT_TEXT,
+};
+use crate::{
+    Scene, Timing, WIDE, click, drag, pixels_of, press, press_escape, region_hash, scene,
+    scene_shown, steps, type_text, window_size,
 };
 
-/// The window back at its comfortable size, then what is typed into a
-/// composer: the list of names behind `@`, taken with Enter, Tab and the
-/// mouse; Esc with a list up; and selecting text with the mouse.
+/// What is typed into a composer: the list of names behind `@`, taken with
+/// Enter, Tab and the mouse; Esc with a list up; selecting text with the mouse.
 pub(super) fn scenes() -> Vec<Scene> {
     // Fingerprints taken while the scenes act: the log under where the list
     // comes up, before and with the long list.
@@ -313,8 +312,7 @@ pub(super) fn scenes() -> Vec<Scene> {
 }
 
 /// The log ends with a message by Pavel, after `rows` messages in all; with
-/// `text`, it is that message, its mention marked the way the presenter
-/// marks one.
+/// `text`, that message reads as `marked(text)`.
 pub(super) fn expect_sent(ui: &AppWindow, rows: usize, text: Option<&str>) -> Result<(), String> {
     let data = data(ui);
     let count = data.get_messages().row_count();

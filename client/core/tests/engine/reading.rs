@@ -1,6 +1,3 @@
-//! Reading: the log of the open chat, page by page, and the thread
-//! beside it; what the member sees of them is marked read.
-
 use super::support::{
     GENERAL, LATE, LENA, ME, RANDOM, WITH_LENA, conversation_of, fill, got, ids, log_where,
     nowhere, offline, online, opened, prepended, said_ids, said_in, signed_in, the_one,
@@ -64,13 +61,11 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
             Duration::from_secs(1),
         )
         .await;
-    // Seen to the end: read.
     signed.core.ask(Command::Reading {
         thread_root_id: None,
         reading: true,
     });
     assert_eq!(conversation_of(&mut signed.core, WITH_LENA).await.unread, 0);
-    // The server knows it too.
     let unread = signed.app.with_world(|world| {
         world
             .conversation(world.chat(WITH_LENA).expect("the chat"), ME)
@@ -120,7 +115,6 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     let page = thread_prepended(&mut signed.core).await;
     assert_eq!(page.messages.len(), 5, "what was before the page");
     assert!(!page.has_older);
-    // A reply goes the way a message does.
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: Some(root.clone()),
@@ -135,14 +129,12 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     let (sent, removed) = thread_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
     assert_eq!(removed, [key]);
     assert_eq!(the_one(sent, Delivery::Sent).text, "On it.");
-    // The root heard of it, there where the log shows it and in the thread.
     let replies = signed
         .app
         .with_world(|world| world.presented(&root, ME).expect("the root").reply_count);
     let heard = |row: &Message| row.id == root && row.reply_count >= replies;
     log_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
     thread_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
-    // Typing in the thread is told of as of the thread.
     signed.app.with_world(|world| {
         world
             .typing(LENA, GENERAL, &root, server_now() + 6000)
@@ -186,7 +178,6 @@ async fn a_reply_that_waited_in_a_thread_is_read_as_the_thread_is_opened() {
         root_id: root.clone(),
     });
     assert_eq!(thread_opened(&mut signed.core).await.root.id, root);
-    // The UI reads the thread as it shows it.
     signed.core.ask(Command::Reading {
         thread_root_id: Some(root.clone()),
         reading: true,
@@ -249,7 +240,6 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
         .hears_nothing_of(shown, Duration::from_millis(500))
         .await;
 
-    // Shown once; asked for again, it is nothing new.
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),
     });
@@ -297,7 +287,6 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
             members: Vec::new()
         }
     );
-    // Of the thread nothing more is said; of the chat, only who types in it.
     signed
         .core
         .hears_nothing_of(
@@ -422,7 +411,6 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
         .core
         .hears_nothing_of(older, Duration::from_secs(1))
         .await;
-    // Back: asked for, and brought.
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     signed.core.ask(Command::LoadOlder);
@@ -461,7 +449,6 @@ async fn what_was_read_while_the_server_was_away_is_told_of_once_it_is_back() {
         )
         .await;
     assert!(unread(&signed.app) > 0, "the server was not told");
-    // Back: told now, and it says so.
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     assert_eq!(conversation_of(&mut signed.core, WITH_LENA).await.unread, 0);
@@ -494,7 +481,6 @@ async fn a_thread_opened_while_the_server_was_away_is_brought_once_it_is_back() 
     assert!(thread_opened(&mut signed.core).await.replies.is_empty());
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    // Brought now.
     let brought = thread_opened(&mut signed.core).await;
     let texts: Vec<_> = brought.replies.iter().map(|row| row.text.clone()).collect();
     assert_eq!(texts, ["First", "Second"]);
@@ -514,7 +500,6 @@ async fn a_chat_opened_while_the_server_was_away_shows_what_is_kept_and_the_rest
     assert!(kept.messages.is_empty());
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    // Its log is brought now.
     let brought = opened(&mut signed.core).await;
     assert_eq!(brought.conversation_id, WITH_LENA);
     assert!(!brought.messages.is_empty());

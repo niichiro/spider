@@ -1,5 +1,3 @@
-//! One port answers both plain HTTP and gRPC.
-
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use spider_proto::spider::v1::ListWorkspacesRequest;

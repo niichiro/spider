@@ -1,17 +1,11 @@
-//! What can go wrong in a call, and how it reaches the client: a gRPC
-//! status with the reason typed in its details, the way `spider_proto::failure`
-//! makes it — the same the client reads it by.
-
 use spider_proto::spider::v1::Reason;
 use tonic::Status;
 
-/// Why a call did not go through.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("sign in first")]
     Unauthenticated,
-    /// The address may be unknown or the password wrong: the client is not
-    /// told which, so that nobody can probe for addresses.
+    /// The client is not told which, so that nobody can probe for addresses.
     #[error("wrong email or password")]
     InvalidCredentials,
     #[error("wrong refresh token")]
@@ -33,7 +27,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// What the client branches on; part of the contract.
     fn reason(&self) -> Reason {
         match self {
             Self::Unauthenticated => Reason::Unauthenticated,
@@ -64,8 +57,6 @@ mod tests {
 
     use super::{Error, Status};
 
-    /// Every way a call is turned down, as the client reads it back: with
-    /// the reason typed, under the code that goes with it, and in words.
     #[test]
     fn every_refusal_carries_its_reason_under_its_code() {
         let refusals: [(Error, Reason, Code); 10] = [

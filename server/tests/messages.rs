@@ -1,6 +1,3 @@
-//! The rules of a message, as the client meets them: threads, edits,
-//! reactions, the page a log is asked in, and what may not be sent at all.
-
 use spider_proto::spider::v1::{Message, Reaction, event_envelope::Event};
 use spider_server::error::Error;
 use spider_server::mock::{World, world::now};

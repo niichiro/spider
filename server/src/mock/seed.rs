@@ -1,9 +1,10 @@
-//! Seed data of the mock world: who is around, what chats exist and what was
-//! said in them.
-
 use spider_proto::spider::v1::{Member, Message, Presence, Reaction};
 
 use super::world::{Chat, ChatKind, Millis, Space, minutes_before};
+
+use std::sync::OnceLock;
+
+use crate::auth::Passwords;
 
 pub(super) const MAIN: &str = "artek-2026";
 pub(super) const LOUNGE: &str = "artek-lounge";
@@ -13,7 +14,6 @@ const EVERYONE: &[&str] = &[
 ];
 const LOUNGE_MEMBERS: &[&str] = &["lena", "timur", "olga", "katya"];
 
-/// The account the seeded flags and counters belong to.
 pub(super) const PAVEL: &str = "pavel";
 
 pub(super) fn workspaces() -> Vec<Space> {
@@ -150,9 +150,7 @@ pub(super) fn chats() -> Vec<Chat> {
     chats
 }
 
-/// The chats Pavel has unread messages in, and when he last read them: the
-/// direct chat with Lena up to her “Agreed”, #random up to Olga's invitation,
-/// #announce never.
+/// The chats Pavel has unread messages in, and when he last read them.
 pub(super) const PAVEL_LAST_READ_MINUTES_AGO: [(&str, i64); 3] =
     [("dm-pavel-lena", 258), ("announce", 2881), ("random", 200)];
 
@@ -470,8 +468,7 @@ fn chat<'a>(chats: &'a mut [Chat], id: &str) -> &'a mut Chat {
         .expect("seeded chat")
 }
 
-/// Writes the history, numbering the messages on the way. The world lays the
-/// positions, the mentions and the recipients over what is written here.
+/// Writes the history, numbering the messages on the way.
 struct Seeder {
     now: Millis,
     messages: Vec<Message>,
@@ -488,7 +485,6 @@ impl Seeder {
         self.post(chat, None, author, minutes_ago, text, &[])
     }
 
-    /// A message with reactions, given as `(emoji, who reacted)` pairs.
     fn reacted(
         &mut self,
         chat: &str,
@@ -507,7 +503,6 @@ impl Seeder {
         self.post(chat, None, author, minutes_ago, text, &reactions)
     }
 
-    /// A reply in the thread hanging on `root`.
     fn reply(
         &mut self,
         root: &str,
@@ -552,4 +547,25 @@ impl Seeder {
         });
         id
     }
+}
+
+/// Every mock account's password; the mock keeps nothing worth protecting.
+pub const DEMO_PASSWORD: &str = "spider-demo";
+
+pub fn demo_accounts() -> Vec<(String, String)> {
+    members()
+        .into_iter()
+        .map(|member| (member.email, DEMO_PASSWORD.to_owned()))
+        .collect()
+}
+
+/// Made once: hashing is slow by design.
+pub fn passwords() -> &'static Passwords {
+    static PASSWORDS: OnceLock<Passwords> = OnceLock::new();
+    PASSWORDS.get_or_init(|| {
+        Passwords::uniform(
+            members().into_iter().map(|member| member.email),
+            DEMO_PASSWORD,
+        )
+    })
 }

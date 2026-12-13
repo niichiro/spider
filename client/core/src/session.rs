@@ -1,8 +1,3 @@
-//! The open session: who is signed in, to which server, and with which
-//! tokens. It lies in the data folder as `session.json`, where it can be
-//! looked into and copied from — a token for `grpcurl` is taken there — and
-//! the cache of the account lies beside it.
-
 use std::{
     ffi::OsString,
     fs, io,
@@ -13,22 +8,17 @@ use std::{
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// The file the session lies in.
 const FILE: &str = "session.json";
 /// What SQLite puts beside a database in `WAL` mode.
 const CACHE_SIDECARS: [&str; 2] = ["-wal", "-shm"];
 
-/// A signed-in member and what opens its calls. The tokens are the server's
-/// to read: the client only hands them back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    /// The server the tokens open, as the client was pointed at it.
     pub server: String,
     pub user_id: String,
     pub workspace_id: String,
     pub access_token: String,
-    /// When the access token dies. The file keeps it as it keeps every
-    /// moment: in milliseconds since the Unix epoch.
+    /// Kept in the file in milliseconds since the Unix epoch.
     #[serde(
         rename = "access_expires_at_ms",
         with = "jiff::fmt::serde::timestamp::millisecond::required"
@@ -38,8 +28,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// How long before the access token is to be renewed: `ahead` before it
-    /// dies. One that dies sooner — or is dead already — is renewed now.
+    /// `ahead` before it dies; one dying sooner — or dead already — is renewed now.
     pub fn renew_in(&self, now: Timestamp, ahead: SignedDuration) -> SignedDuration {
         self.access_expires_at
             .duration_since(now)
@@ -48,13 +37,11 @@ impl Session {
             .max(SignedDuration::ZERO)
     }
 
-    /// The file the cache of this account lies in.
     pub fn cache(&self, data_dir: &Path) -> PathBuf {
         cache_path(data_dir, &self.user_id, &self.workspace_id)
     }
 
-    /// Takes the cache of this account away; a cache that is not there is
-    /// taken away all the same.
+    /// A cache that is not there is taken away all the same.
     pub fn remove_cache(&self, data_dir: &Path) -> io::Result<()> {
         let cache = self.cache(data_dir);
         for path in once(cache.clone()).chain(sidecars(&cache)) {
@@ -64,8 +51,7 @@ impl Session {
     }
 }
 
-/// The session the data folder holds; `None` when nobody is signed in, or
-/// when the file cannot be understood, which signs nobody in either.
+/// `None` when nobody is signed in — or the file cannot be understood.
 pub fn load(data_dir: &Path) -> io::Result<Option<Session>> {
     let text = match fs::read_to_string(data_dir.join(FILE)) {
         Ok(text) => text,
@@ -82,8 +68,7 @@ pub fn load(data_dir: &Path) -> io::Result<Option<Session>> {
     }
 }
 
-/// Puts the session into the data folder, whole or not at all: what is
-/// written first is a file beside it, which then takes its place.
+/// Whole or not at all: a file beside it is written first and then takes its place.
 pub fn save(data_dir: &Path, session: &Session) -> io::Result<()> {
     fs::create_dir_all(data_dir)?;
     let text = serde_json::to_vec_pretty(session).expect("a session always serializes");
@@ -92,16 +77,13 @@ pub fn save(data_dir: &Path, session: &Session) -> io::Result<()> {
     fs::rename(staging, data_dir.join(FILE))
 }
 
-/// Signs out of the data folder; a session that is not there is signed out
-/// of all the same.
+/// A session that is not there is signed out all the same.
 pub fn clear(data_dir: &Path) -> io::Result<()> {
     remove(&data_dir.join(FILE))
 }
 
-/// The file the cache of an account lies in: one per account and workspace,
-/// so that two accounts on one machine never see each other's cache. What
-/// an id holds beyond letters, digits and `-_.` is written as `%xx`: an id
-/// comes from the server and cannot be allowed to name a folder.
+/// One file per account and workspace. What an id holds beyond letters, digits and `-_.` is written as `%xx`:
+/// an id comes from the server and cannot be allowed to name a folder.
 pub(crate) fn cache_path(data_dir: &Path, user_id: &str, workspace_id: &str) -> PathBuf {
     data_dir.join(format!(
         "spider-{}@{}.sqlite",

@@ -1,5 +1,3 @@
-//! Compiles `spider.v1` into the tonic client and server stubs.
-
 use std::path::PathBuf;
 
 const PROTOS: &[&str] = &[

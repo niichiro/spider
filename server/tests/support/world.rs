@@ -1,6 +1,3 @@
-//! The world as the tests of its rules set it up: who is signed in, how a
-//! message is found and posted, and what everybody was told.
-
 use spider_proto::spider::v1::{Conversation, Message, event_envelope::Event};
 use spider_server::auth::AuthContext;
 use spider_server::mock::World;
@@ -33,7 +30,6 @@ pub fn signed_in(user: &str, workspace: &str) -> AuthContext {
 pub fn me() -> AuthContext {
     signed_in(ME, MAIN)
 }
-/// The chat as `viewer` sees it.
 pub fn seen(world: &World, viewer: &str, chat: &str) -> Conversation {
     let chat = world.chat(chat).expect("a seeded chat");
     world.conversation(chat, viewer)
@@ -49,7 +45,6 @@ pub fn state(world: &World, viewer: &str, chat: &str) -> (bool, bool, u32, u32, 
         state.last_read_seq,
     )
 }
-/// What `member` was told so far.
 pub fn told(world: &World, member: &str) -> Vec<Event> {
     world
         .events_after(member, 0)
@@ -58,7 +53,6 @@ pub fn told(world: &World, member: &str) -> Vec<Event> {
         .filter_map(|envelope| envelope.event.clone())
         .collect()
 }
-/// The top-level message of the chat whose text starts with `prefix`.
 pub fn root_of(world: &World, chat: &str, prefix: &str) -> Message {
     world
         .messages
@@ -71,7 +65,6 @@ pub fn root_of(world: &World, chat: &str, prefix: &str) -> Message {
         .expect("a seeded message")
         .clone()
 }
-/// Pavel writes in the chat, or in the thread.
 pub fn post(world: &mut World, chat: &str, thread: &str, text: &str) -> Message {
     world
         .send(&me(), chat, thread, "", text.to_owned())

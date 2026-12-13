@@ -1,31 +1,20 @@
-//! The `@name` syntax: where a message addresses a member, how a name that
-//! is being typed is completed, and how an address becomes the token the
-//! text is sent with.
-
 use std::{collections::HashMap, ops::Range};
 
 use crate::model::Member;
 
-/// A mention that is being typed: the text ends with `@` and the start of a
-/// name.
 #[derive(Debug, PartialEq)]
 pub struct Query<'a> {
-    /// The text before the `@`.
     pub before: &'a str,
-    /// What is typed after the `@`, possibly nothing yet.
     pub typed: &'a str,
 }
 
-/// What the composer holds after a suggestion was taken.
 #[derive(Debug, PartialEq)]
 pub struct Completion {
-    /// The whole text, with the mention finished and a space after it.
     pub text: String,
     /// Where the cursor belongs, in bytes from the start of `text`.
     pub caret: usize,
 }
 
-/// The mention at the very end of `text`, if any.
 pub fn query(text: &str) -> Option<Query<'_>> {
     // The first character that is not part of a name has to be the `@`.
     let (at, c) = text.char_indices().rev().find(|(_, c)| !is_word(*c))?;
@@ -39,8 +28,7 @@ pub fn query(text: &str) -> Option<Query<'_>> {
     })
 }
 
-/// The members a typed `@` can grow into, in the order they were given: those
-/// whose short name or full name begins with `typed`, whatever the case.
+/// Those whose short or full name begins with `typed`, whatever the case.
 pub fn suggestions<'a>(members: &'a [Member], typed: &str) -> Vec<&'a Member> {
     members
         .iter()
@@ -48,8 +36,7 @@ pub fn suggestions<'a>(members: &'a [Member], typed: &str) -> Vec<&'a Member> {
         .collect()
 }
 
-/// `text` with the mention being typed at its end grown into `name`. Text
-/// that does not end in one is returned as it is.
+/// Text that does not end in a mention is returned as it is.
 pub fn complete(text: &str, name: &str) -> Completion {
     let Some(query) = query(text) else {
         return Completion {
@@ -69,9 +56,7 @@ pub fn complete(text: &str, name: &str) -> Completion {
     }
 }
 
-/// Where `text` addresses `name` with an `@`. The `@` has to start a word and
-/// the name has to end it: `@tim` is not Timur, and `mail@tim` addresses
-/// nobody.
+/// The `@` has to start a word and the name to end it: `@tim` is not Timur, `mail@tim` addresses nobody.
 pub fn ranges<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices('@').filter_map(move |(at, _)| {
         if !opens_mention(&text[..at]) {
@@ -85,22 +70,18 @@ pub fn ranges<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<us
     })
 }
 
-/// How the text that is sent addresses a member: their id in a `<@…>`.
 const TOKEN_OPEN: &str = "<@";
 
 /// In place of the name of a member who is not known, or no more.
 const UNKNOWN: &str = "unknown";
 
-/// What a message says once the members it addresses have their names back.
 #[derive(Debug, Default, PartialEq)]
 pub struct Shown {
     pub text: String,
-    /// Where in `text` the names of addressed members are, `@` included.
     pub names: Vec<Range<usize>>,
 }
 
-/// `text` as it is sent: every `@` that addresses one of `members` by name
-/// becomes their token, so that everybody reading it knows who is meant.
+/// Every `@` that addresses one of `members` by name becomes their token.
 pub fn tokenized(text: &str, members: &HashMap<String, Member>) -> String {
     let mut found: Vec<(Range<usize>, &str)> = members
         .values()
@@ -134,8 +115,6 @@ pub fn tokenized(text: &str, members: &HashMap<String, Member>) -> String {
     sent
 }
 
-/// The text of a message as it is read: each token is the name of the member
-/// it stands for.
 pub fn shown(text: &str, members: &HashMap<String, Member>) -> Shown {
     let mut shown = Shown::default();
     let mut rest = text;
@@ -160,7 +139,6 @@ pub fn shown(text: &str, members: &HashMap<String, Member>) -> Shown {
     shown
 }
 
-/// The spans of `text` between two runs of the same number of backticks.
 pub(crate) fn code_spans(text: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut offset = 0;
@@ -191,14 +169,12 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Whether a `@` after `before` starts a word. `name@example.org` is an
-/// address, not a mention of Example.
+/// `name@example.org` is an address, not a mention.
 fn opens_mention(before: &str) -> bool {
     before.is_empty() || before.ends_with(char::is_whitespace)
 }
 
-/// `text` without `head`, compared letter by letter whatever the case; `None`
-/// when `text` does not begin with `head`.
+/// `None` when `text` does not begin with `head`.
 fn strip_ignore_case<'a>(text: &'a str, head: &str) -> Option<&'a str> {
     let mut rest = text;
     for expected in head.chars() {
@@ -246,7 +222,6 @@ mod tests {
         assert_eq!(super::query("Hi @"), query("Hi ", ""));
         assert_eq!(super::query("Hi @LE"), query("Hi ", "LE"));
         assert_eq!(super::query("@Лена"), query("", "Лена"));
-        // Nothing follows the `@` yet but a name can: the text has to end with it.
         assert_eq!(super::query("@lena "), None);
         assert_eq!(super::query("@lena, hi"), None);
     }
@@ -269,7 +244,6 @@ mod tests {
         assert_eq!(names(""), ["lena", "timur", "tim"]);
         assert_eq!(names("le"), ["lena"]);
         assert_eq!(names("LE"), ["lena"]);
-        // The start of a full name narrows the same way.
         assert_eq!(names("lena m"), ["lena"]);
         assert_eq!(names("z"), Vec::<String>::new());
     }
@@ -290,7 +264,6 @@ mod tests {
         let text = "@lena hi @Lena, @lena! @timur";
         assert_eq!(found(text, "lena"), [0..5, 9..14, 16..21]);
         assert_eq!(found(text, "Lena"), [0..5, 9..14, 16..21]);
-        // `@tim` is not Timur, `@timur` is.
         assert_eq!(found(text, "tim"), []);
         let whole = 23..29;
         assert_eq!(found(text, "timur"), [whole]);
@@ -322,7 +295,6 @@ mod tests {
         assert_eq!(tokenized("@lena mironova", &members), "<@lena>");
         // What sits between backticks is sent as it was typed.
         assert_eq!(tokenized("`@lena` @lena", &members), "`@lena` <@lena>");
-        // An address is not an address of Lena.
         assert_eq!(tokenized("mail@lena", &members), "mail@lena");
         assert_eq!(
             tokenized("Nothing to address", &members),

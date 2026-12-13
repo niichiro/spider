@@ -1,7 +1,3 @@
-//! The calls the client makes that the other tests leave alone: the members
-//! and their presence, editing and deleting, a preference that does not
-//! exist, and what a stream says when its reader fell too far behind.
-
 // Each test binary takes a part of the support; the rest is another's.
 #[allow(dead_code)]
 mod support;
@@ -97,7 +93,6 @@ async fn the_members_are_listed_and_their_presence_is_set_over_the_wire() {
         "{told:?}"
     );
 
-    // A presence that does not exist is not set.
     let status = users
         .set_presence(authorized(SetPresenceRequest { presence: 99 }, &pavel))
         .await

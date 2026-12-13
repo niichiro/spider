@@ -1,6 +1,3 @@
-//! Signing in and out: what the member is put into, what a sign-in
-//! that does not go through says, and what a sign-out leaves behind.
-
 use super::support::{
     Door, GENERAL, LATE, LENA, MAIN, ME, MY_EMAIL, PASSWORD, Running, WITH_LENA, ids, kept_session,
     mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in, signed_in_on,
@@ -8,8 +5,7 @@ use super::support::{
 };
 use jiff::{SignedDuration, Timestamp};
 use spider_core::{
-    Change, Command, Connection, Password,
-    api::Api,
+    Api, Change, Command, Connection, Password,
     model::{Delivery, Preference, SignInError},
 };
 use spider_server::Config;
@@ -27,7 +23,6 @@ async fn a_member_signs_in_and_is_put_into_the_workspace() {
         .find(|space| space.id == MAIN)
         .expect("the space is on the list");
     assert_eq!(signed.workspace, main.name);
-    // Everybody of the space, and the chats the member takes part in.
     let (in_space, chats_of_mine) = signed.app.with_world(|world| {
         (
             world
@@ -46,7 +41,6 @@ async fn a_member_signs_in_and_is_put_into_the_workspace() {
         (signed.members.len(), signed.chats.len()),
         (in_space, chats_of_mine)
     );
-    // The session lies where the next start finds it.
     assert!(signed.data.path().join("session.json").is_file());
 }
 
@@ -111,10 +105,8 @@ async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
         core.next().await,
         Change::SignInFailed(SignInError::Offline)
     );
-    // The screen says there is no server, as at the start without one.
     assert_eq!(core.next().await, Change::Connection(Connection::Offline));
     assert!(!data.path().join("session.json").exists());
-    // The server is looked for again until it is back, and the member is let in.
     door.opens_to(server);
     assert!(
         matches!(
@@ -138,15 +130,12 @@ async fn signing_out_ends_the_session_on_the_server_and_forgets_it_on_the_disk()
         .access_token;
     signed.core.ask(Command::SignOut);
     assert_eq!(signed.core.next().await, Change::SignedOut);
-    // Back on the sign-in screen, with what there is to choose from.
     online(&mut signed.core).await;
-    // Nothing of the account is left on the disk.
     let left: Vec<_> = std::fs::read_dir(signed.data.path())
         .expect("the folder is there")
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    // And the token opens nothing any more.
     let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
     let refused = api
         .open_stream(&token, 0)
@@ -175,7 +164,6 @@ async fn a_sign_in_again_after_a_sign_out_lands_where_the_first_one_did() {
     let again = opened(&mut core).await;
     assert_eq!(again.conversation_id, first.conversation_id);
     assert_eq!(ids(&again.messages), ids(&first.messages));
-    // The core went on as before: a chat opens, and is shown.
     core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
@@ -234,7 +222,6 @@ async fn nothing_of_the_workspace_is_done_before_the_member_is_signed_in() {
         typing: true,
     });
     core.ask(Command::SignOut);
-    // Nothing comes of any of it, and no session is kept.
     core.hears_nothing_of(|_| true, Duration::from_millis(500))
         .await;
     assert!(!data.path().join("session.json").exists());
@@ -262,7 +249,6 @@ async fn a_sign_in_the_server_refuses_is_said_with_the_reason_it_gave() {
         });
         core.next().await
     };
-    // A space that is not there.
     assert_eq!(
         refused("nowhere", MY_EMAIL, "not-the-password").await,
         Change::SignInFailed(SignInError::UnknownWorkspace)
@@ -298,12 +284,10 @@ async fn a_sign_in_the_server_refuses_is_said_with_the_reason_it_gave() {
         refused(MAIN, MY_EMAIL, PASSWORD).await,
         Change::SignInFailed(SignInError::TooManyAttempts)
     );
-    // None of it kept a session.
     assert!(!data.path().join("session.json").exists());
 }
 
-/// A server whose access tokens live shorter than the head start with which
-/// the core renews a session.
+/// A server whose access tokens live shorter than the head start with which the core renews.
 fn short_lived(seconds: u64) -> Config {
     Config {
         access_ttl: Duration::from_secs(seconds),
@@ -338,16 +322,12 @@ async fn a_session_is_traded_in_before_its_token_dies_and_the_file_keeps_the_new
             .access_expires_at
             .duration_since(first.access_expires_at)
     );
-    // Before the first token died: it was alive still, and the new one lives
-    // on after it.
     assert!(
         first.access_expires_at > Timestamp::now(),
         "the first token was alive"
     );
     assert!(traded.access_expires_at > first.access_expires_at);
-    // And the member goes on as if nothing had happened. (That the old pair
-    // is nobody's is not asked of the server: a refresh token used a second
-    // time takes the whole session away, as it should.)
+    // And the member goes on as if nothing had happened.
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: None,
@@ -401,7 +381,6 @@ async fn a_token_that_died_early_is_traded_in_and_the_call_goes_again() {
         still_open(signed.server, &traded.access_token).await,
         "a token that lives"
     );
-    // It went once, and nobody was signed out over it.
     assert_eq!(
         said_in(GENERAL, &signed.app)
             .iter()
@@ -433,7 +412,6 @@ async fn signing_out_while_the_server_is_away_ends_the_session_all_the_same() {
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    // And nothing of the workspace is done any more.
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: None,

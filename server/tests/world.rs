@@ -1,6 +1,3 @@
-//! The rules of the world, as the client meets them: who sees what, what the
-//! counters count, and what everybody is told.
-
 use spider_proto::spider::v1::{ConversationKind, Preference, event_envelope::Event};
 use spider_server::auth::AuthContext;
 use spider_server::error::Error;

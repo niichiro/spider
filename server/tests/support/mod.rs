@@ -1,6 +1,3 @@
-//! A server on a free port, and clients signed in to it: what the tests
-//! that go over the wire all need.
-
 use std::time::Duration;
 
 use spider_proto::failure::reason_of;
@@ -16,14 +13,11 @@ use tonic::{Request, Status};
 
 pub mod world;
 
-/// The workspace the demo accounts are mostly of.
 pub const MAIN: &str = "artek-2026";
-/// The password of every demo account.
 pub const PASSWORD: &str = "spider-demo";
 /// How long a stream may say nothing before the test gives up on it.
 pub const QUIET: Duration = Duration::from_secs(10);
 
-/// A server on a free port, and a client signed in to it.
 pub struct Server {
     pub endpoint: String,
     pub app: App,
@@ -82,7 +76,6 @@ pub async fn stream(
         .into_inner()
 }
 
-/// The next event of the stream.
 pub async fn next(events: &mut Streaming<EventEnvelope>) -> EventEnvelope {
     // A stream that goes quiet is a failure, not a wait.
     tokio::time::timeout(QUIET, events.message())
@@ -92,7 +85,6 @@ pub async fn next(events: &mut Streaming<EventEnvelope>) -> EventEnvelope {
         .expect("an event")
 }
 
-/// The reason the status carries.
 pub fn reason(status: &Status) -> Reason {
     reason_of(status).expect("the status says why")
 }

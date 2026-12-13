@@ -1,28 +1,12 @@
-//! Where the client keeps what it has: next to the application, in `data/`.
-//! Not in a profile folder of the system, where it is found again only by
-//! those who know where to look: the folder is seen where the program is,
-//! and travels with it to whatever runs it.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The name of the folder, wherever it ends up.
 const DATA_DIR: &str = "data";
-/// The folder a build of the project puts the program in.
 const BUILD_DIR: &str = "target";
-/// The variable that says where the folder is, for a program started
-/// without `--data-dir`.
 const DATA_DIR_VAR: &str = "SPIDER_DATA_DIR";
 
-/// The folder the client keeps everything in: the cache of each account and
-/// the session that opens it.
-///
-/// 1. `flag`, when the client was started with `--data-dir`.
-/// 2. `SPIDER_DATA_DIR`, when it is set.
-/// 3. A build of this project, whose program sits somewhere under `target/`:
-///    `data/` in the root of the project, so that debug and release see
-///    the same.
-/// 4. Otherwise `data/` next to the program.
+/// `--data-dir`, then `SPIDER_DATA_DIR`, then `data/` in the root of the project for a build under `target/`,
+/// then `data/` next to the program.
 pub fn data_dir(flag: Option<&Path>) -> std::io::Result<PathBuf> {
     Ok(chosen(
         flag,
@@ -31,15 +15,12 @@ pub fn data_dir(flag: Option<&Path>) -> std::io::Result<PathBuf> {
     ))
 }
 
-/// [`data_dir`], with what it reads from the process given to it.
 fn chosen(flag: Option<&Path>, variable: Option<OsString>, program: &Path) -> PathBuf {
     flag.map(Path::to_path_buf)
         .or_else(|| variable.map(PathBuf::from))
         .unwrap_or_else(|| beside(program))
 }
 
-/// `data/` where the program is: in the root of the project for a build of
-/// it, next to the program for a copy that travels.
 fn beside(program: &Path) -> PathBuf {
     // The program itself is no folder: the ones around it start with its own.
     let build = program
@@ -65,12 +46,10 @@ mod tests {
 
     use super::{beside, chosen, data_dir};
 
-    /// Where the data ends up for a program at `program`.
     fn beside_of(program: &str) -> PathBuf {
         beside(Path::new(program))
     }
 
-    /// Where the data ends up, given the flag, the variable and the program.
     fn chosen_for(flag: Option<&str>, variable: Option<&str>, program: &str) -> PathBuf {
         chosen(
             flag.map(Path::new),

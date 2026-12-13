@@ -1,6 +1,3 @@
-//! What the server sends, turned into what the client keeps. The shapes of
-//! the wire stop here: beyond it everything is the model's.
-
 use spider_proto::spider::v1;
 
 use crate::model::{

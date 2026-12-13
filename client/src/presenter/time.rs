@@ -1,8 +1,5 @@
-//! Clock and calendar text, the way Slack shows times.
-
 use jiff::{Timestamp, TimestampDifference, Unit, ZonedDateTime, tz::Offset};
 
-/// How many minutes make an hour, and a day, to tell how long ago.
 const MINUTES_PER_HOUR: i64 = 60;
 const MINUTES_PER_DAY: i64 = 24 * MINUTES_PER_HOUR;
 
@@ -50,8 +47,7 @@ pub fn ago(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String {
     }
 }
 
-/// Whole minutes from `ts` up to `now`, cut short; a `ts` from the future,
-/// as by a clock that is ahead, is as good as now.
+/// A `ts` from the future, as by a clock that is ahead, is as good as now.
 fn minutes_until(ts: Timestamp, now: Timestamp) -> i64 {
     ts.until(TimestampDifference::new(now).smallest(Unit::Minute))
         .unwrap_or_default()
@@ -59,8 +55,7 @@ fn minutes_until(ts: Timestamp, now: Timestamp) -> i64 {
         .max(0)
 }
 
-/// The moment read where the member is: `utc_offset_hours` ahead of UTC. An
-/// offset no place has is read as UTC.
+/// An offset no place has is read as UTC.
 fn local(ts: Timestamp, utc_offset_hours: i32) -> ZonedDateTime {
     let offset = i8::try_from(utc_offset_hours)
         .ok()

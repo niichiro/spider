@@ -1,6 +1,3 @@
-//! What the member writes: a message on its way, and what it goes
-//! through when the server is away or will not take it; typing.
-
 use super::support::{
     ANSWER_AFTER, EARLY, GENERAL, HEARTBEAT, IDLE, LATE, LENA, LENA_EMAIL, MAIN, ME, PASSWORD,
     READ_AFTER, TYPING_AFTER, WHILE, WITH_LENA, got, log_where, mine_got, nowhere, offline, online,
@@ -8,8 +5,7 @@ use super::support::{
 };
 use jiff::Timestamp;
 use spider_core::{
-    Change, Command, Connection,
-    api::Api,
+    Api, Change, Command, Connection,
     model::{Delivery, Message},
 };
 use spider_proto::spider::v1::{EventEnvelope, TypingEvent, event_envelope::Event};
@@ -31,12 +27,10 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
         thread_root_id: None,
         text: "The receipts are in.".into(),
     });
-    // On its way at once.
     let sending = mine_got(&mut signed.core, Delivery::Sending).await;
     assert_eq!(sending.text, "The receipts are in.");
     assert!(sent_at.elapsed() < TYPING_AFTER - EARLY);
     let key = sending.id;
-    // What the server made of it takes the place of what waited for it.
     let (sent, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
     assert_ne!(sent[0].id, key);
     assert_eq!(removed, [key]);
@@ -52,7 +46,6 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
         sent_at.elapsed() >= TYPING_AFTER - EARLY,
         "she types after a second"
     );
-    // Every message of the member's is told of with it.
     log_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
@@ -63,7 +56,6 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
         sent_at.elapsed() >= READ_AFTER - EARLY,
         "she reads after two and a half"
     );
-    // And answers; the moment the answer lands she is typing no more.
     let mut answered = false;
     let mut quiet = false;
     signed
@@ -99,13 +91,11 @@ async fn a_message_the_server_will_not_take_is_shown_failed_and_can_be_tried_or_
     assert_eq!(sending.text, "Anybody there?");
     let key = sending.id;
     assert_eq!(mine_got(&mut signed.core, Delivery::Failed).await.id, key);
-    // Tried again: the same way, to the same end.
     signed.core.ask(Command::Retry {
         message_id: key.clone(),
     });
     assert_eq!(mine_got(&mut signed.core, Delivery::Sending).await.id, key);
     assert_eq!(mine_got(&mut signed.core, Delivery::Failed).await.id, key);
-    // Dropped: out of the log.
     signed.core.ask(Command::Discard {
         message_id: key.clone(),
     });
@@ -149,7 +139,6 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text, text);
     assert_eq!(sent[0].delivery(ME), Some(Delivery::Sent));
-    // And it went once.
     let said = said_in(GENERAL, &signed.app);
     assert_eq!(said.iter().filter(|row| row.text == text).count(), 1);
 }
@@ -202,7 +191,6 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
         .await;
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    // It is in the chat once, and is read like any message.
     let (read, _) = log_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
@@ -247,7 +235,6 @@ async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end(
         "said to last into the future"
     );
     assert!(started.elapsed() < HEARTBEAT - EARLY, "said at once");
-    // Said of again while it goes on.
     let second = typing_of(&mut events).await;
     assert!(second.until_ms > Timestamp::now().as_millisecond());
     let beat = started.elapsed();
@@ -255,7 +242,6 @@ async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end(
         (HEARTBEAT - EARLY..IDLE - EARLY).contains(&beat),
         "said again after {beat:?}"
     );
-    // Left alone: said to have stopped, and nothing more comes of it.
     let third = typing_of(&mut events).await;
     assert_eq!(third.until_ms, 0, "nothing is left of it");
     let stopped = started.elapsed();
@@ -267,8 +253,7 @@ async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end(
     assert!(typing_till(&mut events, until).await.is_none());
 }
 
-/// The next time Lena's stream says the member is typing in the chat with
-/// her, before `until`; `None` when it does not.
+/// The next time Lena's stream says the member is typing, before `until`; `None` when it does not.
 async fn typing_till(events: &mut Streaming<EventEnvelope>, until: Instant) -> Option<TypingEvent> {
     loop {
         let envelope = match timeout_at(until, events.next()).await {
@@ -385,7 +370,6 @@ async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_memb
         "{in_the_thread:?}"
     );
 
-    // And on to another chat: taken back from the thread.
     signed
         .core
         .ask(Command::OpenConversation { id: GENERAL.into() });
@@ -479,7 +463,6 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
         root_id: root.clone(),
     });
     thread_opened(&mut signed.core).await;
-    // A reply that goes.
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: Some(root.clone()),
@@ -537,15 +520,12 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
         .core
         .hears_nothing_of(of_the_thread, Duration::from_millis(500))
         .await;
-    // Dropped: out of the thread.
     signed.core.ask(Command::Discard {
         message_id: key.clone(),
     });
     let (left, removed) = thread_where(&mut signed.core, |_, removed| !removed.is_empty()).await;
     assert_eq!(removed, [key]);
     assert!(left.is_empty());
-    // And out of what is kept: the thread shown again has the one reply that
-    // went.
     signed.core.ask(Command::HideThread);
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),

@@ -1,7 +1,3 @@
-//! What the tests of the engine stand on: a server in this process behind
-//! a door that can be shut, the core on a thread of its own, and ways to
-//! wait for what it tells the UI.
-
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::Path,
@@ -10,8 +6,7 @@ use std::{
 };
 
 use spider_core::{
-    Change, Command, Connection, Log, Options, PAGE, Page, Password, Thread,
-    api::Api,
+    Api, Change, Command, Connection, Log, Options, PAGE, Page, Password, Thread,
     model::{Conversation, Delivery, Member, Message},
     run,
     session::Session,
@@ -27,7 +22,6 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-/// What the core says of itself, when `RUST_LOG` asks for it.
 pub(super) fn logging() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -49,21 +43,16 @@ pub(super) const WITH_LENA: &str = "dm-pavel-lena";
 pub(super) const TYPING_AFTER: Duration = Duration::from_secs(1);
 pub(super) const READ_AFTER: Duration = Duration::from_millis(2500);
 pub(super) const ANSWER_AFTER: Duration = Duration::from_secs(4);
-/// How long the member has to go on typing before it is said of again, and
-/// to be quiet before it is said to have stopped.
+/// How long before typing is said of again, and how long quiet before it is said to have stopped.
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(4);
 pub(super) const IDLE: Duration = Duration::from_secs(8);
-/// How early a timer would have to fire for the test to mind, and how late
-/// it may be on a machine that has its hands full.
+/// How early a timer would have to fire for the test to mind, and how late it may be.
 pub(super) const EARLY: Duration = Duration::from_millis(50);
 pub(super) const LATE: Duration = Duration::from_secs(2);
 /// Longer than the core needs for anything here, and short enough to fail by.
 pub(super) const WHILE: Duration = Duration::from_secs(10);
 
-// ---- what the tests stand on: a server behind a door, the core on a task ----
-
-/// A door between the core and the server. What it opens to can change, and
-/// changing it cuts every connection that went through.
+/// Between the core and the server; changing where it opens cuts every connection.
 pub(super) struct Door {
     /// What the core is pointed at.
     pub(super) at: SocketAddr,
@@ -96,14 +85,11 @@ impl Door {
         Self { at, opens_to }
     }
 
-    /// Lets the core through to `server`, cutting what went to the one before.
     pub(super) fn opens_to(&self, server: SocketAddr) {
         self.opens_to.send_replace(server);
     }
 }
 
-/// Carries a connection on to where the door opens; to nowhere, when it is
-/// shut.
 pub(super) async fn carry(mine: TcpStream, to: SocketAddr) {
     if let Ok(theirs) = TcpStream::connect(to).await {
         let (mut mine, mut theirs) = (mine, theirs);
@@ -111,7 +97,6 @@ pub(super) async fn carry(mine: TcpStream, to: SocketAddr) {
     }
 }
 
-/// An address nothing listens on.
 pub(super) async fn nowhere() -> SocketAddr {
     let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -120,12 +105,10 @@ pub(super) async fn nowhere() -> SocketAddr {
     // `held` is let go of here: the port is nobody's.
 }
 
-/// The core as the UI has it: on a thread of its own, with a runtime of its
-/// own — the way `spider_core::start` runs it.
+/// On a thread and a runtime of its own — the way `spider_core::start` runs it.
 pub(super) struct Running {
     pub(super) commands: mpsc::UnboundedSender<Command>,
     pub(super) changes: mpsc::UnboundedReceiver<Change>,
-    /// The thread of the core; done once the core is.
     running: JoinHandle<()>,
 }
 
@@ -171,7 +154,7 @@ impl Running {
             .expect("the core is gone")
     }
 
-    /// The changes up to the next one that `is` one, that one included.
+    /// Up to the next change that `is` one, that one included.
     pub(super) async fn until(&mut self, mut is: impl FnMut(&Change) -> bool) -> Vec<Change> {
         let mut seen = Vec::new();
         loop {
@@ -184,12 +167,10 @@ impl Running {
         }
     }
 
-    /// The next change that `is` one; what comes before it is left behind.
     pub(super) async fn next_that(&mut self, is: impl Fn(&Change) -> bool) -> Change {
         self.until(is).await.pop().expect("a change that is one")
     }
 
-    /// Says that nothing that `is` one comes for `long`.
     pub(super) async fn hears_nothing_of(&mut self, is: impl Fn(&Change) -> bool, long: Duration) {
         let until = Instant::now() + long;
         loop {
@@ -203,7 +184,6 @@ impl Running {
         }
     }
 
-    /// Lets the core go, and waits until it ended.
     pub(super) async fn stop(self) {
         let Self {
             commands, running, ..
@@ -218,17 +198,14 @@ impl Running {
     }
 }
 
-/// The ids of messages the core keeps.
 pub(super) fn ids(messages: &[Message]) -> Vec<String> {
     messages.iter().map(|message| message.id.clone()).collect()
 }
 
-/// The ids of messages as the server says them.
 pub(super) fn said_ids(messages: &[Said]) -> Vec<String> {
     messages.iter().map(|message| message.id.clone()).collect()
 }
 
-/// The next time the log of the open chat is shown whole.
 pub(super) async fn opened(core: &mut Running) -> Log {
     match core
         .next_that(|change| matches!(change, Change::Opened(_)))
@@ -239,7 +216,6 @@ pub(super) async fn opened(core: &mut Running) -> Log {
     }
 }
 
-/// The next page of messages brought from before the log.
 pub(super) async fn prepended(core: &mut Running) -> Page {
     match core
         .next_that(|change| matches!(change, Change::Prepended(_)))
@@ -250,7 +226,6 @@ pub(super) async fn prepended(core: &mut Running) -> Page {
     }
 }
 
-/// The next change of the open chat's log that `is` one.
 pub(super) async fn log_where(
     core: &mut Running,
     is: impl Fn(&[Message], &[String]) -> bool,
@@ -267,14 +242,11 @@ pub(super) async fn log_where(
     }
 }
 
-/// The next time a message of the member's is in the log with `how` far it
-/// got.
 pub(super) async fn mine_got(core: &mut Running, how: Delivery) -> Message {
     let (upserted, _) = log_where(core, |upserted, _| got(upserted, how)).await;
     the_one(upserted, how)
 }
 
-/// The next change of the open thread that `is` one.
 pub(super) async fn thread_where(
     core: &mut Running,
     is: impl Fn(&[Message], &[String]) -> bool,
@@ -291,7 +263,6 @@ pub(super) async fn thread_where(
     }
 }
 
-/// The next time the thread beside the log is shown.
 pub(super) async fn thread_opened(core: &mut Running) -> Thread {
     match core
         .next_that(|change| matches!(change, Change::ThreadOpened(_)))
@@ -302,7 +273,6 @@ pub(super) async fn thread_opened(core: &mut Running) -> Thread {
     }
 }
 
-/// The next page of replies brought from before the thread.
 pub(super) async fn thread_prepended(core: &mut Running) -> Page {
     match core
         .next_that(|change| matches!(change, Change::ThreadPrepended(_)))
@@ -324,8 +294,7 @@ pub(super) fn the_one(upserted: Vec<Message>, how: Delivery) -> Message {
         .expect("it is the message")
 }
 
-/// The next time it is said of who is typing in the open chat, or in its
-/// thread, as (thread, who).
+/// As (thread, who).
 pub(super) async fn typing_where(
     core: &mut Running,
     thread_root_id: Option<&str>,
@@ -369,12 +338,10 @@ pub(super) async fn conversations(core: &mut Running) -> Vec<Conversation> {
     }
 }
 
-/// The next time the chat is told of as it stands.
 pub(super) async fn conversation_of(core: &mut Running, id: &str) -> Conversation {
     conversation_where(core, |chat| chat.id == id).await
 }
 
-/// The next time a chat that `is` one is told of.
 pub(super) async fn conversation_where(
     core: &mut Running,
     is: impl Fn(&Conversation) -> bool,
@@ -388,7 +355,6 @@ pub(super) async fn conversation_where(
     }
 }
 
-/// The next time the core says the server is there again.
 pub(super) async fn online(core: &mut Running) {
     assert_eq!(
         core.next_that(|change| matches!(change, Change::Connection(Connection::Online)))
@@ -397,7 +363,6 @@ pub(super) async fn online(core: &mut Running) {
     );
 }
 
-/// The next time the core says the server is out of reach.
 pub(super) async fn offline(core: &mut Running) {
     assert_eq!(
         core.next_that(|change| matches!(change, Change::Connection(Connection::Offline)))
@@ -414,8 +379,7 @@ pub(super) fn sign_in() -> Command {
     }
 }
 
-/// Puts more than two pages of the member's own words into the chat: nobody
-/// plays the member, so nothing else comes of it.
+/// More than two pages of the member's own words: nobody plays the member, so nothing else comes.
 pub(super) fn fill(chat: &str, app: &App) {
     app.with_world(|world| {
         for number in 0..(PAGE * 2 + 5) {
@@ -426,7 +390,6 @@ pub(super) fn fill(chat: &str, app: &App) {
     });
 }
 
-/// What the server holds of the chat's log, oldest first.
 pub(super) fn said_in(chat: &str, app: &App) -> Vec<Said> {
     app.with_world(|world| {
         world
@@ -436,7 +399,6 @@ pub(super) fn said_in(chat: &str, app: &App) -> Vec<Said> {
     })
 }
 
-/// The chats of the member on the server, as the server lists them.
 pub(super) fn signed_chats_of(app: &App) -> Vec<Chat> {
     app.with_world(|world| {
         world
@@ -450,7 +412,6 @@ pub(super) fn signed_chats_of(app: &App) -> Vec<Chat> {
     })
 }
 
-/// A server in this process, and the core signed in to it as the member.
 pub(super) struct SignedIn {
     pub(super) core: Running,
     pub(super) app: App,
@@ -462,7 +423,7 @@ pub(super) struct SignedIn {
     pub(super) members: Vec<Member>,
     pub(super) lena: Member,
     pub(super) chats: Vec<Conversation>,
-    /// What the member landed in: `GENERAL` is open, its log shown.
+    /// `GENERAL` is open, its log shown.
     pub(super) landing: Log,
 }
 
@@ -470,7 +431,6 @@ pub(super) async fn signed_in() -> SignedIn {
     signed_in_on(Config::default()).await
 }
 
-/// The same, on a server set up as `config` says.
 pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     let (server, app) = spider_server::start_in_background(config)
         .await
@@ -479,7 +439,6 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     let data = tempfile::tempdir().expect("a folder of its own");
     let mut core = Running::at(door.at, data.path()).await;
 
-    // Before the sign-in: the screen of it, and what there is to choose from.
     assert_eq!(core.next().await, Change::SignedOut);
     assert_eq!(
         core.next().await,
@@ -496,7 +455,6 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
         Change::SignedIn { me, workspace } => (me, workspace),
         other => panic!("a sign-in starts with the member: {other:?}"),
     };
-    // A cache that is new knows the member only; the stream brings the rest.
     assert_eq!(core.next().await, Change::MemberList(vec![me.clone()]));
     assert_eq!(core.next().await, Change::ConversationList(Vec::new()));
     assert_eq!(
@@ -510,7 +468,6 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
         matches!(core.next().await, Change::Workspaces(_)),
         "the spaces come with the stream too"
     );
-    // With nothing open from before, the member lands in the first channel.
     let first = signed_chats_of(&app)
         .into_iter()
         .find(|chat| matches!(chat.kind, ChatKind::Channel))
@@ -539,7 +496,6 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     }
 }
 
-/// Changes as they come, until one is `enough`.
 pub(super) async fn heed(
     changes: &mut mpsc::UnboundedReceiver<Change>,
     mut enough: impl FnMut(&Change) -> bool,
@@ -555,14 +511,12 @@ pub(super) async fn heed(
     }
 }
 
-/// The session as the data folder keeps it.
 pub(super) fn kept_session(data: &Path) -> Session {
     spider_core::session::load(data)
         .expect("the file of the session is read")
         .expect("a session is kept")
 }
 
-/// Whether the server still opens its calls to `token`.
 pub(super) async fn still_open(server: SocketAddr, token: &str) -> bool {
     let api = Api::new(&format!("http://{server}")).expect("the server is an address");
     let request = v1::ListMessagesRequest {

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use spider_core::Options;
 
-/// Where the server is unless told otherwise: the address it starts on.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:50051";
 
 fn main() -> anyhow::Result<()> {
@@ -16,8 +15,7 @@ fn main() -> anyhow::Result<()> {
     spider::run(options()?).context("Spider could not start")
 }
 
-/// Where the server is and where the data is kept, as the arguments say:
-/// `--server http://…` and `--data-dir <folder>`, each also with an `=`.
+/// `--server http://…` and `--data-dir <folder>`, each also with `=`.
 fn options() -> anyhow::Result<Options> {
     let mut server = None;
     let mut data_dir = None;

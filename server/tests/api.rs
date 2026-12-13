@@ -1,6 +1,3 @@
-//! Signing in, sessions, the members who are not at the keyboard, and the
-//! stream: what a client gets from the server.
-
 use std::time::Duration;
 
 use spider_proto::failure::reason_of;
@@ -10,7 +7,7 @@ use spider_proto::spider::v1::{
     conversations_client::ConversationsClient, event_envelope::Event,
     messages_client::MessagesClient, users_client::UsersClient,
 };
-use spider_server::auth::{AuthContext, Sessions, sessions::RefreshError};
+use spider_server::auth::{AuthContext, RefreshError, Sessions};
 use spider_server::error::Error;
 use spider_server::mock::world::{Subscription, TYPING_WINDOW};
 use spider_server::{App, Config};
@@ -44,8 +41,6 @@ fn sign_in(app: &App, workspace: &str, email: &str, password: &str) -> Result<Au
 fn pavel(app: &App) -> AuthContext {
     sign_in(app, MAIN, "pavel@artek.example", PASSWORD).expect("Pavel signs in")
 }
-
-// ---- signing in ----
 
 #[test]
 fn a_member_signs_in_with_the_right_password() {
@@ -123,14 +118,12 @@ async fn after_five_failures_the_address_waits_a_while() {
         Err(Error::TooManyAttempts)
     );
 
-    tokio::time::advance(spider_server::auth::attempts::ATTEMPT_WINDOW + SECOND).await;
+    tokio::time::advance(spider_server::auth::ATTEMPT_WINDOW + SECOND).await;
     assert_eq!(refuse(), Err(Error::InvalidCredentials));
     assert!(sign_in(&app, MAIN, "pavel@artek.example", PASSWORD).is_ok());
     // A sign-in that went through forgives the earlier failures.
     assert_eq!(refuse(), Err(Error::InvalidCredentials));
 }
-
-// ---- sessions ----
 
 #[tokio::test(start_paused = true)]
 async fn a_refresh_token_is_traded_in_for_a_new_pair_and_dies() {
@@ -153,7 +146,6 @@ async fn a_refresh_token_is_traded_in_for_a_new_pair_and_dies() {
         sessions.refresh(&first.refresh_token),
         Err(RefreshError::Reused)
     ));
-    // A replayed token takes its whole session with it.
     assert!(who(&second.access_token).is_none());
     assert!(matches!(
         sessions.refresh(&second.refresh_token),
@@ -192,8 +184,6 @@ async fn a_signed_out_session_opens_nothing() {
     ));
     assert!(sessions.authenticate("sat_made-up").is_none());
 }
-
-// ---- the members who are not at the keyboard ----
 
 /// Opens Pavel's stream from zero; gives the position after the snapshot.
 fn started(app: &App, who: &AuthContext) -> u64 {
@@ -407,8 +397,6 @@ async fn events_come_in_order_without_gaps() {
 mod support;
 use support::{MAIN, PASSWORD};
 use support::{authorized, next, reason, server, sign_in_on, stream};
-
-// ---- over the wire ----
 
 #[tokio::test]
 async fn a_call_without_a_token_is_refused_with_a_reason() {
@@ -630,8 +618,7 @@ async fn a_stream_with_nothing_to_replay_still_says_it_is_caught_up() {
     assert!(tokio::time::timeout(SECOND, again.message()).await.is_err());
 }
 
-/// Waits until the server noticed that Pavel's stream is gone: he is away
-/// from the keyboard then.
+/// Waits until the server noticed that Pavel's stream is gone.
 async fn gone(app: &App) {
     for _ in 0..1000 {
         let away = app.with_world(|world| {
@@ -694,8 +681,6 @@ async fn typing_lives_as_long_as_the_server_says() {
         .expect("Lena is told");
     assert!(typing.until_ms >= before + TYPING_WINDOW);
 }
-
-// ---- leaving a chat ----
 
 #[tokio::test]
 async fn a_member_who_leaves_a_chat_is_told_it_is_gone_on_their_stream() {

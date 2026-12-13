@@ -1,22 +1,3 @@
-//! Walks the client through its screens with the real femtovg renderer,
-//! checks the state after every step and saves a PNG of each screen:
-//!
-//! ```text
-//! cargo run --example screenshots -- [output-dir] [--until 05-reaction-picker] [--from 40-dm-sending]
-//! ```
-//!
-//! The default output directory is `target/screenshots`. `--until` stops
-//! after a scene, `--from` starts at one: the scenes before it do not run, so
-//! a scene that is to start a run has to set up its own state. Every scene drives
-//! the UI through the same `Actions` callbacks, key presses and pointer events
-//! a user has, so a failing check means the wiring broke, and a check that
-//! passes with a wrong picture means the layout did. The scenes themselves
-//! are in `scenes.rs`.
-//!
-//! The client is the real one: the server runs in this process, with its
-//! actors, and the client keeps its data in a folder of its own that goes
-//! away with the run.
-
 mod scenes;
 
 use std::hash::Hasher;
@@ -31,29 +12,23 @@ use slint::{
 
 use spider::AppWindow;
 
-/// How the scenes sign in: the account of Pavel in the seed of the mock.
 pub const PAVEL_EMAIL: &str = "pavel@artek.example";
 pub const DEMO_PASSWORD: &str = "spider-demo";
 
-/// The time between two steps of a scene: enough for the hover animations
-/// to settle.
+/// Long enough for the hover animations to settle.
 const TICK: Duration = Duration::from_millis(250);
 
-/// How long a scene that the core said nothing about is given anyway: a
-/// sign-in takes its time before the first word of it comes.
+/// A sign-in takes its time before the first word of it comes.
 const WITHOUT_A_WORD: Duration = Duration::from_millis(1200);
 
-/// How long the core has to have said nothing before a scene is looked at:
-/// a chat that was opened is marked read only a moment later, and the scene
+/// A chat that was opened is marked read only a moment later, and the scene
 /// is to see it plain.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// A pixel whose red, green and blue add up to less than this counts as ink:
-/// `#e0e0e0` and darker.
+/// A pixel whose channels add up to less than this is ink: `#e0e0e0` and darker.
 const INK_LIMIT: u16 = 3 * 224;
 
-/// Window sizes the layout is checked at, in logical pixels: a comfortable
-/// one, a 1440p screen and the floor.
+/// In logical pixels: a comfortable window, a 1440p screen and the floor.
 const WIDE: Point = (1280.0, 800.0);
 const QHD: Point = (2560.0, 1440.0);
 const MINIMUM: Point = (1024.0, 768.0);
@@ -67,41 +42,34 @@ type Act = Box<dyn Fn(&AppWindow)>;
 type Check = Box<dyn Fn(&AppWindow) -> Result<(), String>>;
 type Pixels = Box<dyn Fn(&SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String>>;
 
-/// When the picture of a scene is taken.
 #[derive(Clone, Copy, PartialEq)]
 enum Timing {
     /// A tick after acting, once animations have settled.
     Settled,
     /// Right after acting, in the same tick.
     Immediate,
-    /// Like `Settled`, with the action repeated right before the picture. The
-    /// window only knows the last pointer position it was told about, so this
-    /// is how hover survives the pause.
+    /// Like `Settled`, with the action repeated right before the picture: the window
+    /// only knows the last pointer position it was told, so that is how hover survives.
     Repeated,
 }
 
 #[derive(PartialEq)]
 enum Step {
-    /// Run the action of the scene.
     Act,
-    /// Take the picture and judge the scene on it.
     Look,
 }
 
 struct Scene {
     name: &'static str,
-    /// What the scene does, one thing after another: the next waits until
-    /// the UI settled after the one before. A chat the user clicked is not
-    /// open the moment they did.
+    /// The next waits until the UI settled after the one before: a chat the user
+    /// clicked is not open the moment they did.
     acts: Vec<Act>,
     check: Check,
     /// Judges the picture itself, for what the state cannot tell: hover
     /// effects and popups.
     pixels: Option<Pixels>,
     timing: Timing,
-    /// What has to come true before the picture is taken — something the
-    /// server does on its own, at its own pace — and how long that is
-    /// waited for.
+    /// Something the server does on its own, and how long that is waited for.
     until: Option<(Check, Duration)>,
 }
 
@@ -126,8 +94,7 @@ fn steps(mut scene: Scene, next: impl Fn(&AppWindow) + 'static) -> Scene {
     scene
 }
 
-/// The scene is looked at once `until` holds, waited for up to `limit`:
-/// what the server does on its own comes when it comes.
+/// Looked at once `until` holds, waited for up to `limit`.
 fn once(
     mut scene: Scene,
     limit: Duration,
@@ -137,7 +104,6 @@ fn once(
     scene
 }
 
-/// A scene that judges the picture as well as the state.
 fn scene_shown(
     name: &'static str,
     act: impl Fn(&AppWindow) + 'static,
@@ -152,7 +118,6 @@ fn scene_shown(
     }
 }
 
-/// One run of all the scenes, moved along by a timer.
 struct Run {
     ui: slint::Weak<AppWindow>,
     scenes: Vec<Scene>,
@@ -201,13 +166,10 @@ impl Run {
                 && until(&ui).is_err()
                 && Instant::now() < self.acted_at + *limit
             {
-                // Not yet: the next tick looks again.
                 return;
             }
-            // Looked at once what the core had to say since the scene acted
-            // arrived, and it has been quiet since: the picture is of the UI
-            // at rest. Of what it said nothing about, a tick alone is not
-            // enough.
+            // The picture is of the UI at rest: what the core said since the scene acted
+            // has arrived, and it has been quiet since.
             let settled = spider::heard_last()
                 .filter(|heard| *heard >= self.acted_at)
                 .map_or(self.acted_at + WITHOUT_A_WORD, |heard| heard + QUIET);
@@ -230,7 +192,6 @@ impl Run {
     }
 }
 
-/// Saves the picture, then judges the scene on it.
 fn look(scene: &Scene, ui: &AppWindow, out: &Path, until: Option<&str>) {
     let shot = ui.window().take_snapshot().expect("snapshot of the window");
     let file = out.join(format!("{}.png", scene.name));
@@ -315,11 +276,9 @@ fn arguments() -> (PathBuf, Option<String>, usize) {
     (out, until, from)
 }
 
-/// The server the client talks to, for the scenes to stand in for its members.
 static SERVER: std::sync::OnceLock<spider_server::App> = std::sync::OnceLock::new();
 
-/// A server in this process, on a thread of its own, as a real one would be
-/// somewhere else; where it listens.
+/// A server in this process, on a thread of its own; where it listens.
 fn stand_up() -> std::net::SocketAddr {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -336,12 +295,10 @@ fn stand_up() -> std::net::SocketAddr {
     server
 }
 
-/// How long the server is kept from answering a call.
 const HELD_FOR: Duration = Duration::from_millis(1500);
 
-/// Keeps the server busy for a moment, on a thread of its own: what is sent
-/// from now on stays on its way for that long. A thread of the actors
-/// answers each in its own time, so this is how "on its way" gets its picture.
+/// What is sent from now on stays on its way for `HELD_FOR`: this is how "on its
+/// way" gets its picture.
 pub fn hold_server() {
     let app = SERVER.get().expect("the server is up");
     std::thread::spawn(move || {
@@ -349,8 +306,7 @@ pub fn hold_server() {
     });
 }
 
-/// Makes the server say that the member missed too much: the core asks for
-/// everything anew, from a snapshot, and is told of the open chat again.
+/// The core asks for everything anew, from a snapshot.
 pub fn resync(member: &str) {
     let app = SERVER.get().expect("the server is up");
     app.resync(member);
@@ -376,7 +332,6 @@ fn save_png(buffer: &SharedPixelBuffer<Rgba8Pixel>, path: &Path) {
         .expect("write the PNG pixels");
 }
 
-/// The rows of the region, as slices of the picture.
 fn rows(
     shot: &SharedPixelBuffer<Rgba8Pixel>,
     region: Region,
@@ -388,9 +343,8 @@ fn rows(
     })
 }
 
-/// Counts the inked pixels of the region. Hover effects and popups are
-/// outlined boxes on a white log, so a handful means the box is there and none
-/// means it is not.
+/// Hover effects and popups are outlined boxes on a white log, so a handful
+/// means the box is there and none means it is not.
 fn dark_pixels(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region) -> usize {
     rows(shot, region)
         .flatten()
@@ -459,15 +413,12 @@ fn press_escape(ui: &AppWindow) {
     press(ui, Key::Escape);
 }
 
-/// Types into whatever has focus, one key press a character.
 fn type_text(ui: &AppWindow, text: &str) {
     for c in text.chars() {
         press(ui, c.to_string());
     }
 }
 
-/// Presses at `from`, moves to `to` while pressed, and lets go: what makes a
-/// selection.
 fn drag(ui: &AppWindow, from: Point, to: Point) {
     for event in [
         WindowEvent::PointerMoved {
@@ -492,7 +443,7 @@ fn drag(ui: &AppWindow, from: Point, to: Point) {
 /// A color channel this far from the one looked for still counts as it.
 const COLOR_TOLERANCE: u8 = 3;
 
-/// How many pixels of the region are `color` (`0xRRGGBB`).
+/// `color` is `0xRRGGBB`.
 fn pixels_of(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region, color: u32) -> usize {
     let (r, g, b) = ((color >> 16) as u8, (color >> 8) as u8, color as u8);
     let near = |found: u8, wanted: u8| found.abs_diff(wanted) <= COLOR_TOLERANCE;

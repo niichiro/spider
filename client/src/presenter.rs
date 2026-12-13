@@ -1,6 +1,3 @@
-//! Turns domain objects into the structs the UI reads: colors, formatted
-//! times, folded messages and thread summaries all come from here.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -20,8 +17,7 @@ mod time;
 
 use time::{ago, clock, day_label};
 
-/// More than this many unread, or mentions, are shown as "9+": the badge on
-/// a chat stays as wide as it is with nine.
+/// From this many on the badge reads "9+".
 const BADGE_LIMIT: u32 = 9;
 
 /// The reactions the picker offers, each with the label assistive tech reads out.
@@ -44,15 +40,11 @@ const QUICK_REACTIONS: [(&str, &str); 16] = [
     ("🧠", "brain"),
 ];
 
-/// Slack folds a message into the one before it when the same author writes
-/// again within this long.
 const FOLD_WINDOW: SignedDuration = SignedDuration::from_secs(7 * 60);
 
-/// How many of the people who replied are shown under the root message.
 const REPLY_AUTHORS_SHOWN: usize = 2;
 
-/// Names that address everybody in the chat. They are shown like a mention and
-/// count as none.
+/// Shown like a mention, counted as none.
 const BROADCAST_MENTIONS: [&str; 2] = ["channel", "here"];
 
 const UNKNOWN_TINT: Color = Color::from_rgb_u8(0x9a, 0x9a, 0x9a);
@@ -68,7 +60,6 @@ fn unknown_avatar() -> AvatarData {
     }
 }
 
-/// What the sign-in screen says about an attempt that was turned away.
 pub fn sign_in_error(error: &SignInError) -> String {
     match error {
         SignInError::Offline => "Can’t reach the server. Check your connection.".into(),
@@ -84,7 +75,6 @@ pub fn sign_in_error(error: &SignInError) -> String {
     }
 }
 
-/// The entries of the reaction picker.
 pub fn quick_reactions() -> Vec<Emoji> {
     QUICK_REACTIONS
         .iter()
@@ -95,7 +85,6 @@ pub fn quick_reactions() -> Vec<Emoji> {
         .collect()
 }
 
-/// Label of a known emoji for assistive tech, "reaction" for anything else.
 fn reaction_label(emoji: &str) -> &'static str {
     QUICK_REACTIONS
         .iter()
@@ -149,8 +138,6 @@ fn reaction(reaction: &domain::Reaction, me: &str) -> Reaction {
     }
 }
 
-/// The number on a chat: nothing at zero, as it is up to nine, "9+" from ten
-/// on.
 pub fn counter(count: u32) -> SharedString {
     match count {
         0 => SharedString::new(),
@@ -159,8 +146,7 @@ pub fn counter(count: u32) -> SharedString {
     }
 }
 
-/// Who is typing in one place, in one line: "Lena is typing…", "Lena and
-/// Timur are typing…"; from three on, how many are. Nothing when nobody is.
+/// "Lena is typing…", "Lena and Timur are typing…"; from three on, how many are.
 pub fn typing(members: &[domain::Member], verb: &str) -> SharedString {
     let line = match members {
         [] => return SharedString::new(),
@@ -215,16 +201,14 @@ pub fn conversation(
     }
 }
 
-/// The renderer understands a subset of CommonMark; whatever it rejects is
-/// still shown: first without the highlighting, then as plain text.
+/// Whatever the renderer rejects is still shown: first without the highlighting, then as plain text.
 fn markdown(source: &str, marked: &str) -> StyledText {
     StyledText::from_markdown(marked)
         .or_else(|_| StyledText::from_markdown(source))
         .unwrap_or_else(|_| StyledText::from_plain_text(source))
 }
 
-/// The text of a message with every mention wrapped for the renderer. What
-/// sits between backticks is left alone: code is shown as it was typed.
+/// What sits between backticks is left alone.
 fn highlighted(shown: &mentions::Shown, color: Color) -> String {
     let source = &shown.text;
     let mut found: Vec<Range<usize>> = shown
@@ -261,7 +245,6 @@ fn highlighted(shown: &mentions::Shown, color: Color) -> String {
     marked
 }
 
-/// `color` the way markup spells it: `#rrggbb`.
 fn hex(color: Color) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
@@ -271,12 +254,10 @@ fn hex(color: Color) -> String {
     )
 }
 
-/// Everything needed to present the messages seen by one member.
 pub struct MessageView<'a> {
     me: &'a domain::Member,
     members: &'a HashMap<String, domain::Member>,
     now: Timestamp,
-    /// The color of a mention, the color links are shown in.
     mention_color: Color,
 }
 
@@ -295,8 +276,7 @@ impl<'a> MessageView<'a> {
         }
     }
 
-    /// `previous` is the message shown right before this one in the same
-    /// list.
+    /// `previous` is the message shown right before this one in the same list.
     pub fn message(
         &self,
         message: &domain::Message,
@@ -357,7 +337,6 @@ impl<'a> MessageView<'a> {
     }
 }
 
-/// The first `REPLY_AUTHORS_SHOWN` of those who replied.
 fn reply_authors(replied: &[String], members: &HashMap<String, domain::Member>) -> Vec<AvatarData> {
     replied
         .iter()
@@ -366,7 +345,6 @@ fn reply_authors(replied: &[String], members: &HashMap<String, domain::Member>) 
         .collect()
 }
 
-/// What stands where the text of a deleted message was.
 const DELETED: &str = "This message was deleted.";
 
 #[cfg(test)]
@@ -380,7 +358,6 @@ mod tests {
     /// 2026-12-06 10:24:00 UTC.
     const NOW: Timestamp = Timestamp::constant(1_796_552_640, 0);
 
-    /// A message from this many minutes before `NOW`.
     fn minutes_ago(minutes: i64) -> Timestamp {
         NOW - minutes.minutes()
     }
@@ -452,7 +429,7 @@ mod tests {
         ])
     }
 
-    /// The color of a mention: that of links in the theme.
+    /// That of links in the theme.
     const MENTION: Color = Color::from_rgb_u8(0x12, 0x64, 0xa3);
 
     fn marked(who: &str) -> String {
@@ -583,7 +560,6 @@ mod tests {
             highlighted(&shown, MENTION),
             format!("`@Lena` and ``@Lena`` {}", marked("@Lena")),
         );
-        // An address is not a mention of Lena either.
         let shown = mentions::shown("mail@lena", &members());
         assert_eq!(highlighted(&shown, MENTION), "mail@lena");
     }

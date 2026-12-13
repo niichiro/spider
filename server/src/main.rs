@@ -1,6 +1,3 @@
-//! Starts the Spider server on `host:port`, `127.0.0.1:50051` unless told
-//! otherwise.
-
 use std::net::SocketAddr;
 
 use spider_server::{Config, DEFAULT_ADDR, serve};

@@ -1,6 +1,3 @@
-//! What goes to the server and comes back told of on the stream: a
-//! reaction, a preference, a direct chat.
-
 use super::support::{
     GENERAL, LATE, LENA, ME, conversation_of, conversation_where, log_where, nowhere, offline,
     online, opened, signed_in,
@@ -36,7 +33,6 @@ async fn a_reaction_a_preference_and_a_new_direct_chat_come_back_from_the_server
         active: true,
     });
     log_where(&mut signed.core, |upserted, _| upserted.iter().any(mine_on)).await;
-    // And off again.
     signed.core.ask(Command::SetReaction {
         message_id: on.clone(),
         emoji: ":tada:".into(),
@@ -52,7 +48,6 @@ async fn a_reaction_a_preference_and_a_new_direct_chat_come_back_from_the_server
         value: true,
     });
     assert!(conversation_of(&mut signed.core, GENERAL).await.favorite);
-    // A direct chat that was not there before.
     signed.core.ask(Command::OpenDirect {
         partner_id: "olga".into(),
     });
@@ -79,7 +74,6 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
         .expect("somebody else's message")
         .id
         .clone();
-    // A chat that is not starred yet.
     let chat = signed
         .chats
         .iter()
@@ -99,7 +93,6 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
             Change::LogChanged { .. } | Change::Opened(_) | Change::ConversationUpdated(_)
         )
     };
-    // A reaction to what is not there is not set, and changes nothing.
     signed.core.ask(Command::SetReaction {
         message_id: "nowhere".into(),
         emoji: ":tada:".into(),
@@ -110,7 +103,6 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
         .hears_nothing_of(set, Duration::from_millis(500))
         .await;
 
-    // The server away: none of it goes through, and nothing is said of it.
     signed.door.opens_to(nowhere().await);
     offline(&mut signed.core).await;
     signed.core.ask(Command::SetReaction {

@@ -1,6 +1,3 @@
-//! Where the member lands and what is opened: asked for too early,
-//! not there, or taken away while it is open.
-
 use super::support::{
     Door, GENERAL, LATE, LENA, LENA_EMAIL, MAIN, ME, MY_EMAIL, PASSWORD, RANDOM, Running,
     WITH_LENA, conversations, ids, kept_session, log_where, members, online, opened, sign_in,
@@ -37,7 +34,6 @@ async fn a_chat_asked_for_before_its_list_came_is_shown_once_it_is() {
     assert_eq!(early.conversation_id, WITH_LENA);
     assert!(early.messages.is_empty());
     assert!(!early.has_older);
-    // The stream lists it: its last page is brought and shown.
     let shown = opened(&mut core).await;
     assert_eq!(shown.conversation_id, WITH_LENA);
     assert!(!shown.messages.is_empty());
@@ -115,7 +111,6 @@ async fn a_chat_that_is_not_there_to_open_is_left_for_the_first_channel() {
     core.stop().await;
 }
 
-/// The request as the member, by their token.
 fn as_pavel<T>(message: T, token: &str) -> Request<T> {
     let mut request = Request::new(message);
     request.metadata_mut().insert(
@@ -154,7 +149,6 @@ async fn a_chat_the_member_is_taken_out_of_is_left_for_the_first_channel() {
         ))
         .await
         .expect("the member leaves the chat");
-    // The UI is told the chat is gone, and is put into the first channel.
     let gone = signed
         .core
         .until(|change| matches!(change, Change::ConversationRemoved(id) if id == RANDOM))
@@ -258,7 +252,6 @@ async fn a_chat_that_goes_while_another_is_open_leaves_the_open_one_where_it_is(
         ))
         .await
         .expect("the member leaves the chat");
-    // It is told of as gone; the chat that is open is left where it is.
     signed
         .core
         .until(|change| matches!(change, Change::ConversationRemoved(id) if id == RANDOM))

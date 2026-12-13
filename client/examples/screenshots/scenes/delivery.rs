@@ -1,5 +1,3 @@
-//! Messages on their way, against the actors of the mock server.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -8,21 +6,18 @@ use slint::{ComponentHandle, Model};
 
 use spider::{Delivery, SidePanel};
 
-use super::by_hand::{open_chat, open_thread, show_profile, sign_in};
-use super::look::{actions, channel, data, direct, expect, expect_header, last_message, plain};
-use super::{
-    ACCENT, HIGHLIGHT, LENA_BADGE, PAVEL_EMAIL, STATUS_EDGE, Scene, THREAD_BADGE, TYPING_NOTICE,
-    Timing, WHITE, WIDE, dark_pixels, hold_server, once, pixels_of, resync, scene, scene_shown,
-    steps, window_size,
+use super::kit::{
+    actions, channel, data, direct, expect, expect_header, last_message, open_chat, open_thread,
+    plain, show_profile, sign_in,
+};
+use super::{ACCENT, HIGHLIGHT, LENA_BADGE, STATUS_EDGE, THREAD_BADGE, TYPING_NOTICE, WHITE};
+use crate::{
+    PAVEL_EMAIL, Scene, Timing, WIDE, dark_pixels, hold_server, once, pixels_of, resync, scene,
+    scene_shown, steps, window_size,
 };
 
-/// What the server does on its own once given time: a message of mine is
-/// taken, read and answered; who was addressed types; a thread gets a badge
-/// for its new reply; and eleven unread messages show as "9+". The scenes
-/// before them do not have to have run. The actors keep their own time —
-/// they type a second after a message reached them, read it at two and a
-/// half, answer at four — so a scene waits for what it is to show, not for
-/// a number of milliseconds.
+/// What the server does on its own once given time, so a scene waits for what
+/// it is to show, not for a number of milliseconds.
 pub(super) fn scenes() -> Vec<Scene> {
     // The checks the log showed before anything was sent, and once the
     // single check came.
@@ -500,10 +495,8 @@ pub(super) fn scenes() -> Vec<Scene> {
                 )
             },
         ),
-        // The server says too much came without being seen: the core asks
-        // for everything anew, from a snapshot, and is told of the chat that
-        // is open again. Nothing on screen is made anew: the thread and the
-        // profile over it stay, and the log is not drawn again.
+        // The server says too much came without being seen, and the core is told of
+        // the open chat again: nothing on screen is to be made anew.
         steps(
             steps(
                 steps(

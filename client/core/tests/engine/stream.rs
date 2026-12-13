@@ -1,6 +1,3 @@
-//! The stream as the client comes back to it: what the cache kept,
-//! what the server says was missed, and a session that is over.
-
 use super::support::{
     GENERAL, LENA, ME, RANDOM, Running, conversations, fill, ids, log_where, members, nowhere,
     offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
@@ -23,11 +20,9 @@ async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
     signed.core.ask(Command::LoadOlder);
     prepended(&mut signed.core).await;
     assert_eq!(first.messages.len(), PAGE);
-    // The client is closed with the server away.
     signed.door.opens_to(nowhere().await);
     offline(&mut signed.core).await;
     signed.core.stop().await;
-    // Started again, with the server still away.
     let mut again = Running::at(signed.door.at, signed.data.path()).await;
     let (me, workspace) = match again.next().await {
         Change::SignedIn { me, workspace } => (me, workspace),
@@ -39,7 +34,6 @@ async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
     assert_eq!(ids_of(&members), ids_of(&signed.members));
     let chats = conversations(&mut again).await;
     assert_eq!(chat_ids(&chats), chat_ids(&signed.chats));
-    // The open chat with what was kept of its log: a page, the newest.
     let kept = opened(&mut again).await;
     assert_eq!(kept.conversation_id, RANDOM);
     assert_eq!(
@@ -77,7 +71,6 @@ fn chat_ids(chats: &[Conversation]) -> Vec<&str> {
 async fn what_the_server_says_was_missed_is_asked_for_anew() {
     let mut signed = signed_in().await;
     let all = said_in(GENERAL, &signed.app);
-    // A thread is open beside the chat.
     let root = signed
         .landing
         .messages
@@ -117,7 +110,6 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
     once.sort();
     once.dedup();
     assert_eq!(once.len(), log.messages.len(), "and once");
-    // And the thread beside it: the same one, as it stands.
     let told = thread_opened(&mut signed.core).await;
     assert_eq!(told.root.id, root);
     assert_eq!(ids(&told.replies), ids(&thread.replies));
@@ -142,7 +134,6 @@ async fn a_session_the_server_no_longer_knows_ends_in_the_sign_in_screen() {
         signed.core.next().await,
         Change::SignInFailed(SignInError::SessionExpired)
     );
-    // The sign-in screen is put together again from what that server says.
     assert!(
         matches!(
             signed

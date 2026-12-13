@@ -17,7 +17,8 @@ use crate::wire;
 use super::stream::FromStream;
 use super::view::{Open, View};
 use super::{
-    Change, Engine, Password, REFRESH_AHEAD, REFRESH_RETRY, Refresh, SignedIn, Tell, open_cache,
+    Change, Connection, Engine, Password, REFRESH_AHEAD, REFRESH_RETRY, Refresh, SignedIn, Tell,
+    open_cache,
 };
 
 impl Engine {
@@ -41,6 +42,12 @@ impl Engine {
                     &workspace_id,
                     &email,
                 )));
+                // The server went while the member sat at the sign-in: it is
+                // looked for again, as when it was not there at the start.
+                if failure.not_reached() {
+                    self.set_connection(Connection::Offline, emit);
+                    self.reconnect = Some(Instant::now() + self.backoff.next());
+                }
                 return Ok(());
             }
         };

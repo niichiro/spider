@@ -155,6 +155,71 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
 }
 
 #[tokio::test]
+async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() {
+    let mut signed = signed_in().await;
+    let text = "Said as the server went";
+    // The member sends, and the server goes that very moment.
+    signed.door.opens_to(nowhere().await);
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: text.into(),
+    });
+    // Which of the two the core sees first is not its to choose.
+    let mut gone = false;
+    let mut mine = false;
+    signed
+        .core
+        .until(|change| {
+            match change {
+                Change::Connection(Connection::Offline) => gone = true,
+                Change::LogChanged { upserted, .. } => {
+                    mine |= upserted
+                        .iter()
+                        .any(|row| row.text == text && row.delivery(ME).is_some());
+                }
+                _ => {}
+            }
+            gone && mine
+        })
+        .await;
+    // Nothing says it was not taken: it waits for the server, as a message
+    // written while the server is away does.
+    signed
+        .core
+        .hears_nothing_of(
+            |change| {
+                matches!(
+                    change,
+                    Change::LogChanged { upserted, .. }
+                        if upserted.iter().any(|row| {
+                            row.text == text && row.delivery(ME) == Some(Delivery::Failed)
+                        })
+                )
+            },
+            Duration::from_millis(1500),
+        )
+        .await;
+    signed.door.opens_to(signed.server);
+    online(&mut signed.core).await;
+    // It is in the chat once, and is read like any message.
+    let (read, _) = log_where(&mut signed.core, |upserted, _| {
+        upserted
+            .iter()
+            .any(|row| row.text == text && row.delivery(ME) == Some(Delivery::Read))
+    })
+    .await;
+    assert_eq!(read.iter().filter(|row| row.text == text).count(), 1);
+    assert_eq!(
+        said_in(GENERAL, &signed.app)
+            .iter()
+            .filter(|row| row.text == text)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end() {
     let mut signed = signed_in().await;
     // Lena, on a client of her own: the stream as the server gives it to her.

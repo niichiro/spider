@@ -96,6 +96,40 @@ async fn a_sign_in_that_cannot_reach_the_server_says_so() {
 }
 
 #[tokio::test]
+async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
+    let (server, _app) = spider_server::start_in_background(Config::default())
+        .await
+        .expect("the server starts");
+    let door = Door::to(server).await;
+    let data = tempfile::tempdir().expect("a folder of its own");
+    let mut core = Running::at(door.at, data.path()).await;
+    online(&mut core).await;
+    // The member asks to be let in, and the server goes that very moment.
+    door.opens_to(nowhere().await);
+    core.ask(sign_in());
+    assert_eq!(
+        core.next().await,
+        Change::SignInFailed(SignInError::Offline)
+    );
+    // The screen says there is no server, as at the start without one.
+    assert_eq!(core.next().await, Change::Connection(Connection::Offline));
+    assert!(!data.path().join("session.json").exists());
+    // The server is looked for again until it is back, and the member is let in.
+    door.opens_to(server);
+    assert!(
+        matches!(
+            core.next_that(|change| matches!(change, Change::Workspaces(_)))
+                .await,
+            Change::Workspaces(_)
+        ),
+        "the spaces are listed again"
+    );
+    online(&mut core).await;
+    core.ask(sign_in());
+    assert!(matches!(core.next().await, Change::SignedIn { me, .. } if me.id == ME));
+}
+
+#[tokio::test]
 async fn signing_out_ends_the_session_on_the_server_and_forgets_it_on_the_disk() {
     let mut signed = signed_in().await;
     let token = spider_core::session::load(signed.data.path())

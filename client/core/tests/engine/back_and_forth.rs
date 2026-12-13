@@ -111,7 +111,6 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
         .await;
 
     // The server away: none of it goes through, and nothing is said of it.
-    // (A connection nobody answers takes its time to be refused.)
     signed.door.opens_to(nowhere().await);
     offline(&mut signed.core).await;
     signed.core.ask(Command::SetReaction {
@@ -129,7 +128,7 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
     });
     signed
         .core
-        .hears_nothing_of(set, Duration::from_secs(3))
+        .hears_nothing_of(set, Duration::from_millis(500))
         .await;
     // Nor kept for later: back on the server, nothing comes of it.
     signed.door.opens_to(signed.server);

@@ -301,6 +301,9 @@ impl Engine {
     }
 
     async fn load_older(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        if !self.synched {
+            return Ok(());
+        }
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
@@ -337,6 +340,9 @@ impl Engine {
     }
 
     async fn load_older_replies(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        if !self.synched {
+            return Ok(());
+        }
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
@@ -400,6 +406,9 @@ impl Engine {
         value: bool,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
+        if !self.synched {
+            return Ok(());
+        }
         let request = v1::SetPreferenceRequest {
             conversation_id: conversation_id.to_owned(),
             preference: i32::from(wire::preference(preference)),
@@ -423,6 +432,9 @@ impl Engine {
     }
 
     async fn open_direct(&mut self, partner_id: &str, emit: Tell<'_>) -> Result<(), Error> {
+        if !self.synched {
+            return Ok(());
+        }
         let request = v1::OpenDirectRequest {
             user_id: partner_id.to_owned(),
         };

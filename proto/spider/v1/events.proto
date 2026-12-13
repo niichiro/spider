@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package spider.v1;
+
+import "spider/v1/common.proto";
+
+service Events {
+  // Everything that happens to the caller, in order, for as long as the call
+  // lives. After `after_seq`, or from a snapshot when it is zero.
+  rpc StreamEvents(StreamEventsRequest) returns (stream EventEnvelope);
+}
+
+message StreamEventsRequest {
+  // The last position the caller applied; zero starts from a snapshot.
+  uint64 after_seq = 1;
+}
+
+message EventEnvelope {
+  // Position in the caller's stream, from 1, never reused.
+  uint64 seq = 1;
+  oneof event {
+    ReadyEvent ready = 2;
+    ResyncRequiredEvent resync_required = 3;
+    MessageNewEvent message_new = 4;
+    MessageUpdatedEvent message_updated = 5;
+    MessageDeletedEvent message_deleted = 6;
+    ReactionSetEvent reaction_set = 7;
+    ReadReceiptEvent read_receipt = 8;
+    ConversationUpdatedEvent conversation_updated = 9;
+    ConversationRemovedEvent conversation_removed = 10;
+    TypingEvent typing = 11;
+    PresenceChangedEvent presence_changed = 12;
+    MemberUpdatedEvent member_updated = 13;
+    CaughtUpEvent caught_up = 14;
+  }
+}
+
+// The state as it stands; first on a stream that starts from zero.
+message ReadyEvent {
+  Member me = 1;
+  repeated Workspace workspaces = 2;
+  repeated Member members = 3;
+  repeated Conversation conversations = 4;
+  // How far the others have read in these chats and threads.
+  repeated ReadReceiptEvent receipts = 5;
+}
+
+// The caller is too far behind to be brought up to date by replay.
+message ResyncRequiredEvent {}
+
+// Everything before this point of the stream has come through, so the caller
+// is where they were when the stream opened. Ends the replay of a stream
+// that did not start from a snapshot; a client waits for it before it asks
+// for anything else.
+message CaughtUpEvent {}
+
+message MessageNewEvent {
+  Message message = 1;
+}
+
+message MessageUpdatedEvent {
+  Message message = 1;
+}
+
+message MessageDeletedEvent {
+  string id = 1;
+  string conversation_id = 2;
+  string thread_root_id = 3;
+  uint64 seq = 4;
+}
+
+// Who reacts with which emoji is set, not toggled.
+message ReactionSetEvent {
+  string message_id = 1;
+  string conversation_id = 2;
+  string emoji = 3;
+  string member_id = 4;
+  bool active = 5;
+}
+
+message ReadReceiptEvent {
+  string conversation_id = 1;
+  string thread_root_id = 2;
+  string member_id = 3;
+  uint64 up_to_seq = 4;
+}
+
+message ConversationUpdatedEvent {
+  Conversation conversation = 1;
+}
+
+message ConversationRemovedEvent {
+  string conversation_id = 1;
+}
+
+// Nothing is stored: the event dies at `until_ms` if nobody refreshes it.
+message TypingEvent {
+  string conversation_id = 1;
+  string thread_root_id = 2;
+  string member_id = 3;
+  int64 until_ms = 4;
+}
+
+message PresenceChangedEvent {
+  string member_id = 1;
+  Presence presence = 2;
+}
+
+message MemberUpdatedEvent {
+  Member member = 1;
+}

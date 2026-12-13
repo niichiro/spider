@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package spider.v1;
+
+import "spider/v1/common.proto";
+
+// Signing in and out. The session's tokens go in the `authorization` metadata
+// of every other call, as `Bearer <access_token>`.
+service Auth {
+  // The spaces to choose from before the first sign-in; names only.
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  // Opens a session for the member the address belongs to.
+  rpc SignIn(SignInRequest) returns (SignInResponse);
+  // Trades a refresh token for a new pair; the traded-in token dies.
+  rpc Refresh(RefreshRequest) returns (RefreshResponse);
+  // Ends the session the call is made under.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse);
+}
+
+message ListWorkspacesRequest {}
+
+message ListWorkspacesResponse {
+  repeated Workspace workspaces = 1;
+}
+
+message SignInRequest {
+  string workspace_id = 1;
+  string email = 2;
+  string password = 3;
+}
+
+message SignInResponse {
+  string access_token = 1;
+  // When the access token dies, in milliseconds since the Unix epoch.
+  int64 access_expires_at_ms = 2;
+  string refresh_token = 3;
+  Member user = 4;
+  Workspace workspace = 5;
+}
+
+message RefreshRequest {
+  string refresh_token = 1;
+}
+
+message RefreshResponse {
+  string access_token = 1;
+  int64 access_expires_at_ms = 2;
+  string refresh_token = 3;
+}
+
+message SignOutRequest {}
+
+message SignOutResponse {}

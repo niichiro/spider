@@ -458,6 +458,8 @@ app.on_do_something({
 | `invoke_from_event_loop` | `pub fn invoke_from_event_loop(func: impl FnOnce() + Send + 'static) -> Result<(), EventLoopError>` | Thread-safe, из любого потока; функции исполняются в потоке event loop. Канал worker → UI. Для не-Send типов — `spawn_local` |
 | `spawn_local` | `#[cfg(target_has_atomic = "ptr")] pub fn spawn_local<F: core::future::Future + 'static>(fut: F) -> Result<JoinHandle<F::Output>, EventLoopError>` | Запускает Future в Slint event loop. Только из main Slint-потока (обычно из UI-callback). Для Send-future из другого потока — обернуть в closure `invoke_from_event_loop()` |
 
+**Практика: канал «фоновый поток → UI» (проект Spider, проверено на 1.19.1, winit, 2026-12-12).** Одно сообщение — один `invoke_from_event_loop(move || применить(сообщение))`: очередь цикла событий и есть канал, между сообщениями цикл успевает обработать ввод. Замыкание обязано быть `Send`, поэтому состояние UI (`Rc`, `AppWindow`) в него не захватить — его находят уже на потоке UI через `thread_local!` со слабой ссылкой на контроллер. **Не** делать на потоке UI «слушателя» вида `while let Ok(x) = rx.try_recv() { … }`: когда канал закрывается (фоновый поток умер), такой цикл не имеет конца, и окно перестаёт отвечать («not responding»). Смерть фонового потока — одно последнее сообщение, а не флаг, который опрашивают.
+
 ```rust
 slint::spawn_local(async move {
     // your async code goes here

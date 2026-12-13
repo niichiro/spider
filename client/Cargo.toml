@@ -1,0 +1,38 @@
+[package]
+name = "spider"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+build = "build.rs"
+
+[dependencies]
+# Only `main.rs` reports errors the loose way; the library keeps them typed.
+anyhow = "1"
+# The core keeps the cache and talks to the server, on a thread of its own;
+# the UI shows what it tells.
+spider-core = { path = "core" }
+# What the core says of itself, for whoever runs the client.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# GPU rendering only: femtovg (OpenGL). The software and Skia renderers that
+# ship in the default feature set are deliberately left out.
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "accessibility",
+    "compat-1-2",
+] }
+# Derives `Display` and `Error` for the library's typed errors.
+thiserror = { workspace = true }
+
+[build-dependencies]
+slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
+
+[dev-dependencies]
+# The screenshot tool stands in for the user, against the server in the process.
+spider-server = { path = "../server" }
+tempfile = "3"
+tokio = { workspace = true, features = ["rt"] }
+# Only for `cargo run --example screenshots`; already in the tree via Slint.
+png = "0.18"

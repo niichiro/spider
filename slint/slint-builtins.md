@@ -632,6 +632,20 @@ area := TouchArea {
 
 ---
 
+## Практика: журнал сообщений — следование за концом, подгрузка и якорение (1.19.1, femtovg; `client/ui/components/sticky-scroll.slint`)
+
+Обёртка над `ScrollView` (`StickyScroll inherits Rectangle`, `@children` внутри `ScrollView`) для журнала чата:
+
+- **Следование за концом** — `in-out property <bool> follow-tail: true;`. В `scrolled` оно пересчитывается: `content-y >= min(0px, height - content-height) - tail-slack`. `changed content-height` и `changed height` при `follow-tail` вызывают `scroll-to-end()` (`content-y = min(0px, height - content-height)`). Публичная `resume-following()` ставит `follow-tail = true` и прокручивает вниз — её зовут при открытии другого чата.
+- **«Виден конец» для хоста.** `follow-tail` — свойство обёртки, поэтому хост (чат, тред) держит `private property <bool> end-on-screen: log.follow-tail;` и `changed end-on-screen => { Actions.set-reading(…, root.end-on-screen); }`: «читать, пока виден конец» решается в UI.
+- **Подгрузка старых.** В `scrolled`: `content-y > -top-within` и есть `has-older` и не `asking` → `asking = true; load-older();`. `asking` снимается, когда контент вырос (`changed content-height` при `anchoring`), а `Timer { interval: 3s; running: root.asking; }` снимает его, если ответа нет, — иначе запрос у верха застрянет навсегда.
+- **Якорение при вставке страницы сверху.** Хост ставит `anchoring = true`; `changed content-height` сдвигает `content-y` на прирост высоты (`content-y += content-height - seen-height`, где `seen-height` — высота при прошлом изменении) и сбрасывает `anchoring`. Без сдвига видимое уезжает вниз вместе с добавленными строками.
+- `changed` вешается только на свойство того же элемента, поэтому отслеживается собственный `anchoring` обёртки, а хост связывает его двусторонне с глобалом (`anchoring <=> AppData.anchoring`).
+
+Проверка: на 2026-12-12 сцены скриншотов это не покрывают (нет сцены с «Earlier messages») — проверено компиляцией и прогонами сцен с журналом короче окна.
+
+---
+
 ## Источники
 
 Generated reference (релиз 1.19.1); первоисточник всех свойств/callback'ов — internal/compiler/builtin_elements.rs в slint-ui/slint (master, c841fb4):

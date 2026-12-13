@@ -1,0 +1,28 @@
+[package]
+name = "spider-server"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+
+[dependencies]
+# Only `main.rs` reports errors the loose way; the library keeps them typed.
+anyhow = "1"
+argon2 = "0.6"
+axum = "0.8.9"
+prost = { workspace = true }
+rand = "0.10"
+spider-proto = { path = "../proto" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-stream = "0.1"
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tonic-reflection = "0.14.10"
+tonic-types = { workspace = true }
+tower = "0.5"
+tracing = "0.1"
+
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

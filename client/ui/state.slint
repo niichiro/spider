@@ -1,0 +1,94 @@
+// `AppData` is the state the host pushes in, `Actions` what the UI asks the
+// host to do. Components never mutate data themselves, they only forward intents.
+
+import { Workspace, Member, Conversation, Message, Emoji, MentionCompletion } from "model.slint";
+
+export enum SidePanel { none, thread, members }
+
+// How the client stands with the server.
+export enum Connection { offline, connecting, online }
+
+export global AppData {
+    in-out property <bool> signed-in: false;
+    // The sign-in was asked for and is not answered yet.
+    in-out property <bool> signing-in: false;
+    in-out property <string> sign-in-error;
+    in property <Connection> connection: Connection.offline;
+    in property <[Workspace]> workspaces;
+
+    in property <string> workspace-name;
+    in property <Member> me;
+    in property <[Member]> members;
+    in property <[Conversation]> channels;
+    in property <[Conversation]> directs;
+    in property <[Conversation]> favorites;
+    in-out property <string> active-conversation-id;
+    in property <Conversation> active-conversation;
+    in property <[Message]> messages;
+    // Messages wait before the log; asking for them is "Earlier messages".
+    in property <bool> has-older: false;
+    // A page of older messages is being put on top of the log: the log keeps
+    // what is on screen where it is, and says so by clearing this.
+    in-out property <bool> anchoring: false;
+    // Who is typing in the open chat, or in the open thread, as one line. Empty when nobody is.
+    in property <string> typing;
+    in property <string> thread-typing;
+
+    in property <[Emoji]> quick-reactions;
+
+    in-out property <SidePanel> side-panel: none;
+    in property <Message> thread-root;
+    in property <[Message]> thread-replies;
+    in property <bool> thread-has-older: false;
+    // The same of the replies of the open thread.
+    in-out property <bool> thread-anchoring: false;
+
+    in-out property <bool> profile-open: false;
+    in property <Member> profile-member;
+
+    // Why the client cannot go on, while it cannot. The window has to be
+    // opened again.
+    in property <string> failure;
+}
+
+// What the composers tell the window about themselves; there is no host
+// behind it.
+export global Typing {
+    // The list of names is up in the composer of the chat, or in the one of
+    // the thread panel. The window leaves Escape to it then; which composers
+    // exist is known from `AppData.signed-in` and `AppData.side-panel`.
+    in-out property <bool> chat-mention-open: false;
+    in-out property <bool> thread-mention-open: false;
+}
+
+export global Actions {
+    callback sign-in(email: string, workspace-id: string, password: string);
+    callback sign-out();
+    callback open-conversation(id: string);
+    // The log, or the replies of the open thread, reached their top.
+    callback load-older();
+    callback load-older-replies();
+    // Whether the end of the log, or of the open thread, is on screen: what
+    // lands there is read.
+    callback set-reading(thread-root-id: string, reading: bool);
+    // A message the server would not take is sent again, or dropped.
+    callback retry-message(message-id: string);
+    callback discard-message(message-id: string);
+    callback toggle-favorite(id: string);
+    callback toggle-muted(id: string);
+    callback send-message(conversation-id: string, thread-root-id: string, text: string);
+    // The composer of the chat, or of the thread hanging on `thread-root-id`, got text in it, or lost the last of it.
+    callback set-typing(conversation-id: string, thread-root-id: string, typing: bool);
+    callback toggle-reaction(message-id: string, emoji: string);
+    callback show-thread(root-id: string);
+    callback show-members();
+    callback close-side-panel();
+    callback show-profile(member-id: string);
+    callback close-profile();
+    // The "Message" button on a profile.
+    callback message-member(member-id: string);
+    // Questions about a `@` being typed: who it can become, and what `text`
+    // is once it became `name`.
+    callback mention-suggestions(text: string) -> [Member];
+    callback mention-completion(text: string, name: string) -> MentionCompletion;
+}

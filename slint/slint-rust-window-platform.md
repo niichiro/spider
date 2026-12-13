@@ -218,6 +218,8 @@ fn send_tab_pressed(window: &slint::Window) {
 
 `pub enum WindowEventDispatchResult { Accepted, Rejected }` — `Rejected`, например, при отказе `close-requested`; `PointerExited`/`ScaleFactorChanged`/`Resized`/`WindowActiveChanged` — всегда Accepted.
 
+**Активность окна (проект Spider, Slint 1.19.1, 2026-12-12).** В языке `.slint` свойства «окно активно» нет — проверено поиском по языку. `WindowActiveChanged` — событие на границе `platform` (бэкенд шлёт его ядру); как узнать активность из Rust-кода обычного приложения на winit — не исследовалось. Решение в Spider без активности окна: «читаю» = конец журнала на экране (`follow-tail` обёртки прокрутки, `Actions.set-reading` при смене чата и при уходе от конца) — см. «Практика: журнал сообщений» в [slint-builtins](slint-builtins.md).
+
 `#[doc(hidden)] pub enum InternalEvent` (не публичный API): `Mouse(BackendMouseEvent)`, `Key(InternalKeyEvent)`, `Touch { id: i32, position: LogicalPoint, phase: TouchPhase, event_time: Option<Instant>, history: TouchHistory }`; обёртка `WindowEvent::internal(event)`, ящик — `InternalEventBox` (repr(transparent)).
 
 Источник: internal/core/platform.rs

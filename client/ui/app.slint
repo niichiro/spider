@@ -1,0 +1,150 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { AppData, Actions, SidePanel, Typing } from "state.slint";
+import { VerticalRule } from "components/rule.slint";
+import { SignInScreen } from "components/sign-in.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { ChatView } from "components/chat-view.slint";
+import { ThreadPanel } from "components/thread-panel.slint";
+import { MembersPanel } from "components/members-panel.slint";
+import { ProfilePanel } from "components/profile-panel.slint";
+
+// Only what this file re-exports reaches the Rust host.
+export { AppData, Actions, SidePanel, Typing } from "state.slint";
+export {
+    AvatarData,
+    Conversation,
+    ConversationKind,
+    Delivery,
+    Emoji,
+    Member,
+    MentionCompletion,
+    Message,
+    Presence,
+    Reaction,
+    Workspace,
+} from "model.slint";
+export { Theme } from "theme.slint";
+
+export component AppWindow inherits Window {
+    title: "Spider";
+    icon: Icons.spider;
+
+    // The smallest window the three-column layout is designed for.
+    min-width: 1024px;
+    min-height: 768px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    background: Theme.bg;
+    default-font-size: Theme.font-body;
+
+    forward-focus: keys;
+
+    // The text field that had the keyboard may go away with the side panel
+    // or the profile. Slint rebuilds the tree before it runs change handlers,
+    // so by then the keyboard belongs to nobody: the window takes it back, or
+    // no key would reach anything from now on.
+    property <SidePanel> side-panel: AppData.side-panel;
+    property <bool> profile-open: AppData.profile-open;
+    changed side-panel => { root.reclaim-keyboard(); }
+    changed profile-open => { root.reclaim-keyboard(); }
+
+    // A text field that still has the keyboard keeps it.
+    function reclaim-keyboard() {
+        if (!TextInputInterface.text-input-focused) { keys.focus(); }
+    }
+
+    keys := FocusScope {
+        // Runs before whatever has focus, so Esc closes overlays even from a text field.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                // A composer with its list of names up goes first: Esc puts the list away.
+                if ((AppData.signed-in && Typing.chat-mention-open)
+                    || (AppData.side-panel == SidePanel.thread && Typing.thread-mention-open)) {
+                    return reject;
+                }
+                if (AppData.profile-open) {
+                    Actions.close-profile();
+                    return accept;
+                }
+                if (AppData.side-panel != SidePanel.none) {
+                    Actions.close-side-panel();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        if !AppData.signed-in: SignInScreen { }
+
+        if AppData.signed-in: desk := Rectangle {
+            // Wide enough, the chat and the side panel make room for a docked
+            // profile; narrower, it takes the place of the side panel instead
+            // of covering a thread halfway.
+            property <length> profile-dock-from: Theme.sidebar-width + Theme.side-panel-width + Theme.profile-width + Theme.chat-min-width;
+            property <bool> profile-docked: AppData.profile-open && self.width >= self.profile-dock-from;
+
+            HorizontalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                Sidebar { width: Theme.sidebar-width; }
+                VerticalRule { background: Theme.sidebar-border; }
+                ChatView { horizontal-stretch: 1; }
+
+                if AppData.side-panel != SidePanel.none: VerticalRule { }
+                if AppData.side-panel == SidePanel.thread: ThreadPanel {
+                    width: Theme.side-panel-width;
+                    visible: !AppData.profile-open || desk.profile-docked;
+                }
+                if AppData.side-panel == SidePanel.members: MembersPanel {
+                    width: Theme.side-panel-width;
+                    visible: !AppData.profile-open || desk.profile-docked;
+                }
+
+                // The stretch the docked profile is drawn over.
+                if desk.profile-docked: Rectangle { width: Theme.profile-width; }
+            }
+
+            // A click outside the profile closes it; the panel keeps clicks on itself.
+            if AppData.profile-open: TouchArea {
+                clicked => { Actions.close-profile(); }
+            }
+            if AppData.profile-open: ProfilePanel {
+                x: parent.width - self.width;
+                y: 0;
+                height: 100%;
+                width: AppData.side-panel != SidePanel.none && !desk.profile-docked
+                    ? Theme.side-panel-width : Theme.profile-width;
+            }
+        }
+
+        // The client cannot go on: it says so over everything, and takes no
+        // more input than that.
+        if AppData.failure != "": Rectangle {
+            background: Theme.bg;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 48px;
+                spacing: 12px;
+
+                Text {
+                    text: "Spider has to be closed and started again.";
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: AppData.failure;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

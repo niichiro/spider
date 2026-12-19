@@ -5,9 +5,9 @@ use rusqlite::{Connection, params};
 use super::whole;
 
 /// By thread (`""` is the chat itself), then by member: the position read up to.
-pub(crate) type Reads = HashMap<String, HashMap<String, u64>>;
+pub(crate) type ReadMarks = HashMap<String, HashMap<String, u64>>;
 
-pub(crate) fn put(
+pub(crate) fn put_mark(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: &str,
@@ -25,12 +25,15 @@ pub(crate) fn put(
     Ok(())
 }
 
-pub(crate) fn clear(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn clear_marks(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM read_receipt", [])?;
     Ok(())
 }
 
-pub(crate) fn of_chat(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Reads> {
+pub(crate) fn marks_of_chat(
+    conn: &Connection,
+    conversation_id: &str,
+) -> rusqlite::Result<ReadMarks> {
     let mut stmt = conn.prepare(
         "SELECT thread_root_id, member_id, up_to_seq FROM read_receipt WHERE conversation_id = ?1",
     )?;
@@ -41,7 +44,7 @@ pub(crate) fn of_chat(conn: &Connection, conversation_id: &str) -> rusqlite::Res
             Ok((thread, member, whole(row.get(2)?)))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut reads = Reads::new();
+    let mut reads = ReadMarks::new();
     for (thread, member, up_to) in marks {
         reads.entry(thread).or_default().insert(member, up_to);
     }

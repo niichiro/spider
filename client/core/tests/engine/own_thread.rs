@@ -56,7 +56,7 @@ async fn a_core_that_cannot_go_on_tells_the_ui_so_and_nothing_more() {
     .expect("the core starts");
     let change = heed(&mut changes, |_| true).await;
     assert!(
-        matches!(&change, Change::Failed(why) if why.contains("not an address")),
+        matches!(&change, Change::CoreFailed(why) if why.contains("not an address")),
         "{change:?}"
     );
     let ended = timeout(WHILE, async { while changes.recv().await.is_some() {} }).await;

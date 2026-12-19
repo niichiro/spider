@@ -16,7 +16,7 @@ use tonic::codec::Streaming;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
 
-use crate::error::Behind;
+use crate::error::AdapterError;
 use crate::model::{Conversation, Member, Message, Preference, Workspace, moment};
 use crate::wire;
 
@@ -25,12 +25,12 @@ pub use spider_proto::spider::v1::Reason;
 #[derive(Debug, thiserror::Error)]
 pub enum Failure {
     #[error("the server was not reached: {0}")]
-    Unreachable(#[source] Behind),
-    #[error("the server turned the call down: {told}")]
+    Unreachable(#[source] AdapterError),
+    #[error("the server turned the call down: {message}")]
     TurnedDown {
         reason: Option<Reason>,
         transient: bool,
-        told: String,
+        message: String,
     },
     #[error("the answer is not whole: {0}")]
     Incomplete(&'static str),
@@ -39,7 +39,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub fn not_reached(&self) -> bool {
+    pub fn server_not_reached(&self) -> bool {
         matches!(self, Self::Unreachable(_))
     }
 
@@ -70,7 +70,7 @@ pub(crate) struct Tokens {
     pub refresh_token: String,
 }
 
-pub(crate) struct LetIn {
+pub(crate) struct Access {
     pub tokens: Tokens,
     pub me: Member,
     pub workspace: Workspace,
@@ -78,21 +78,21 @@ pub(crate) struct LetIn {
 
 /// Oldest first. `root` is set for a thread's replies only.
 #[derive(Debug)]
-pub(crate) struct Brought {
+pub(crate) struct FetchedPage {
     pub messages: Vec<Message>,
     pub has_older: bool,
     pub root: Option<Message>,
 }
 
 pub(crate) trait Remote: Send + Sync + 'static {
-    async fn spaces(&self) -> Result<Vec<Workspace>, Failure>;
+    async fn workspaces(&self) -> Result<Vec<Workspace>, Failure>;
 
     async fn sign_in(
         &self,
         workspace_id: &str,
         email: &str,
         password: &str,
-    ) -> Result<LetIn, Failure>;
+    ) -> Result<Access, Failure>;
 
     /// One use only: the old pair is dead from then on.
     async fn refresh(&self, refresh_token: &str) -> Result<Tokens, Failure>;
@@ -100,7 +100,7 @@ pub(crate) trait Remote: Send + Sync + 'static {
     async fn sign_out(&self, token: &str) -> Result<(), Failure>;
 
     /// From `after_seq` on, in order, until the server ends it.
-    fn events(
+    fn event_stream(
         &self,
         token: &str,
         after_seq: u64,
@@ -118,7 +118,7 @@ pub(crate) trait Remote: Send + Sync + 'static {
         conversation_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<Brought, Failure>;
+    ) -> Result<FetchedPage, Failure>;
 
     /// Up to `limit` replies before `before` (0: from the newest), oldest first.
     async fn replies(
@@ -127,12 +127,18 @@ pub(crate) trait Remote: Send + Sync + 'static {
         root_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<Brought, Failure>;
+    ) -> Result<FetchedPage, Failure>;
 
     /// Sets, not toggles: whether the member reacts with the emoji.
-    async fn react(&self, token: &str, on: &str, emoji: &str, active: bool) -> Result<(), Failure>;
+    async fn set_reaction(
+        &self,
+        token: &str,
+        on: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<(), Failure>;
 
-    async fn typing(
+    async fn set_typing(
         &self,
         token: &str,
         conversation_id: &str,
@@ -140,7 +146,7 @@ pub(crate) trait Remote: Send + Sync + 'static {
         typing: bool,
     ) -> Result<(), Failure>;
 
-    async fn preference(
+    async fn set_preference(
         &self,
         token: &str,
         conversation_id: &str,
@@ -149,10 +155,10 @@ pub(crate) trait Remote: Send + Sync + 'static {
     ) -> Result<Conversation, Failure>;
 
     /// Made on first use.
-    async fn direct(&self, token: &str, partner_id: &str) -> Result<Conversation, Failure>;
+    async fn open_direct(&self, token: &str, partner_id: &str) -> Result<Conversation, Failure>;
 
     /// Moves the member's read mark forward; it never moves back.
-    async fn read(
+    async fn mark_read(
         &self,
         token: &str,
         conversation_id: &str,
@@ -245,7 +251,7 @@ impl Api {
         request: v1::SendMessageRequest,
     ) -> Result<v1::Message, Failure> {
         Ok(self
-            .messages()
+            .messages_client()
             .send_message(authorized(token, request))
             .await?
             .into_inner())
@@ -257,7 +263,7 @@ impl Api {
         request: v1::ListMessagesRequest,
     ) -> Result<v1::ListMessagesResponse, Failure> {
         Ok(self
-            .messages()
+            .messages_client()
             .list_messages(authorized(token, request))
             .await?
             .into_inner())
@@ -269,7 +275,7 @@ impl Api {
         request: v1::ListRepliesRequest,
     ) -> Result<v1::ListRepliesResponse, Failure> {
         Ok(self
-            .messages()
+            .messages_client()
             .list_replies(authorized(token, request))
             .await?
             .into_inner())
@@ -280,7 +286,7 @@ impl Api {
         token: &str,
         request: v1::SetReactionRequest,
     ) -> Result<(), Failure> {
-        self.messages()
+        self.messages_client()
             .set_reaction(authorized(token, request))
             .await?;
         Ok(())
@@ -291,7 +297,7 @@ impl Api {
         token: &str,
         request: v1::SetTypingRequest,
     ) -> Result<(), Failure> {
-        self.messages()
+        self.messages_client()
             .set_typing(authorized(token, request))
             .await?;
         Ok(())
@@ -303,7 +309,7 @@ impl Api {
         request: v1::SetPreferenceRequest,
     ) -> Result<v1::Conversation, Failure> {
         Ok(self
-            .conversations()
+            .conversations_client()
             .set_preference(authorized(token, request))
             .await?
             .into_inner())
@@ -315,7 +321,7 @@ impl Api {
         request: v1::OpenDirectRequest,
     ) -> Result<v1::Conversation, Failure> {
         Ok(self
-            .conversations()
+            .conversations_client()
             .open_direct(authorized(token, request))
             .await?
             .into_inner())
@@ -326,23 +332,23 @@ impl Api {
         token: &str,
         request: v1::MarkReadRequest,
     ) -> Result<(), Failure> {
-        self.conversations()
+        self.conversations_client()
             .mark_read(authorized(token, request))
             .await?;
         Ok(())
     }
 
-    fn messages(&self) -> MessagesClient<Channel> {
+    fn messages_client(&self) -> MessagesClient<Channel> {
         MessagesClient::new(self.channel.clone())
     }
 
-    fn conversations(&self) -> ConversationsClient<Channel> {
+    fn conversations_client(&self) -> ConversationsClient<Channel> {
         ConversationsClient::new(self.channel.clone())
     }
 }
 
 impl Remote for Api {
-    async fn spaces(&self) -> Result<Vec<Workspace>, Failure> {
+    async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
         let listed = self.list_workspaces().await?;
         Ok(listed.iter().map(wire::workspace).collect())
     }
@@ -352,12 +358,12 @@ impl Remote for Api {
         workspace_id: &str,
         email: &str,
         password: &str,
-    ) -> Result<LetIn, Failure> {
+    ) -> Result<Access, Failure> {
         let opened = Api::sign_in(self, workspace_id, email, password).await?;
         let (Some(user), Some(workspace)) = (opened.user, opened.workspace) else {
             return Err(Failure::Incomplete("the sign-in answer"));
         };
-        Ok(LetIn {
+        Ok(Access {
             tokens: Tokens {
                 access_token: opened.access_token,
                 access_expires_at: moment(opened.access_expires_at_ms),
@@ -381,7 +387,7 @@ impl Remote for Api {
         Api::sign_out(self, token).await
     }
 
-    async fn events(
+    async fn event_stream(
         &self,
         token: &str,
         after_seq: u64,
@@ -410,7 +416,7 @@ impl Remote for Api {
         conversation_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<Brought, Failure> {
+    ) -> Result<FetchedPage, Failure> {
         let page = self
             .list_messages(
                 token,
@@ -421,7 +427,7 @@ impl Remote for Api {
                 },
             )
             .await?;
-        Ok(Brought {
+        Ok(FetchedPage {
             messages: page.messages.iter().map(wire::message).collect(),
             has_older: page.has_more,
             root: None,
@@ -434,7 +440,7 @@ impl Remote for Api {
         root_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<Brought, Failure> {
+    ) -> Result<FetchedPage, Failure> {
         let page = self
             .list_replies(
                 token,
@@ -445,15 +451,22 @@ impl Remote for Api {
                 },
             )
             .await?;
-        Ok(Brought {
+        Ok(FetchedPage {
             messages: page.replies.iter().map(wire::message).collect(),
             has_older: page.has_more,
             root: page.root.as_ref().map(wire::message),
         })
     }
 
-    async fn react(&self, token: &str, on: &str, emoji: &str, active: bool) -> Result<(), Failure> {
-        self.set_reaction(
+    async fn set_reaction(
+        &self,
+        token: &str,
+        on: &str,
+        emoji: &str,
+        active: bool,
+    ) -> Result<(), Failure> {
+        Api::set_reaction(
+            self,
             token,
             v1::SetReactionRequest {
                 message_id: on.to_owned(),
@@ -464,14 +477,15 @@ impl Remote for Api {
         .await
     }
 
-    async fn typing(
+    async fn set_typing(
         &self,
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         typing: bool,
     ) -> Result<(), Failure> {
-        self.set_typing(
+        Api::set_typing(
+            self,
             token,
             v1::SetTypingRequest {
                 conversation_id: conversation_id.to_owned(),
@@ -482,7 +496,7 @@ impl Remote for Api {
         .await
     }
 
-    async fn preference(
+    async fn set_preference(
         &self,
         token: &str,
         conversation_id: &str,
@@ -494,13 +508,14 @@ impl Remote for Api {
             preference: i32::from(wire::preference(preference)),
             value,
         };
-        self.set_preference(token, request)
+        Api::set_preference(self, token, request)
             .await
             .map(|from| wire::conversation(&from))
     }
 
-    async fn direct(&self, token: &str, partner_id: &str) -> Result<Conversation, Failure> {
-        self.open_direct(
+    async fn open_direct(&self, token: &str, partner_id: &str) -> Result<Conversation, Failure> {
+        Api::open_direct(
+            self,
             token,
             v1::OpenDirectRequest {
                 user_id: partner_id.to_owned(),
@@ -510,14 +525,15 @@ impl Remote for Api {
         .map(|from| wire::conversation(&from))
     }
 
-    async fn read(
+    async fn mark_read(
         &self,
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         up_to_seq: u64,
     ) -> Result<(), Failure> {
-        self.mark_read(
+        Api::mark_read(
+            self,
             token,
             v1::MarkReadRequest {
                 conversation_id: conversation_id.to_owned(),
@@ -547,13 +563,13 @@ impl From<Status> for Failure {
         let reason = spider_proto::failure::reason_of(&status);
         Self::TurnedDown {
             reason,
-            transient: again(&status, reason),
-            told: status.message().to_owned(),
+            transient: is_transient(&status, reason),
+            message: status.message().to_owned(),
         }
     }
 }
 
-fn again(status: &Status, reason: Option<Reason>) -> bool {
+fn is_transient(status: &Status, reason: Option<Reason>) -> bool {
     match status.code() {
         tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => true,
         // Out of breath is worth asking again — except when it is the address made to wait.
@@ -587,7 +603,7 @@ mod tests {
             .log("sat_\n", "general", 0, 1)
             .await
             .expect_err("a token that is not on the call opens nothing");
-        assert!(!failure.not_reached(), "{failure}");
+        assert!(!failure.server_not_reached(), "{failure}");
         assert_eq!(failure.reason(), Some(Reason::Unauthenticated));
     }
 
@@ -615,11 +631,11 @@ mod tests {
     fn only_what_the_client_made_itself_says_the_server_was_not_reached() {
         let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "no connection");
         let made = Failure::from(Status::from_error(Box::new(refused)));
-        assert!(made.not_reached());
+        assert!(made.server_not_reached());
         assert!(made.transient());
         let sent = turned_down(Code::ResourceExhausted, Reason::TooManyAttempts);
-        assert!(!sent.not_reached());
-        assert!(!Failure::Incomplete("user").not_reached());
+        assert!(!sent.server_not_reached());
+        assert!(!Failure::Incomplete("user").server_not_reached());
     }
 
     #[test]

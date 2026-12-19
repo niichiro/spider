@@ -62,7 +62,7 @@ fn said(id: &str, chat: &str, seq: u64, author: &str) -> Message {
         thread_root_id: None,
         author_id: author.into(),
         seq: Some(seq),
-        at: moment(1000 * seq as i64),
+        created_at: moment(1000 * seq as i64),
         text: format!("Message {id}"),
         edited: false,
         deleted: false,
@@ -87,7 +87,7 @@ fn reply(id: &str, chat: &str, root: &str, seq: u64, author: &str) -> Message {
 fn unsent(id: &str, chat: &str, at: u64) -> Message {
     let mut message = said(id, chat, 0, ME);
     message.seq = None;
-    message.at = moment(at as i64);
+    message.created_at = moment(at as i64);
     message
 }
 
@@ -102,7 +102,7 @@ fn loaded(store: &mut Store, chat: &str) {
                 member::put(db, &person(other))?;
             }
             conversation::put(db, &channel(chat))?;
-            conversation::set_window(db, chat, false)
+            conversation::mark_log_loaded(db, chat, false)
         })
         .expect("a chat is put");
 }
@@ -114,7 +114,7 @@ fn the_account_of_a_cache_is_written_once_and_keeps_its_place() {
         .write(|db| {
             account::ensure(db, "lena", "artek-lounge")?;
             account::set_stream_seq(db, 41)?;
-            account::set_open(db, Some("general"))?;
+            account::set_open_conversation(db, Some("general"))?;
             account::set_workspace_name(db, "Artek")
         })
         .expect("the account is noted");
@@ -178,7 +178,7 @@ fn what_a_chat_keeps_of_its_log_survives_what_the_server_tells_of_it_again() {
     loaded(&mut store, "general");
     store
         .write(|db| {
-            conversation::set_window(db, "general", true)?;
+            conversation::mark_log_loaded(db, "general", true)?;
             let mut told_again = channel("general");
             told_again.favorite = true;
             told_again.last_seq = 12;
@@ -295,7 +295,7 @@ fn the_queue_hands_out_the_oldest_first_and_skips_what_was_refused() {
         .expect("messages are put");
     fn next(store: &Store) -> Option<String> {
         store
-            .read(message::next_to_send)
+            .read(message::next_pending)
             .expect("the next one")
             .map(|message| message.id)
     }
@@ -303,7 +303,7 @@ fn the_queue_hands_out_the_oldest_first_and_skips_what_was_refused() {
     let mut taken = said("m9", "general", 9, ME);
     taken.recipients = OTHERS.iter().map(|other| (*other).to_owned()).collect();
     store
-        .write(|db| message::accept(db, &taken, "second"))
+        .write(|db| message::accept_message(db, &taken, "second"))
         .expect("the second is taken");
     assert_eq!(next(&store).as_deref(), Some("third"));
     let (log, _) = store
@@ -324,14 +324,14 @@ fn what_the_server_made_of_a_message_takes_the_place_of_what_waited_for_it() {
     let taken = said("m1", "general", 1, ME);
     assert_eq!(
         store
-            .write(|db| message::accept(db, &taken, "key-1"))
+            .write(|db| message::accept_message(db, &taken, "key-1"))
             .expect("taken"),
         Some("key-1".into())
     );
     // Brought again by the stream, nothing waits for it any more.
     assert_eq!(
         store
-            .write(|db| message::accept(db, &taken, "key-1"))
+            .write(|db| message::accept_message(db, &taken, "key-1"))
             .expect("taken again"),
         None
     );
@@ -359,10 +359,10 @@ fn a_refused_message_can_be_sent_again_or_taken_back() {
             changes.push(message::set_failed(db, "later", false)?);
             // What the server took cannot be refused, nor taken back.
             changes.push(message::set_failed(db, "kept", true)?);
-            changes.push(message::take_back(db, "kept")?);
-            changes.push(message::take_back(db, "gone")?);
-            changes.push(message::take_back(db, "gone")?);
-            changes.push(message::take_back(db, "nobody")?);
+            changes.push(message::discard_pending(db, "kept")?);
+            changes.push(message::discard_pending(db, "gone")?);
+            changes.push(message::discard_pending(db, "gone")?);
+            changes.push(message::discard_pending(db, "nobody")?);
             Ok(())
         })
         .expect("the changes are made");
@@ -514,11 +514,11 @@ fn the_edges_of_what_is_cached_tell_where_a_page_starts_and_ends() {
                 .read(|db| what(db, "general", thread))
                 .expect("the edge")
         };
-    assert_eq!(edge(message::oldest, None), Some(1));
-    assert_eq!(edge(message::newest, None), Some(4));
-    assert_eq!(edge(message::oldest, Some("m1")), Some(2));
-    assert_eq!(edge(message::newest, Some("m1")), Some(7));
-    assert_eq!(edge(message::newest, Some("nowhere")), None);
+    assert_eq!(edge(message::oldest_seq, None), Some(1));
+    assert_eq!(edge(message::newest_seq, None), Some(4));
+    assert_eq!(edge(message::oldest_seq, Some("m1")), Some(2));
+    assert_eq!(edge(message::newest_seq, Some("m1")), Some(7));
+    assert_eq!(edge(message::newest_seq, Some("nowhere")), None);
 }
 
 #[test]
@@ -598,7 +598,7 @@ fn clearing_a_log_keeps_what_is_on_its_way() {
         Some("r1".into())
     );
     store
-        .write(|db| message::forget_taken(db))
+        .write(|db| message::drop_accepted(db))
         .expect("forgotten");
     let (log, _) = store
         .read(|db| message::log(db, "general"))
@@ -612,12 +612,12 @@ fn a_mark_moves_forward_and_never_back() {
     loaded(&mut store, "general");
     store
         .write(|db| {
-            receipt::put(db, "general", "", "lena", 5)?;
-            receipt::put(db, "general", "", "lena", 3)
+            receipt::put_mark(db, "general", "", "lena", 5)?;
+            receipt::put_mark(db, "general", "", "lena", 3)
         })
         .expect("marks are put");
     let reads = store
-        .read(|db| receipt::of_chat(db, "general"))
+        .read(|db| receipt::marks_of_chat(db, "general"))
         .expect("the marks");
     assert_eq!(reads[""]["lena"], 5);
 }
@@ -628,10 +628,10 @@ fn a_mark_of_a_chat_the_cache_does_not_keep_is_not_kept() {
     // Said of by a server that lists more than it told of: no word of an
     // error, and nothing kept of it.
     store
-        .write(|db| receipt::put(db, "nowhere", "", "lena", 5))
+        .write(|db| receipt::put_mark(db, "nowhere", "", "lena", 5))
         .expect("the cache goes on");
     let reads = store
-        .read(|db| receipt::of_chat(db, "nowhere"))
+        .read(|db| receipt::marks_of_chat(db, "nowhere"))
         .expect("asked");
     assert!(reads.is_empty());
 }
@@ -645,7 +645,7 @@ fn how_far_my_message_got_is_read_off_the_marks_of_those_it_is_for() {
     store
         .write(|db| {
             message::put(db, &mine)?;
-            receipt::put(db, "general", "", "lena", 4)
+            receipt::put_mark(db, "general", "", "lena", 4)
         })
         .expect("a message of mine");
     fn read_by(store: &Store) -> Vec<String> {
@@ -661,11 +661,11 @@ fn how_far_my_message_got_is_read_off_the_marks_of_those_it_is_for() {
         "four is short of five"
     );
     store
-        .write(|db| receipt::put(db, "general", "", "lena", 5))
+        .write(|db| receipt::put_mark(db, "general", "", "lena", 5))
         .expect("Lena reads on");
     assert_eq!(read_by(&store), ["lena"]);
     store
-        .write(|db| receipt::put(db, "general", "", "timur", 9))
+        .write(|db| receipt::put_mark(db, "general", "", "timur", 9))
         .expect("Timur reads past it");
     assert_eq!(read_by(&store), ["lena", "timur"]);
 }
@@ -679,7 +679,7 @@ fn a_reply_is_read_by_the_marks_of_its_thread_not_of_its_chat() {
     store
         .write(|db| {
             message::put(db, &mine)?;
-            receipt::put(db, "general", "", "lena", 20)
+            receipt::put_mark(db, "general", "", "lena", 20)
         })
         .expect("a reply of mine");
     fn read_by(store: &Store) -> Vec<String> {
@@ -691,7 +691,7 @@ fn a_reply_is_read_by_the_marks_of_its_thread_not_of_its_chat() {
     }
     assert_eq!(read_by(&store), Vec::<String>::new());
     store
-        .write(|db| receipt::put(db, "general", "m1", "lena", 6))
+        .write(|db| receipt::put_mark(db, "general", "m1", "lena", 6))
         .expect("Lena reads the thread");
     assert_eq!(read_by(&store), ["lena"]);
 }
@@ -749,7 +749,7 @@ fn the_replies_of_a_thread_come_down_the_index_of_the_thread() {
 
 #[test]
 fn the_queue_comes_down_the_index_of_what_is_on_its_way() {
-    let steps = plan(&store(), &message::sql(message::NEXT_TO_SEND));
+    let steps = plan(&store(), &message::sql(message::NEXT_PENDING));
     assert!(
         steps
             .iter()

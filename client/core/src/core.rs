@@ -46,7 +46,7 @@ impl Password {
         Self(text)
     }
 
-    pub(crate) fn expose(&self) -> &str {
+    pub(crate) fn reveal(&self) -> &str {
         &self.0
     }
 }
@@ -130,12 +130,12 @@ pub enum Change {
     ConversationUpdated(Conversation),
     ConversationRemoved(String),
     /// The log as it stands: it takes the place of what was shown.
-    Opened(Box<Log>),
+    LogOpened(Box<Log>),
     LogChanged {
         upserted: Vec<Message>,
         removed: Vec<String>,
     },
-    Prepended(Box<Page>),
+    LogPrepended(Box<Page>),
     ThreadOpened(Box<Thread>),
     ThreadChanged {
         upserted: Vec<Message>,
@@ -148,7 +148,7 @@ pub enum Change {
         members: Vec<Member>,
     },
     /// The core can go no further; the client has to be started again.
-    Failed(String),
+    CoreFailed(String),
 }
 
 pub const PAGE: usize = 30;

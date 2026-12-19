@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::cache::{code, count, flag, whole};
+use crate::cache::{count, to_bool, to_db_bool, whole};
 use crate::model::{Message, moment, set_reaction};
 
 use super::{conversation, receipt};
@@ -22,7 +22,7 @@ pub(crate) fn log(
         conversation_id,
     )?;
     messages.extend(pending(conn, conversation_id, None)?);
-    read_by(conn, &mut messages)?;
+    fill_read_by(conn, &mut messages)?;
     let has_older = conversation::has_older(conn, conversation_id)?;
     Ok((messages, has_older))
 }
@@ -31,13 +31,13 @@ pub(crate) fn replies(
     conn: &Connection,
     root_id: &str,
 ) -> rusqlite::Result<Option<(Vec<Message>, bool)>> {
-    let Some(conversation_id) = chat_of(conn, root_id)? else {
+    let Some(conversation_id) = conversation_of(conn, root_id)? else {
         return Ok(None);
     };
     let mut messages = accepted(conn, "thread_root_id = ?1", root_id)?;
     messages.extend(pending(conn, &conversation_id, Some(root_id))?);
-    read_by(conn, &mut messages)?;
-    let has_older = flag(column(
+    fill_read_by(conn, &mut messages)?;
+    let has_older = to_bool(int_column(
         conn,
         root_id,
         "SELECT has_older_replies FROM message WHERE id = ?1",
@@ -56,7 +56,7 @@ pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Messag
     else {
         return Ok(None);
     };
-    read_by(conn, std::slice::from_mut(&mut message))?;
+    fill_read_by(conn, std::slice::from_mut(&mut message))?;
     Ok(Some(message))
 }
 
@@ -92,9 +92,9 @@ fn upsert(conn: &Connection, message: &Message, gate: &str) -> rusqlite::Result<
             message.seq.map(|seq| seq as i64),
             message.thread_root_id,
             message.author_id,
-            message.at.as_millisecond(),
-            code(message.edited),
-            code(message.deleted),
+            message.created_at.as_millisecond(),
+            to_db_bool(message.edited),
+            to_db_bool(message.deleted),
             message.text,
             message.reply_count,
             packed(&message.reply_authors),
@@ -102,7 +102,7 @@ fn upsert(conn: &Connection, message: &Message, gate: &str) -> rusqlite::Result<
             message.unread_replies,
             packed(&message.recipients),
             packed(&message.reactions),
-            code(message.failed),
+            to_db_bool(message.failed),
         ],
     )
 }
@@ -136,7 +136,7 @@ pub(crate) fn update_message(conn: &Connection, message: &Message) -> rusqlite::
     )? > 0)
 }
 
-pub(crate) fn accept(
+pub(crate) fn accept_message(
     conn: &Connection,
     message: &Message,
     sent_as: &str,
@@ -155,18 +155,18 @@ pub(crate) fn accept(
     Ok(waited)
 }
 
-pub(crate) fn next_to_send(conn: &Connection) -> rusqlite::Result<Option<Message>> {
-    conn.query_row(&sql(NEXT_TO_SEND), [], of_row).optional()
+pub(crate) fn next_pending(conn: &Connection) -> rusqlite::Result<Option<Message>> {
+    conn.query_row(&sql(NEXT_PENDING), [], of_row).optional()
 }
 
 pub(crate) fn set_failed(conn: &Connection, id: &str, failed: bool) -> rusqlite::Result<bool> {
     Ok(conn.execute(
         "UPDATE message SET failed = ?2 WHERE id = ?1 AND seq IS NULL",
-        params![id, code(failed)],
+        params![id, to_db_bool(failed)],
     )? > 0)
 }
 
-pub(crate) fn take_back(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+pub(crate) fn discard_pending(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM message WHERE id = ?1 AND seq IS NULL", [id])? > 0)
 }
 
@@ -198,20 +198,20 @@ pub(crate) fn react(
     Ok(Some(message))
 }
 
-pub(crate) fn oldest(
+pub(crate) fn oldest_seq(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
 ) -> rusqlite::Result<Option<u64>> {
-    edge(conn, "MIN(seq)", conversation_id, thread_root_id)
+    edge_seq(conn, "MIN(seq)", conversation_id, thread_root_id)
 }
 
-pub(crate) fn newest(
+pub(crate) fn newest_seq(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
 ) -> rusqlite::Result<Option<u64>> {
-    edge(conn, "MAX(seq)", conversation_id, thread_root_id)
+    edge_seq(conn, "MAX(seq)", conversation_id, thread_root_id)
 }
 
 pub(crate) fn clear_log(conn: &Connection, conversation_id: &str) -> rusqlite::Result<()> {
@@ -232,12 +232,12 @@ pub(crate) fn clear_replies(conn: &Connection, root_id: &str) -> rusqlite::Resul
 }
 
 pub(crate) fn replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::Result<bool> {
-    column(
+    int_column(
         conn,
         root_id,
         "SELECT replies_loaded FROM message WHERE id = ?1",
     )
-    .map(flag)
+    .map(to_bool)
 }
 
 pub(crate) fn set_replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::Result<()> {
@@ -249,7 +249,7 @@ pub(crate) fn set_replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::
 }
 
 /// The member's own messages there, as they stand, oldest first.
-pub(crate) fn own_in(
+pub(crate) fn own_messages(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
@@ -262,7 +262,7 @@ pub(crate) fn own_in(
     let mut own: Vec<Message> = stmt
         .query_map(params![conversation_id, thread_root_id, me], of_row)?
         .collect::<Result<_, _>>()?;
-    read_by(conn, &mut own)?;
+    fill_read_by(conn, &mut own)?;
     Ok(own)
 }
 
@@ -273,12 +273,12 @@ pub(crate) fn set_has_older_replies(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE message SET has_older_replies = ?2 WHERE id = ?1",
-        params![root_id, code(has_older)],
+        params![root_id, to_db_bool(has_older)],
     )?;
     Ok(())
 }
 
-pub(crate) fn forget_taken(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn drop_accepted(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM message WHERE seq IS NOT NULL", [])?;
     Ok(())
 }
@@ -342,7 +342,7 @@ pub(super) const ACCEPTED: &str =
 pub(super) const PENDING: &str = "SELECT {COLUMNS} FROM message
      WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND seq IS NULL
      ORDER BY created_ms, rowid";
-pub(super) const NEXT_TO_SEND: &str = "SELECT {COLUMNS} FROM message
+pub(super) const NEXT_PENDING: &str = "SELECT {COLUMNS} FROM message
      WHERE seq IS NULL AND failed = 0
      ORDER BY created_ms, rowid LIMIT 1";
 
@@ -368,7 +368,7 @@ fn pending(
     Ok(messages)
 }
 
-fn edge(
+fn edge_seq(
     conn: &Connection,
     what: &str,
     conversation_id: &str,
@@ -385,7 +385,7 @@ fn edge(
     .map(|edge| edge.map(whole))
 }
 
-fn chat_of(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<String>> {
+fn conversation_of(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT conversation_id FROM message WHERE id = ?1",
         [message_id],
@@ -394,19 +394,19 @@ fn chat_of(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<Strin
     .optional()
 }
 
-fn column(conn: &Connection, key: &str, sql: &str) -> rusqlite::Result<i64> {
+fn int_column(conn: &Connection, key: &str, sql: &str) -> rusqlite::Result<i64> {
     conn.query_row(sql, [key], |row| row.get(0))
 }
 
 /// All of them are of one chat.
-fn read_by(conn: &Connection, messages: &mut [Message]) -> rusqlite::Result<()> {
+fn fill_read_by(conn: &Connection, messages: &mut [Message]) -> rusqlite::Result<()> {
     if !messages
         .iter()
         .any(|message| !message.recipients.is_empty())
     {
         return Ok(());
     }
-    let reads = receipt::of_chat(conn, &messages[0].conversation_id)?;
+    let reads = receipt::marks_of_chat(conn, &messages[0].conversation_id)?;
     for message in messages {
         let thread = message.thread_root_id.clone().unwrap_or_default();
         let seq = message.seq.unwrap_or(0);
@@ -433,10 +433,10 @@ fn of_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         thread_root_id: row.get("thread_root_id")?,
         author_id: row.get("author_id")?,
         seq: row.get::<_, Option<i64>>("seq")?.map(whole),
-        at: moment(row.get("created_ms")?),
+        created_at: moment(row.get("created_ms")?),
         text: row.get("text")?,
-        edited: flag(row.get("edited")?),
-        deleted: flag(row.get("deleted")?),
+        edited: to_bool(row.get("edited")?),
+        deleted: to_bool(row.get("deleted")?),
         reactions: unpacked(&row.get::<_, String>("reactions")?),
         reply_count: count(row.get("reply_count")?),
         reply_authors: unpacked(&row.get::<_, String>("reply_authors")?),
@@ -444,7 +444,7 @@ fn of_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         unread_replies: count(row.get("unread_replies")?),
         recipients: unpacked(&row.get::<_, String>("recipients")?),
         read_by: Vec::new(),
-        failed: flag(row.get("failed")?),
+        failed: to_bool(row.get("failed")?),
     })
 }
 

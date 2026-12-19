@@ -38,7 +38,7 @@ pub(crate) trait Cache {
 
     fn set_stream_seq(&self, seq: u64) -> Result<(), Error>;
 
-    fn set_open(&self, conversation_id: Option<&str>) -> Result<(), Error>;
+    fn set_open_conversation(&self, conversation_id: Option<&str>) -> Result<(), Error>;
 
     fn set_workspace_name(&self, name: &str) -> Result<(), Error>;
 
@@ -58,7 +58,7 @@ pub(crate) trait Cache {
     /// `false` of a chat the cache does not know yet.
     fn log_loaded(&self, id: &str) -> Result<bool, Error>;
 
-    fn set_log_window(&self, id: &str, has_older: bool) -> Result<(), Error>;
+    fn mark_log_loaded(&self, id: &str, has_older: bool) -> Result<(), Error>;
 
     fn set_has_older(&self, id: &str, has_older: bool) -> Result<(), Error>;
 
@@ -96,16 +96,16 @@ pub(crate) trait Cache {
 
     /// The one that waited under `sent_as` is replaced by this one; its id is told for the UI to let go of.
     /// `None` when nothing waited.
-    fn accept(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error>;
+    fn accept_message(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error>;
 
     /// The oldest that is on its way and was not refused.
-    fn next_to_send(&self) -> Result<Option<Message>, Error>;
+    fn next_pending(&self) -> Result<Option<Message>, Error>;
 
     /// `false` when the server took it already.
     fn set_failed(&self, id: &str, failed: bool) -> Result<bool, Error>;
 
     /// `false` when the server took it already.
-    fn take_back(&self, id: &str) -> Result<bool, Error>;
+    fn discard_pending(&self, id: &str) -> Result<bool, Error>;
 
     /// The message as it stands now; `None` when the cache does not hold it.
     fn set_deleted(&self, id: &str) -> Result<Option<Message>, Error>;
@@ -119,13 +119,13 @@ pub(crate) trait Cache {
         active: bool,
     ) -> Result<Option<Message>, Error>;
 
-    fn oldest(
+    fn oldest_seq(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error>;
 
-    fn newest(
+    fn newest_seq(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
@@ -141,7 +141,7 @@ pub(crate) trait Cache {
     fn set_replies_loaded(&self, root_id: &str) -> Result<(), Error>;
 
     /// The member's own messages there, as they stand: the ones whose fate the marks of the others decide.
-    fn own_in(
+    fn own_messages(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
@@ -151,10 +151,10 @@ pub(crate) trait Cache {
     fn set_has_older_replies(&self, root_id: &str, has_older: bool) -> Result<(), Error>;
 
     /// Everything the server sent goes; what is still on its way stays.
-    fn forget_taken(&self) -> Result<(), Error>;
+    fn drop_accepted(&self) -> Result<(), Error>;
 
     /// A mark never moves back; of a chat the cache does not keep, nothing is kept.
-    fn keep_mark(
+    fn keep_read_mark(
         &self,
         conversation_id: &str,
         thread_root_id: &str,
@@ -162,10 +162,10 @@ pub(crate) trait Cache {
         up_to_seq: u64,
     ) -> Result<(), Error>;
 
-    fn forget_marks(&self) -> Result<(), Error>;
+    fn drop_read_marks(&self) -> Result<(), Error>;
 
     /// Does all of `work` against the cache, or none of it.
-    fn together<R>(
+    fn in_transaction<R>(
         &mut self,
         work: impl FnOnce(&dyn Cache) -> Result<R, Error>,
     ) -> Result<R, Error>
@@ -249,8 +249,8 @@ impl Cache for Store {
         Ok(account::set_stream_seq(&self.conn, seq)?)
     }
 
-    fn set_open(&self, conversation_id: Option<&str>) -> Result<(), Error> {
-        Ok(account::set_open(&self.conn, conversation_id)?)
+    fn set_open_conversation(&self, conversation_id: Option<&str>) -> Result<(), Error> {
+        Ok(account::set_open_conversation(&self.conn, conversation_id)?)
     }
 
     fn set_workspace_name(&self, name: &str) -> Result<(), Error> {
@@ -281,8 +281,8 @@ impl Cache for Store {
         Ok(conversation::is_loaded(&self.conn, id)?)
     }
 
-    fn set_log_window(&self, id: &str, has_older: bool) -> Result<(), Error> {
-        Ok(conversation::set_window(&self.conn, id, has_older)?)
+    fn mark_log_loaded(&self, id: &str, has_older: bool) -> Result<(), Error> {
+        Ok(conversation::mark_log_loaded(&self.conn, id, has_older)?)
     }
 
     fn set_has_older(&self, id: &str, has_older: bool) -> Result<(), Error> {
@@ -337,20 +337,20 @@ impl Cache for Store {
         Ok(message::update_message(&self.conn, message)?)
     }
 
-    fn accept(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error> {
-        Ok(message::accept(&self.conn, message, sent_as)?)
+    fn accept_message(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error> {
+        Ok(message::accept_message(&self.conn, message, sent_as)?)
     }
 
-    fn next_to_send(&self) -> Result<Option<Message>, Error> {
-        Ok(message::next_to_send(&self.conn)?)
+    fn next_pending(&self) -> Result<Option<Message>, Error> {
+        Ok(message::next_pending(&self.conn)?)
     }
 
     fn set_failed(&self, id: &str, failed: bool) -> Result<bool, Error> {
         Ok(message::set_failed(&self.conn, id, failed)?)
     }
 
-    fn take_back(&self, id: &str) -> Result<bool, Error> {
-        Ok(message::take_back(&self.conn, id)?)
+    fn discard_pending(&self, id: &str) -> Result<bool, Error> {
+        Ok(message::discard_pending(&self.conn, id)?)
     }
 
     fn set_deleted(&self, id: &str) -> Result<Option<Message>, Error> {
@@ -367,24 +367,24 @@ impl Cache for Store {
         Ok(message::react(&self.conn, id, emoji, member, active)?)
     }
 
-    fn oldest(
+    fn oldest_seq(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error> {
-        Ok(message::oldest(
+        Ok(message::oldest_seq(
             &self.conn,
             conversation_id,
             thread_root_id,
         )?)
     }
 
-    fn newest(
+    fn newest_seq(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error> {
-        Ok(message::newest(
+        Ok(message::newest_seq(
             &self.conn,
             conversation_id,
             thread_root_id,
@@ -407,13 +407,13 @@ impl Cache for Store {
         Ok(message::set_replies_loaded(&self.conn, root_id)?)
     }
 
-    fn own_in(
+    fn own_messages(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         me: &str,
     ) -> Result<Vec<Message>, Error> {
-        Ok(message::own_in(
+        Ok(message::own_messages(
             &self.conn,
             conversation_id,
             thread_root_id,
@@ -427,18 +427,18 @@ impl Cache for Store {
         )?)
     }
 
-    fn forget_taken(&self) -> Result<(), Error> {
-        Ok(message::forget_taken(&self.conn)?)
+    fn drop_accepted(&self) -> Result<(), Error> {
+        Ok(message::drop_accepted(&self.conn)?)
     }
 
-    fn keep_mark(
+    fn keep_read_mark(
         &self,
         conversation_id: &str,
         thread_root_id: &str,
         member_id: &str,
         up_to_seq: u64,
     ) -> Result<(), Error> {
-        Ok(receipt::put(
+        Ok(receipt::put_mark(
             &self.conn,
             conversation_id,
             thread_root_id,
@@ -447,12 +447,12 @@ impl Cache for Store {
         )?)
     }
 
-    fn forget_marks(&self) -> Result<(), Error> {
-        Ok(receipt::clear(&self.conn)?)
+    fn drop_read_marks(&self) -> Result<(), Error> {
+        Ok(receipt::clear_marks(&self.conn)?)
     }
 
     // Opened on the connection itself, so that `work` goes through this cache inside it.
-    fn together<R>(
+    fn in_transaction<R>(
         &mut self,
         work: impl FnOnce(&dyn Cache) -> Result<R, Error>,
     ) -> Result<R, Error> {
@@ -471,10 +471,10 @@ pub(super) fn count(value: i64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-pub(super) fn flag(value: i64) -> bool {
+pub(super) fn to_bool(value: i64) -> bool {
     value != 0
 }
 
-pub(super) fn code(value: bool) -> i64 {
+pub(super) fn to_db_bool(value: bool) -> i64 {
     i64::from(value)
 }

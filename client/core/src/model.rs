@@ -40,7 +40,7 @@ pub struct Member {
 
 impl Member {
     /// By their id alone, as a cache made anew knows them.
-    pub(crate) fn by_id(id: &str) -> Self {
+    pub(crate) fn placeholder(id: &str) -> Self {
         Self {
             id: id.to_owned(),
             name: String::new(),
@@ -167,7 +167,7 @@ pub struct Message {
     /// taken it.
     pub seq: Option<u64>,
     /// When the server took it; for one on its way, when it was written.
-    pub at: Timestamp,
+    pub created_at: Timestamp,
     /// Markdown source.
     pub text: String,
     pub edited: bool,
@@ -194,7 +194,7 @@ impl Message {
         conversation_id: &str,
         thread_root_id: Option<String>,
         author: &str,
-        at: Timestamp,
+        created_at: Timestamp,
         text: String,
     ) -> Self {
         Self {
@@ -203,7 +203,7 @@ impl Message {
             thread_root_id,
             author_id: author.into(),
             seq: None,
-            at,
+            created_at,
             text,
             edited: false,
             deleted: false,
@@ -287,7 +287,7 @@ mod tests {
             thread_root_id: None,
             author_id: "lena".into(),
             seq: None,
-            at: Timestamp::UNIX_EPOCH,
+            created_at: Timestamp::UNIX_EPOCH,
             text: "Hello".into(),
             edited: false,
             deleted: false,

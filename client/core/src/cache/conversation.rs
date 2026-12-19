@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::cache::{code, count, flag, whole};
+use crate::cache::{count, to_bool, to_db_bool, whole};
 use crate::model::{Conversation, ConversationKind};
 
 const COLUMNS: &str = "id, kind, name, topic, partner_id, is_private, last_seq, last_message_ms, \
@@ -58,11 +58,11 @@ pub(crate) fn put(conn: &Connection, conversation: &Conversation) -> rusqlite::R
             conversation.name,
             conversation.topic,
             conversation.partner_id,
-            code(conversation.is_private),
+            to_db_bool(conversation.is_private),
             conversation.last_seq as i64,
             conversation.last_message_at.map(|at| at.as_millisecond()),
-            code(conversation.favorite),
-            code(conversation.muted),
+            to_db_bool(conversation.favorite),
+            to_db_bool(conversation.muted),
             conversation.last_read_seq as i64,
             conversation.unread,
             conversation.mentions,
@@ -112,13 +112,17 @@ pub(crate) fn is_loaded(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
         |row| row.get::<_, i64>(0),
     )
     .optional()
-    .map(|kept| kept.is_some_and(flag))
+    .map(|kept| kept.is_some_and(to_bool))
 }
 
-pub(crate) fn set_window(conn: &Connection, id: &str, has_older: bool) -> rusqlite::Result<()> {
+pub(crate) fn mark_log_loaded(
+    conn: &Connection,
+    id: &str,
+    has_older: bool,
+) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE conversation SET tail_loaded = 1, has_older = ?2 WHERE id = ?1",
-        params![id, code(has_older)],
+        params![id, to_db_bool(has_older)],
     )?;
     Ok(())
 }
@@ -126,7 +130,7 @@ pub(crate) fn set_window(conn: &Connection, id: &str, has_older: bool) -> rusqli
 pub(crate) fn set_has_older(conn: &Connection, id: &str, has_older: bool) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE conversation SET has_older = ?2 WHERE id = ?1",
-        params![id, code(has_older)],
+        params![id, to_db_bool(has_older)],
     )?;
     Ok(())
 }
@@ -138,7 +142,7 @@ pub(crate) fn has_older(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
         |row| row.get::<_, i64>(0),
     )
     .optional()
-    .map(|kept| kept.is_some_and(flag))
+    .map(|kept| kept.is_some_and(to_bool))
 }
 
 pub(crate) fn unload_all(conn: &Connection) -> rusqlite::Result<()> {
@@ -164,12 +168,12 @@ fn conversation_of(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         name: row.get("name")?,
         topic: row.get("topic")?,
         partner_id: row.get("partner_id")?,
-        is_private: flag(row.get("is_private")?),
+        is_private: to_bool(row.get("is_private")?),
         last_seq: whole(row.get("last_seq")?),
         last_message_at: last_message_ms.map(crate::model::moment),
         member_ids: Vec::new(),
-        favorite: flag(row.get("favorite")?),
-        muted: flag(row.get("muted")?),
+        favorite: to_bool(row.get("favorite")?),
+        muted: to_bool(row.get("muted")?),
         last_read_seq: whole(row.get("last_read_seq")?),
         unread: count(row.get("unread")?),
         mentions: count(row.get("mentions")?),

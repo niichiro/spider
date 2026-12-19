@@ -135,7 +135,7 @@ grpcurl -plaintext -H "authorization: Bearer <access_token>" \
 | --- | --- | --- |
 | `proto/` | `spider-proto` | контракт `proto/spider/v1`: `Auth`, `Users`, `Conversations`, `Messages`, `Events` |
 | `server/` | `spider-server` | `app.rs` (сборка, запуск, актёры мок-мира), `grpc.rs` (сервисы), `auth.rs` (пароли argon2id, сессии, слой авторизации), `mock/` (мир, заготовленные данные), HTTP на том же порту |
-| `client/core/` | `spider-core` | всё, что не UI: `core.rs` (порт `Core` для UI), `remote.rs` (порт `Remote` для сервера и gRPC-клиент: токены, поток), `cache.rs` и `cache/` (порт `Cache` для кэша, SQLite), `engine.rs` (логика и цикл ядра), `sync.rs`, `session.rs`, `paths.rs`, `model.rs` |
+| `client/core/` | `spider-core` | всё, что не UI: `core.rs` (порт `Core` для UI), `remote.rs` (порт `Remote` для сервера и gRPC-клиент: токены, поток), `cache.rs` и `cache/` (порт `Cache` для кэша, SQLite), `engine.rs` (логика и цикл ядра), `events.rs`, `session.rs`, `paths.rs`, `model.rs` |
 | `client/` | `spider` | `ui/` (Slint), `src/app.rs` (проводка и контроллер), `src/presenter.rs`, `src/mentions.rs`, `examples/screenshots/` |
 
 ### Два потока и два канала
@@ -151,7 +151,7 @@ grpcurl -plaintext -H "authorization: Bearer <access_token>" \
 ```
 
 - **UI → ядро:** `Command` (`SignIn`, `OpenConversation`, `Send`, `SetReaction`, `Reading`, `Typing`…) уходит через `Core::ask`. UI никогда не ждёт ядра.
-- **Ядро → UI:** каждое `Change` (`SignedIn`, `ConversationList`, `Opened`, `LogChanged`, `Typing`, `Connectivity`…) ядро отдаёт колбэку `tell`, а клиент кладёт его в очередь цикла событий — **одно изменение, один оборот цикла**. На потоке UI нет ни циклов, ни ожиданий: окно отвечает, сколько бы ядро ни рассказывало. Ядро, которое не может продолжать, говорит об этом один раз (`Failed`) — клиент просит перезапустить себя.
+- **Ядро → UI:** каждое `Change` (`SignedIn`, `ConversationList`, `LogOpened`, `LogChanged`, `Typing`, `Connectivity`…) ядро отдаёт колбэку `tell`, а клиент кладёт его в очередь цикла событий — **одно изменение, один оборот цикла**. На потоке UI нет ни циклов, ни ожиданий: окно отвечает, сколько бы ядро ни рассказывало. Ядро, которое не может продолжать, говорит об этом один раз (`CoreFailed`) — клиент просит перезапустить себя.
 - Компоненты `.slint` не меняют данные сами — только объявляют о намерении через `Actions`. Все изменения приходят через `AppData`: модели передаются в глобальные объекты один раз и обновляются на месте, построчно.
 
 | Файл | Назначение |
@@ -160,7 +160,7 @@ grpcurl -plaintext -H "authorization: Bearer <access_token>" \
 | `client/core/src/remote.rs` | `Remote` — сервер на доменных типах (`Failure`, `Reason`) и его реализация: gRPC-клиент, обновление токена, поток событий, классификация ошибок |
 | `client/core/src/cache.rs`, `cache/` | `Cache` — кэш аккаунта и его реализация: схема SQLite, миграции, запросы по таблицам (журнал, треды, очередь отправки, отметки) |
 | `client/core/src/engine.rs` | движок: цикл (`run`) и корень композиции (`start`, `Engine::new`) — просыпается по команде, событию потока или таймеру; сессия (вход, выход, токены и единственный путь к серверу); задача потока событий; команды UI (открыть чат и тред, отправить, поставить реакцию, отметить прочитанным, подгрузить страницу); то, что показывается UI (журнал, тред, печать) |
-| `client/core/src/sync.rs` | применение событий к кэшу, одна транзакция на пачку вместе с позицией потока |
+| `client/core/src/events.rs` | применение событий к кэшу, одна транзакция на пачку вместе с позицией потока |
 | `client/core/src/view.rs`, `link.rs` | что открыто, кто печатает, что читается; как ядро стоит с сервером (одно перечисление `Standing`) и пауза перед повтором |
 | `client/core/src/session.rs`, `paths.rs` | `session.json`; правило папки `data/` |
 | `client/core/src/model.rs` | доменные типы (`Workspace`, `Member`, `Conversation`, `Message`, `Reaction`) без Slint |
@@ -183,8 +183,8 @@ client/src ──► trait Core { ask(Command) } ◄── engine ──► trai
 ```
 
 - **`Core`** — ядро в глазах UI (`core.rs`): `ask(Command)`, спросить и не ждать. UI держит `Box<dyn Core>` и не видит ни каналов ядра, ни `Api`.
-- **`Remote`** — сервер (`remote.rs`). Вызовы говорят на доменных типах (`model.rs`); запросы proto собираются, а ответы разбираются там же. События потока остаются `v1::EventEnvelope` — их применяет `sync.rs`.
-- **`Cache`** — кэш аккаунта (`cache.rs`): метод на каждую операцию, `together` делает несколько операций одной транзакцией. SQLite — только в `cache.rs` и `cache/`.
+- **`Remote`** — сервер (`remote.rs`). Вызовы говорят на доменных типах (`model.rs`); запросы proto собираются, а ответы разбираются там же. События потока остаются `v1::EventEnvelope` — их применяет `events.rs`.
+- **`Cache`** — кэш аккаунта (`cache.rs`): метод на каждую операцию, `in_transaction` делает несколько операций одной транзакцией. SQLite — только в `cache.rs` и `cache/`.
 - `engine.rs` — корень композиции: единственное место в ядре, знающее `Api` и `Store`. Там движок собирается (`Engine::new`) и запускается (`start`).
 
 У `Remote` и `Cache` диспетчеризация статическая (`Engine<R: Remote, C: Cache>`), у `Core` — объект трейта. Ошибки портов не носят типов адаптеров: `Failure` — «сервер не доехал», «сервер отказал» (с `Reason` и признаком `transient`), «ответ неполный», «сессия кончилась»; `tonic::Status` разбирается в `remote.rs`, `rusqlite::Error` и ошибки транспорта лежат внутри как источник.

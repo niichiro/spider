@@ -46,7 +46,7 @@ impl Standing {
 pub(crate) struct ServerLink {
     standing: Standing,
     /// What the UI heard last.
-    told: ConnectivityStatus,
+    last_told: ConnectivityStatus,
     backoff: Backoff,
 }
 
@@ -57,7 +57,7 @@ impl Default for ServerLink {
             standing: Standing::Offline {
                 retry_at: Instant::now(),
             },
-            told: ConnectivityStatus::Offline,
+            last_told: ConnectivityStatus::Offline,
             backoff: Backoff::default(),
         }
     }
@@ -67,7 +67,7 @@ impl ServerLink {
     /// Says how long the wait is.
     pub(crate) fn went_offline(&mut self, emit: Tell<'_>) -> Duration {
         let wait = self.backoff.next();
-        self.became(
+        self.transition_to(
             Standing::Offline {
                 retry_at: Instant::now() + wait,
             },
@@ -77,16 +77,16 @@ impl ServerLink {
     }
 
     pub(crate) fn checking(&mut self, emit: Tell<'_>) {
-        self.became(Standing::Checking, emit);
+        self.transition_to(Standing::Checking, emit);
     }
 
     pub(crate) fn signed_in(&mut self, emit: Tell<'_>) {
         self.backoff.reset();
-        self.became(Standing::SignedIn, emit);
+        self.transition_to(Standing::SignedIn, emit);
     }
 
     pub(crate) fn opening_stream(&mut self, task: AbortHandle, emit: Tell<'_>) {
-        self.became(Standing::OpeningStream { task }, emit);
+        self.transition_to(Standing::OpeningStream { task }, emit);
     }
 
     pub(crate) fn stream_opened(&mut self, emit: Tell<'_>) {
@@ -98,7 +98,7 @@ impl ServerLink {
                 in_step: false,
             };
         }
-        self.said(ConnectivityStatus::Online, emit);
+        self.tell_connectivity(ConnectivityStatus::Online, emit);
     }
 
     pub(crate) fn brought_in_step(&mut self) {
@@ -142,18 +142,18 @@ impl ServerLink {
         matches!(self.standing, Standing::Streaming { in_step: true, .. })
     }
 
-    fn became(&mut self, next: Standing, emit: Tell<'_>) {
+    fn transition_to(&mut self, next: Standing, emit: Tell<'_>) {
         if let Some(task) = self.standing.task() {
             task.abort();
         }
-        self.said(next.connectivity(), emit);
+        self.tell_connectivity(next.connectivity(), emit);
         self.standing = next;
     }
 
-    fn said(&mut self, told: ConnectivityStatus, emit: Tell<'_>) {
-        if self.told != told {
-            self.told = told;
-            emit(Change::Connectivity(told));
+    fn tell_connectivity(&mut self, status: ConnectivityStatus, emit: Tell<'_>) {
+        if self.last_told != status {
+            self.last_told = status;
+            emit(Change::Connectivity(status));
         }
     }
 }
@@ -163,7 +163,7 @@ const LONGEST: Duration = Duration::from_secs(30);
 /// Half a second, twice as long each time, up to [`LONGEST`].
 pub(crate) struct Backoff(ExponentialBackoff);
 
-fn made() -> ExponentialBackoff {
+fn new_backoff() -> ExponentialBackoff {
     ExponentialBuilder::new()
         .with_min_delay(Duration::from_millis(500))
         .with_max_delay(LONGEST)
@@ -179,13 +179,13 @@ impl Backoff {
     }
 
     pub fn reset(&mut self) {
-        self.0 = made();
+        self.0 = new_backoff();
     }
 }
 
 impl Default for Backoff {
     fn default() -> Self {
-        Self(made())
+        Self(new_backoff())
     }
 }
 

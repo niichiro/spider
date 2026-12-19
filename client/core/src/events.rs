@@ -22,10 +22,10 @@ pub(crate) struct Touched {
     pub thread: Vec<Message>,
     pub thread_gone: Vec<String>,
     /// The stream brought the client in step: a snapshot came, or a replay ended.
-    pub synced: bool,
+    pub in_step: bool,
     /// Who is typing where, until when, in milliseconds since the Unix epoch.
     pub typing: Vec<(ChatOrThread, String, i64)>,
-    pub fresh: Vec<ChatOrThread>,
+    pub new_messages: Vec<ChatOrThread>,
 }
 
 /// Of a row touched again before it is told of, the last is what stands.
@@ -47,7 +47,7 @@ pub(crate) fn apply(
 ) -> Result<Flow, Error> {
     match envelope.event.as_ref() {
         Some(Event::Ready(snapshot)) => ready(cache, snapshot, changes, touched)?,
-        Some(Event::CaughtUp(_)) => touched.synced = true,
+        Some(Event::CaughtUp(_)) => touched.in_step = true,
         Some(Event::ResyncRequired(_)) => return Ok(Flow::StartOver),
         Some(Event::MessageNew(new)) => message_new(view, me, cache, new, touched)?,
         Some(Event::MessageUpdated(updated)) => message_updated(view, me, cache, updated, touched)?,
@@ -120,9 +120,9 @@ fn ready(
     {
         cache.set_workspace_name(&workspace.name)?;
     }
-    cache.forget_marks()?;
+    cache.drop_read_marks()?;
     for mark in &ready.receipts {
-        cache.keep_mark(
+        cache.keep_read_mark(
             &mark.conversation_id,
             &mark.thread_root_id,
             &mark.member_id,
@@ -131,7 +131,7 @@ fn ready(
     }
     changes.push(Change::MemberList(members));
     changes.push(Change::ConversationList(conversations));
-    touched.synced = true;
+    touched.in_step = true;
     Ok(())
 }
 
@@ -171,11 +171,11 @@ fn message_new(
             };
             gone.push(waited.id.clone());
         }
-        cache.accept(&row, &from.client_message_id)?;
+        cache.accept_message(&row, &from.client_message_id)?;
     }
     show_if_open(view, &row, touched);
     if row.author_id != me {
-        touched.fresh.push(ChatOrThread {
+        touched.new_messages.push(ChatOrThread {
             conversation_id: row.conversation_id.clone(),
             thread_root_id: row.thread_root_id.clone(),
         });
@@ -217,7 +217,7 @@ fn read_receipt(
     mark: &v1::ReadReceiptEvent,
     touched: &mut Touched,
 ) -> Result<(), Error> {
-    cache.keep_mark(
+    cache.keep_read_mark(
         &mark.conversation_id,
         &mark.thread_root_id,
         &mark.member_id,
@@ -232,7 +232,7 @@ fn read_receipt(
     else {
         return Ok(());
     };
-    let own = cache.own_in(&place.conversation_id, place.thread_root_id.as_deref(), me)?;
+    let own = cache.own_messages(&place.conversation_id, place.thread_root_id.as_deref(), me)?;
     let shown = if place.thread_root_id.is_some() {
         &mut touched.thread
     } else {

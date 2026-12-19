@@ -284,11 +284,11 @@ impl<'a> MessageView<'a> {
     ) -> Message {
         let offset = self.me.utc_offset;
         let shown = mentions::shown(&message.text, self.members);
-        let date = day_label(message.at, offset, self.now);
+        let date = day_label(message.created_at, offset, self.now);
         let folded = previous.is_some_and(|previous| {
             previous.author_id == message.author_id
-                && day_label(previous.at, offset, self.now) == date
-                && message.at.duration_since(previous.at) <= FOLD_WINDOW
+                && day_label(previous.created_at, offset, self.now) == date
+                && message.created_at.duration_since(previous.created_at) <= FOLD_WINDOW
         });
         let author = self.members.get(&message.author_id);
 
@@ -298,7 +298,7 @@ impl<'a> MessageView<'a> {
             author_name: author
                 .map_or_else(|| "Unknown".into(), |author| author.name.clone().into()),
             author: author.map_or_else(unknown_avatar, avatar),
-            time: clock(message.at, offset).into(),
+            time: clock(message.created_at, offset).into(),
             date: date.into(),
             text: match message.deleted {
                 true => StyledText::from_plain_text(DELETED),
@@ -382,7 +382,7 @@ mod tests {
             thread_root_id: None,
             author_id: author.into(),
             seq: Some(1),
-            at,
+            created_at: at,
             text: "Hello **world**".into(),
             edited: false,
             deleted: false,

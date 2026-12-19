@@ -285,7 +285,7 @@ async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
     let of_the_log = |change: &Change| {
         matches!(
             change,
-            Change::LogChanged { .. } | Change::Opened(_) | Change::Failed(_)
+            Change::LogChanged { .. } | Change::LogOpened(_) | Change::CoreFailed(_)
         )
     };
     // No text, or none but space.

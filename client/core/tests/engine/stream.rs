@@ -56,7 +56,7 @@ async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
     online(&mut again).await;
     again
         .hears_nothing_of(
-            |change| matches!(change, Change::Opened(_) | Change::LogChanged { .. }),
+            |change| matches!(change, Change::LogOpened(_) | Change::LogChanged { .. }),
             Duration::from_secs(2),
         )
         .await;

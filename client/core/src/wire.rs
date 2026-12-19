@@ -58,7 +58,7 @@ pub(crate) fn message(from: &v1::Message) -> Message {
         author_id: from.author_id.clone(),
         // What the server sends is taken; its position says where.
         seq: Some(from.seq),
-        at: moment(from.created_ms),
+        created_at: moment(from.created_ms),
         text: from.text.clone(),
         edited: from.edited_ms > 0,
         deleted: from.deleted,

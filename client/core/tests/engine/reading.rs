@@ -70,12 +70,12 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
         .ask(Command::OpenConversation { id: RANDOM.into() });
     let seen = signed
         .core
-        .until(|change| matches!(change, Change::Opened(_)))
+        .until(|change| matches!(change, Change::LogOpened(_)))
         .await;
     assert!(
         !seen
             .iter()
-            .any(|change| matches!(change, Change::Failed(_))),
+            .any(|change| matches!(change, Change::CoreFailed(_))),
         "{seen:?}"
     );
 }
@@ -249,7 +249,7 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
     let shown = |change: &Change| {
         matches!(
             change,
-            Change::Opened(_) | Change::ThreadOpened(_) | Change::Typing { .. }
+            Change::LogOpened(_) | Change::ThreadOpened(_) | Change::Typing { .. }
         )
     };
 
@@ -382,7 +382,7 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
 async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_server_is_away() {
     let mut signed = signed_in().await;
     let older =
-        |change: &Change| matches!(change, Change::Prepended(_) | Change::ThreadPrepended(_));
+        |change: &Change| matches!(change, Change::LogPrepended(_) | Change::ThreadPrepended(_));
 
     // No thread is shown: no page of replies is asked for.
     signed.core.ask(Command::LoadOlderReplies);

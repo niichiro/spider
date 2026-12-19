@@ -2,12 +2,12 @@ mod cache;
 mod core;
 mod engine;
 mod error;
+mod events;
 mod link;
 pub mod model;
 pub mod paths;
 mod remote;
 pub mod session;
-mod sync;
 mod view;
 mod wire;
 

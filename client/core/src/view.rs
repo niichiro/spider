@@ -60,7 +60,7 @@ struct MyTyping {
 
 /// What a keystroke has the core tell the others.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Told {
+pub(crate) enum TypingToTell {
     /// Nothing new: they were told already, and are told again on time.
     Nothing,
     /// That the member types in `at`, and stopped in `stopped` if they did.
@@ -72,7 +72,7 @@ pub(crate) enum Told {
 
 /// What the member's typing needs from one moment to the next.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Typing {
+pub(crate) enum TypingDue {
     /// To be told again.
     Still(ChatOrThread),
     /// To be taken back.
@@ -85,11 +85,17 @@ fn is_shown(open: &Option<Shown>, place: &ChatOrThread) -> bool {
     })
 }
 
+/// Where the UI reads, and when its next mark falls due (`None`: nothing to mark).
+struct Reading {
+    place: ChatOrThread,
+    mark_due: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct View {
     pub open: Option<Shown>,
-    /// Where the UI reads, each with the moment its next mark falls due (`None`: nothing to mark).
-    reading: Vec<(ChatOrThread, Option<Instant>)>,
+    /// Where the UI reads.
+    reading: Vec<Reading>,
     /// Who is typing in a place, in the order they started, and until when.
     typing: HashMap<ChatOrThread, Vec<(Member, Instant)>>,
     my_typing: Option<MyTyping>,
@@ -100,7 +106,7 @@ impl View {
     pub fn moved_to(&mut self, open: Shown) -> Option<ChatOrThread> {
         self.open = Some(open);
         self.stop_reading_elsewhere();
-        self.left_typing()
+        self.stop_typing()
     }
 
     /// The UI closed the thread; [`Self::moved_to`] says what that means.
@@ -109,12 +115,12 @@ impl View {
             open.thread_root_id = None;
         }
         self.stop_reading_elsewhere();
-        self.left_typing()
+        self.stop_typing()
     }
 
     fn stop_reading_elsewhere(&mut self) {
         let open = &self.open;
-        self.reading.retain(|(place, _)| is_shown(open, place));
+        self.reading.retain(|at| is_shown(open, &at.place));
     }
 
     pub fn place(&self, thread_root_id: Option<String>) -> Option<ChatOrThread> {
@@ -124,25 +130,28 @@ impl View {
     /// Whether the UI reads the place: it shows the end of what is there.
     pub fn reading(&mut self, place: ChatOrThread, reading: bool, now: Instant) {
         if reading {
-            if !self.reading.iter().any(|(at, _)| at == &place) {
-                self.reading.push((place, Some(now + READ_DEBOUNCE)));
+            if !self.reading.iter().any(|at| at.place == place) {
+                self.reading.push(Reading {
+                    place,
+                    mark_due: Some(now + READ_DEBOUNCE),
+                });
             }
         } else {
-            self.reading.retain(|(at, _)| at != &place);
+            self.reading.retain(|at| at.place != place);
         }
     }
 
     /// Marked read a moment later, if the UI is reading there.
-    pub fn something_new(&mut self, place: &ChatOrThread, now: Instant) {
-        if let Some((_, due)) = self.reading.iter_mut().find(|(at, _)| at == place) {
-            *due = due.or(Some(now + READ_DEBOUNCE));
+    pub fn message_arrived(&mut self, place: &ChatOrThread, now: Instant) {
+        if let Some(at) = self.reading.iter_mut().find(|at| &at.place == place) {
+            at.mark_due = at.mark_due.or(Some(now + READ_DEBOUNCE));
         }
     }
 
     /// For after the server was away: every place the UI reads is marked again.
     pub fn mark_all(&mut self, now: Instant) {
-        for (_, due) in &mut self.reading {
-            *due = Some(now);
+        for at in &mut self.reading {
+            at.mark_due = Some(now);
         }
     }
 
@@ -151,19 +160,19 @@ impl View {
         let due = self
             .reading
             .iter()
-            .filter(|(_, due)| due.is_some_and(|at| at <= now))
-            .map(|(place, _)| place.clone())
+            .filter(|at| at.mark_due.is_some_and(|moment| moment <= now))
+            .map(|at| at.place.clone())
             .collect();
-        for (_, due) in &mut self.reading {
-            if due.is_some_and(|at| at <= now) {
-                *due = None;
+        for at in &mut self.reading {
+            if at.mark_due.is_some_and(|moment| moment <= now) {
+                at.mark_due = None;
             }
         }
         due
     }
 
     pub fn next_mark(&self) -> Option<Instant> {
-        self.reading.iter().filter_map(|(_, due)| *due).min()
+        self.reading.iter().filter_map(|at| at.mark_due).min()
     }
 
     pub fn typing_came(&mut self, place: ChatOrThread, member: Member, until: Instant) {
@@ -184,7 +193,7 @@ impl View {
     }
 
     /// One told of again is shown as they are now.
-    pub fn retold(&mut self, member: &Member) {
+    pub fn member_updated(&mut self, member: &Member) {
         for (who, _) in self.typing.values_mut().flatten() {
             if who.id == member.id {
                 *who = member.clone();
@@ -193,7 +202,7 @@ impl View {
     }
 
     /// Tells whether anybody did.
-    pub fn typing_went_out(&mut self, now: Instant) -> bool {
+    pub fn drop_expired_typing(&mut self, now: Instant) -> bool {
         let mut went_out = false;
         for typing in self.typing.values_mut() {
             let before = typing.len();
@@ -223,19 +232,19 @@ impl View {
             .min()
     }
 
-    pub fn keystroke(&mut self, at: ChatOrThread, now: Instant) -> Told {
+    pub fn keystroke(&mut self, at: ChatOrThread, now: Instant) -> TypingToTell {
         if let Some(mine) = self.my_typing.as_mut().filter(|mine| mine.place == at) {
             mine.last_key_at = now;
-            return Told::Nothing;
+            return TypingToTell::Nothing;
         }
-        let stopped = self.left_typing();
+        let stopped = self.stop_typing();
         self.my_typing = Some(MyTyping {
             place: at.clone(),
             last_key_at: now,
             last_told_at: now,
             told_server: true,
         });
-        Told::Started { stopped, at }
+        TypingToTell::Started { stopped, at }
     }
 
     /// Gives where the others were told they typed, to be told they stopped.
@@ -243,12 +252,12 @@ impl View {
         self.my_typing
             .as_ref()
             .is_some_and(|mine| mine.place == *at)
-            .then(|| self.left_typing())
+            .then(|| self.stop_typing())
             .flatten()
     }
 
     /// The member types nowhere any more; gives the place to be told they stopped.
-    pub fn left_typing(&mut self) -> Option<ChatOrThread> {
+    pub fn stop_typing(&mut self) -> Option<ChatOrThread> {
         let told = self
             .my_typing
             .as_ref()
@@ -259,13 +268,13 @@ impl View {
     }
 
     /// The others could not be told: the next beat tells them, or the stream coming back.
-    pub fn typing_untold(&mut self) {
+    pub fn typing_not_told(&mut self) {
         if let Some(mine) = &mut self.my_typing {
             mine.told_server = false;
         }
     }
 
-    pub fn typing_tick(&mut self, now: Instant) -> Option<Typing> {
+    pub fn typing_due(&mut self, now: Instant) -> Option<TypingDue> {
         let mine = self.my_typing.as_mut()?;
         // Two heartbeats without a key: the member stopped typing, whatever
         // the UI said.
@@ -273,7 +282,7 @@ impl View {
             // Whoever was not told they typed is not told they stopped.
             let stopped = mine
                 .told_server
-                .then(|| Typing::Stopped(mine.place.clone()));
+                .then(|| TypingDue::Stopped(mine.place.clone()));
             self.my_typing = None;
             return stopped;
         }
@@ -283,7 +292,7 @@ impl View {
         }
         mine.last_told_at = now;
         mine.told_server = true;
-        Some(Typing::Still(mine.place.clone()))
+        Some(TypingDue::Still(mine.place.clone()))
     }
 
     pub fn next_keystroke_check(&self) -> Option<Instant> {
@@ -299,7 +308,7 @@ impl View {
 mod tests {
     use tokio::time::{Duration, Instant};
 
-    use super::{READ_DEBOUNCE, Shown, TYPING_HEARTBEAT, Told, Typing, View};
+    use super::{READ_DEBOUNCE, Shown, TYPING_HEARTBEAT, TypingDue, TypingToTell, View};
     use crate::model::Member;
 
     fn general() -> Shown {
@@ -319,7 +328,7 @@ mod tests {
     fn person(id: &str) -> Member {
         Member {
             name: id.into(),
-            ..Member::by_id(id)
+            ..Member::placeholder(id)
         }
     }
 
@@ -353,11 +362,11 @@ mod tests {
         assert_eq!(view.next_mark(), None);
         assert!(view.marks_due(Instant::now()).is_empty());
 
-        view.something_new(&place, Instant::now());
+        view.message_arrived(&place, Instant::now());
         assert_eq!(view.next_mark(), Some(Instant::now() + READ_DEBOUNCE));
         // What comes while a mark is due does not push it back.
         tokio::time::advance(READ_DEBOUNCE / 2).await;
-        view.something_new(&place, Instant::now());
+        view.message_arrived(&place, Instant::now());
         assert_eq!(view.next_mark(), Some(now + 2 * READ_DEBOUNCE));
     }
 
@@ -366,7 +375,7 @@ mod tests {
         let now = Instant::now();
         let mut view = View::default();
         let place = general().chat();
-        view.something_new(&place, now);
+        view.message_arrived(&place, now);
         assert_eq!(view.next_mark(), None);
 
         view.reading(place.clone(), true, now);
@@ -425,18 +434,18 @@ mod tests {
         view.typing_came(place.clone(), person("timur"), now + Duration::from_secs(3));
         assert_eq!(who_types(&view.typing_in(&place, now)), ["lena", "timur"]);
 
-        assert!(!view.typing_went_out(now + Duration::from_secs(2)));
-        assert!(view.typing_went_out(now + Duration::from_secs(4)));
+        assert!(!view.drop_expired_typing(now + Duration::from_secs(2)));
+        assert!(view.drop_expired_typing(now + Duration::from_secs(4)));
         assert_eq!(
             who_types(&view.typing_in(&place, now + Duration::from_secs(4))),
             ["lena"]
         );
-        assert!(view.typing_went_out(now + Duration::from_secs(7)));
+        assert!(view.drop_expired_typing(now + Duration::from_secs(7)));
         assert!(
             view.typing_in(&place, now + Duration::from_secs(7))
                 .is_empty()
         );
-        assert!(!view.typing_went_out(now + Duration::from_secs(8)));
+        assert!(!view.drop_expired_typing(now + Duration::from_secs(8)));
     }
 
     #[test]
@@ -449,7 +458,7 @@ mod tests {
 
         let mut chief = person("lena");
         chief.title = "Chief of everything".into();
-        view.retold(&chief);
+        view.member_updated(&chief);
         assert_eq!(view.typing_who("lena"), Some(chief.clone()));
         assert_eq!(view.typing_in(&place, now), [chief]);
     }
@@ -470,28 +479,31 @@ mod tests {
         );
         assert_eq!(
             view.keystroke(general.chat(), now),
-            Told::Started {
+            TypingToTell::Started {
                 stopped: None,
                 at: general.chat()
             }
         );
-        assert_eq!(view.keystroke(general.chat(), now), Told::Nothing);
+        assert_eq!(view.keystroke(general.chat(), now), TypingToTell::Nothing);
 
         tokio::time::advance(TYPING_HEARTBEAT).await;
         let later = Instant::now();
-        assert_eq!(view.typing_tick(later), Some(Typing::Still(general.chat())));
-        assert_eq!(view.typing_tick(later), None);
+        assert_eq!(
+            view.typing_due(later),
+            Some(TypingDue::Still(general.chat()))
+        );
+        assert_eq!(view.typing_due(later), None);
 
         // Typing somewhere else stops it here.
         assert_eq!(
             view.keystroke(random.chat(), later),
-            Told::Started {
+            TypingToTell::Started {
                 stopped: Some(general.chat()),
                 at: random.chat()
             }
         );
         assert_eq!(view.typing_stopped(&random.chat()), Some(random.chat()));
-        assert_eq!(view.typing_tick(later), None);
+        assert_eq!(view.typing_due(later), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -503,14 +515,14 @@ mod tests {
         let idle = 2 * TYPING_HEARTBEAT;
 
         assert_eq!(
-            view.typing_tick(now + idle - Duration::from_millis(1)),
-            Some(Typing::Still(place.clone()))
+            view.typing_due(now + idle - Duration::from_millis(1)),
+            Some(TypingDue::Still(place.clone()))
         );
         assert_eq!(
-            view.typing_tick(now + idle),
-            Some(Typing::Stopped(place.clone()))
+            view.typing_due(now + idle),
+            Some(TypingDue::Stopped(place.clone()))
         );
-        assert_eq!(view.typing_tick(now + idle), None);
+        assert_eq!(view.typing_due(now + idle), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -519,12 +531,12 @@ mod tests {
         let mut view = View::default();
         let place = general().chat();
         view.keystroke(place.clone(), now);
-        view.typing_untold();
-        assert_eq!(view.typing_tick(now), Some(Typing::Still(place.clone())));
+        view.typing_not_told();
+        assert_eq!(view.typing_due(now), Some(TypingDue::Still(place.clone())));
 
-        view.typing_untold();
+        view.typing_not_told();
         // Never told, never taken back: it just ends.
-        assert_eq!(view.typing_tick(now + 2 * TYPING_HEARTBEAT), None);
+        assert_eq!(view.typing_due(now + 2 * TYPING_HEARTBEAT), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -537,13 +549,13 @@ mod tests {
 
         // The server was not reached: the core is not woken at once to try
         // again, but a beat after the try.
-        view.typing_untold();
+        view.typing_not_told();
         assert_eq!(view.next_keystroke_check(), Some(now + TYPING_HEARTBEAT));
         let again = now + Duration::from_millis(500);
-        view.typing_tick(again);
-        view.typing_untold();
+        view.typing_due(again);
+        view.typing_not_told();
         assert_eq!(view.next_keystroke_check(), Some(again + TYPING_HEARTBEAT));
         // The typing ends two beats after the last key, tried or not.
-        assert_eq!(view.typing_tick(now + 2 * TYPING_HEARTBEAT), None);
+        assert_eq!(view.typing_due(now + 2 * TYPING_HEARTBEAT), None);
     }
 }

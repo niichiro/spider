@@ -90,7 +90,7 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
     let set = |change: &Change| {
         matches!(
             change,
-            Change::LogChanged { .. } | Change::Opened(_) | Change::ConversationUpdated(_)
+            Change::LogChanged { .. } | Change::LogOpened(_) | Change::ConversationUpdated(_)
         )
     };
     signed.core.ask(Command::SetReaction {
@@ -126,7 +126,7 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     let comes_of_it = |change: &Change| match change {
-        Change::Opened(_) => true,
+        Change::LogOpened(_) => true,
         Change::ConversationUpdated(told) => {
             (told.favorite && !starred.contains(&told.id))
                 || told.partner_id.as_deref() == Some("olga")

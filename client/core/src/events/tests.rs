@@ -91,7 +91,7 @@ fn opened(store: &mut Store) -> View {
             member::put(db, &wire::member(&person(LENA)))?;
             conversation::put(db, &wire::conversation(&chat("general")))?;
             conversation::put(db, &wire::conversation(&chat("random")))?;
-            conversation::set_window(db, "general", false)?;
+            conversation::mark_log_loaded(db, "general", false)?;
             message::put(db, &wire::message(&said("m1", "general", 1, LENA)))?;
             message::put(db, &wire::message(&said("root", "general", 2, LENA)))
         })
@@ -114,7 +114,7 @@ fn applied(
     let mut touched = Touched::default();
     let mut flow = Flow::GoOn;
     store
-        .together(|cache| {
+        .in_transaction(|cache| {
             for event in &events {
                 flow = apply(view, ME, cache, event, &mut changes, &mut touched)?;
             }
@@ -132,9 +132,9 @@ fn rows(list: &[Kept]) -> Vec<&str> {
     list.iter().map(|row| row.id.as_str()).collect()
 }
 
-fn fresh_places(touched: &Touched) -> Vec<(String, Option<String>)> {
+fn new_message_places(touched: &Touched) -> Vec<(String, Option<String>)> {
     touched
-        .fresh
+        .new_messages
         .iter()
         .map(|place| (place.conversation_id.clone(), place.thread_root_id.clone()))
         .collect()
@@ -166,7 +166,7 @@ fn a_message_is_kept_only_where_the_ui_can_show_it() {
         vec![envelope(2, came(said("m2", "general", 3, LENA)))],
     );
     assert_eq!(rows(&touched.log), ["m2"]);
-    assert_eq!(fresh_places(&touched), [("general".into(), None)]);
+    assert_eq!(new_message_places(&touched), [("general".into(), None)]);
     let (log, _) = store
         .read(|db| message::log(db, "general"))
         .expect("the log");
@@ -192,11 +192,11 @@ fn a_message_older_than_what_the_log_or_the_thread_keeps_is_not_kept() {
         vec![envelope(1, came(said("m1", "general", 1, LENA)))],
     );
     assert!(touched.log.is_empty());
-    assert!(touched.fresh.is_empty());
+    assert!(touched.new_messages.is_empty());
     assert_eq!(store.read(|db| message::get(db, "m1")).expect("read"), None);
     assert_eq!(
         store
-            .read(|db| message::oldest(db, "general", None))
+            .read(|db| message::oldest_seq(db, "general", None))
             .expect("the oldest"),
         Some(2),
         "so the page before it still starts where it did"
@@ -239,7 +239,7 @@ fn my_own_message_is_nothing_new_to_read() {
         vec![envelope(1, came(said("mine", "general", 3, ME)))],
     );
     assert_eq!(rows(&touched.log), ["mine"]);
-    assert!(touched.fresh.is_empty());
+    assert!(touched.new_messages.is_empty());
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn a_reply_is_kept_once_its_thread_was_opened() {
     assert_eq!(rows(&touched.thread), ["r1"]);
     assert!(touched.log.is_empty(), "a reply waits in its thread");
     assert_eq!(
-        fresh_places(&touched),
+        new_message_places(&touched),
         [("general".into(), Some("root".into()))]
     );
 }
@@ -299,7 +299,7 @@ fn what_the_server_made_of_my_message_takes_the_place_of_what_waited() {
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, came(taken.clone()))]);
     assert_eq!(rows(&touched.log), ["m3"]);
     assert_eq!(ids(&touched.log_gone), ["key-1"]);
-    assert!(touched.fresh.is_empty(), "it is the member's own");
+    assert!(touched.new_messages.is_empty(), "it is the member's own");
     let (log, _) = store
         .read(|db| message::log(db, "general"))
         .expect("the log");
@@ -462,7 +462,7 @@ fn a_snapshot_replaces_everybody_the_chats_and_the_marks() {
     let mut store = Store::memory(ME, "artek-2026").expect("a cache");
     let view = opened(&mut store);
     store
-        .write(|db| receipt::put(db, "general", "", "timur", 1))
+        .write(|db| receipt::put_mark(db, "general", "", "timur", 1))
         .expect("a mark that the snapshot does not know");
     let mut with_unread = chat("general");
     with_unread.state = Some(ConversationState {
@@ -487,7 +487,7 @@ fn a_snapshot_replaces_everybody_the_chats_and_the_marks() {
     });
 
     let (changes, touched, _) = applied(&mut store, &view, vec![envelope(1, ready)]);
-    assert!(touched.synced, "a snapshot is where the client is in step");
+    assert!(touched.in_step, "a snapshot is where the client is in step");
     let [Change::MemberList(members), Change::ConversationList(chats)] = &changes[..] else {
         panic!("everybody and the chats are told of: {changes:?}");
     };
@@ -499,7 +499,7 @@ fn a_snapshot_replaces_everybody_the_chats_and_the_marks() {
         .read(|db| {
             Ok((
                 account::get(db)?.workspace_name,
-                receipt::of_chat(db, "general")?,
+                receipt::marks_of_chat(db, "general")?,
                 conversation::is_loaded(db, "general")?,
             ))
         })
@@ -523,7 +523,7 @@ fn being_told_to_start_over_and_being_caught_up_are_told_apart() {
         vec![envelope(1, Event::ResyncRequired(ResyncRequiredEvent {}))],
     );
     assert_eq!(flow, Flow::StartOver);
-    assert!(!touched.synced);
+    assert!(!touched.in_step);
 
     let (_, touched, flow) = applied(
         &mut store,
@@ -532,7 +532,7 @@ fn being_told_to_start_over_and_being_caught_up_are_told_apart() {
     );
     assert_eq!(flow, Flow::GoOn);
     assert!(
-        touched.synced,
+        touched.in_step,
         "the end of a replay is where the client is in step"
     );
 }
@@ -702,7 +702,7 @@ fn an_event_that_says_nothing_changes_nothing_and_the_stream_goes_on() {
     );
     assert!(changes.is_empty(), "{changes:?}");
     assert!(touched.log.is_empty() && touched.thread.is_empty());
-    assert!(touched.fresh.is_empty());
+    assert!(touched.new_messages.is_empty());
     assert_eq!(flow, Flow::GoOn, "nobody is told to start over");
 }
 

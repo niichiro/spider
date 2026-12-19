@@ -351,7 +351,11 @@ fn merged(
 }
 
 fn place(message: &domain::Message) -> (bool, u64, Timestamp) {
-    (message.seq.is_none(), message.seq.unwrap_or(0), message.at)
+    (
+        message.seq.is_none(),
+        message.seq.unwrap_or(0),
+        message.created_at,
+    )
 }
 
 impl Client {
@@ -618,7 +622,7 @@ impl Client {
                 }
                 self.show_conversations(&ui);
             }
-            Change::Opened(log) => self.show_log(
+            Change::LogOpened(log) => self.show_log(
                 &ui,
                 Log {
                     conversation_id: log.conversation_id,
@@ -627,7 +631,7 @@ impl Client {
                 },
             ),
             Change::LogChanged { upserted, removed } => self.log_changed(&ui, upserted, removed),
-            Change::Prepended(page) => self.log_prepended(&ui, page.messages, page.has_older),
+            Change::LogPrepended(page) => self.log_prepended(&ui, page.messages, page.has_older),
             Change::ThreadOpened(thread) => self.show_thread(
                 &ui,
                 Thread {
@@ -658,7 +662,7 @@ impl Client {
                 }
             }
             // Said once, as the core goes: it cannot go on, and says so.
-            Change::Failed(why) => data.set_failure(why.into()),
+            Change::CoreFailed(why) => data.set_failure(why.into()),
         }
     }
 

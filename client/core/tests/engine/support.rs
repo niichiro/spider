@@ -208,20 +208,20 @@ pub(super) fn said_ids(messages: &[Said]) -> Vec<String> {
 
 pub(super) async fn opened(core: &mut Running) -> Log {
     match core
-        .next_that(|change| matches!(change, Change::Opened(_)))
+        .next_that(|change| matches!(change, Change::LogOpened(_)))
         .await
     {
-        Change::Opened(log) => *log,
+        Change::LogOpened(log) => *log,
         other => panic!("the log is shown whole: {other:?}"),
     }
 }
 
 pub(super) async fn prepended(core: &mut Running) -> Page {
     match core
-        .next_that(|change| matches!(change, Change::Prepended(_)))
+        .next_that(|change| matches!(change, Change::LogPrepended(_)))
         .await
     {
-        Change::Prepended(page) => *page,
+        Change::LogPrepended(page) => *page,
         other => panic!("a page is put before the log: {other:?}"),
     }
 }

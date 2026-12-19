@@ -162,7 +162,7 @@ async fn a_chat_the_member_is_taken_out_of_is_left_for_the_first_channel() {
     assert!(!landed.messages.is_empty());
     signed
         .core
-        .hears_nothing_of(|change| matches!(change, Change::Failed(_)), LATE)
+        .hears_nothing_of(|change| matches!(change, Change::CoreFailed(_)), LATE)
         .await;
     // It stays gone: started again, the chat is in no list, the member is in
     // the first channel, and the stream does not tell of it a second time.
@@ -191,7 +191,7 @@ async fn a_cache_that_cannot_be_opened_is_made_anew_and_the_member_is_in_all_the
     let first = signed_in().await;
     first.core.stop().await;
     // Something else wrote over the cache while the client was not running.
-    let cache = kept_session(first.data.path()).cache(first.data.path());
+    let cache = kept_session(first.data.path()).cache_file(first.data.path());
     for part in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{part}", cache.display()));
     }
@@ -258,6 +258,6 @@ async fn a_chat_that_goes_while_another_is_open_leaves_the_open_one_where_it_is(
         .await;
     signed
         .core
-        .hears_nothing_of(|change| matches!(change, Change::Opened(_)), LATE)
+        .hears_nothing_of(|change| matches!(change, Change::LogOpened(_)), LATE)
         .await;
 }

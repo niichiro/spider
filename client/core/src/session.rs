@@ -29,7 +29,7 @@ pub struct Session {
 
 impl Session {
     /// `ahead` before it dies; one dying sooner — or dead already — is renewed now.
-    pub fn renew_in(&self, now: Timestamp, ahead: SignedDuration) -> SignedDuration {
+    pub fn refresh_in(&self, now: Timestamp, ahead: SignedDuration) -> SignedDuration {
         self.access_expires_at
             .duration_since(now)
             .checked_sub(ahead)
@@ -37,13 +37,13 @@ impl Session {
             .max(SignedDuration::ZERO)
     }
 
-    pub fn cache(&self, data_dir: &Path) -> PathBuf {
+    pub fn cache_file(&self, data_dir: &Path) -> PathBuf {
         cache_path(data_dir, &self.user_id, &self.workspace_id)
     }
 
     /// A cache that is not there is taken away all the same.
     pub fn remove_cache(&self, data_dir: &Path) -> io::Result<()> {
-        let cache = self.cache(data_dir);
+        let cache = self.cache_file(data_dir);
         for path in once(cache.clone()).chain(sidecars(&cache)) {
             remove(&path)?;
         }
@@ -192,7 +192,7 @@ mod tests {
         let session = session();
         session.remove_cache(folder.path()).expect("no cache yet");
 
-        let cache = session.cache(folder.path());
+        let cache = session.cache_file(folder.path());
         std::fs::write(&cache, "").expect("a cache");
         std::fs::write(format!("{}-wal", cache.display()), "").expect("its write-ahead log");
         session
@@ -208,16 +208,16 @@ mod tests {
         let minute = SignedDuration::from_secs(60);
         // An hour to go: a minute before the end.
         assert_eq!(
-            session.renew_in(ends - 1.hours(), minute),
+            session.refresh_in(ends - 1.hours(), minute),
             SignedDuration::from_secs(59 * 60)
         );
         // Dying within the minute, or dead already: now.
         assert_eq!(
-            session.renew_in(ends - 30.seconds(), minute),
+            session.refresh_in(ends - 30.seconds(), minute),
             SignedDuration::ZERO
         );
         assert_eq!(
-            session.renew_in(ends + 30.seconds(), minute),
+            session.refresh_in(ends + 30.seconds(), minute),
             SignedDuration::ZERO
         );
     }

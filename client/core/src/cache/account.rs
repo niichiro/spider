@@ -37,7 +37,10 @@ pub(crate) fn set_stream_seq(conn: &Connection, seq: u64) -> rusqlite::Result<()
     Ok(())
 }
 
-pub(crate) fn set_open(conn: &Connection, conversation_id: Option<&str>) -> rusqlite::Result<()> {
+pub(crate) fn set_open_conversation(
+    conn: &Connection,
+    conversation_id: Option<&str>,
+) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE account SET open_conversation_id = ?1 WHERE id = 1",
         [conversation_id],

@@ -57,7 +57,7 @@ pub fn complete(text: &str, name: &str) -> Completion {
 }
 
 /// The `@` has to start a word and the name to end it: `@tim` is not Timur, `mail@tim` addresses nobody.
-pub fn ranges<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+pub fn mention_ranges<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices('@').filter_map(move |(at, _)| {
         if !opens_mention(&text[..at]) {
             return None;
@@ -89,7 +89,7 @@ pub fn tokenized(text: &str, members: &HashMap<String, Member>) -> String {
             [&member.name, &member.full_name]
                 .into_iter()
                 .flat_map(move |name| {
-                    ranges(text, name).map(move |span| (span, member.id.as_str()))
+                    mention_ranges(text, name).map(move |span| (span, member.id.as_str()))
                 })
         })
         .collect();
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_mention_is_a_whole_word_whatever_the_case() {
-        let found = |text: &str, name: &str| ranges(text, name).collect::<Vec<_>>();
+        let found = |text: &str, name: &str| mention_ranges(text, name).collect::<Vec<_>>();
         let text = "@lena hi @Lena, @lena! @timur";
         assert_eq!(found(text, "lena"), [0..5, 9..14, 16..21]);
         assert_eq!(found(text, "Lena"), [0..5, 9..14, 16..21]);
@@ -273,8 +273,8 @@ mod tests {
 
     #[test]
     fn an_at_inside_a_word_addresses_nobody() {
-        assert_eq!(ranges("mail@lena hi x@lena", "lena").count(), 0);
-        assert_eq!(ranges("@lena_x", "lena").count(), 0);
+        assert_eq!(mention_ranges("mail@lena hi x@lena", "lena").count(), 0);
+        assert_eq!(mention_ranges("@lena_x", "lena").count(), 0);
     }
 
     fn directory() -> HashMap<String, Member> {

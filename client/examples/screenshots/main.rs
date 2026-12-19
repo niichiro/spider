@@ -170,7 +170,7 @@ impl Run {
             }
             // The picture is of the UI at rest: what the core said since the scene acted
             // has arrived, and it has been quiet since.
-            let settled = spider::heard_last()
+            let settled = spider::last_change_at()
                 .filter(|heard| *heard >= self.acted_at)
                 .map_or(self.acted_at + WITHOUT_A_WORD, |heard| heard + QUIET);
             if Instant::now() < settled {

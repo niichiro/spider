@@ -34,26 +34,26 @@ impl From<slint::PlatformError> for StartError {
 thread_local! {
     static CLIENT: RefCell<Weak<RefCell<Client>>> = const { RefCell::new(Weak::new()) };
     /// When the UI last applied what the core told.
-    static HEARD: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LAST_CHANGE_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// For a tool that drives the UI and wants to look once it settled.
-pub fn heard_last() -> Option<Instant> {
-    HEARD.with(Cell::get)
+pub fn last_change_at() -> Option<Instant> {
+    LAST_CHANGE_AT.with(Cell::get)
 }
 
 /// The core's end of the channel to the UI: called on the thread of the core.
-fn told(change: Change) {
-    let _ = slint::invoke_from_event_loop(move || hear(change));
+fn queue_change(change: Change) {
+    let _ = slint::invoke_from_event_loop(move || apply_change(change));
 }
 
 /// The UI's end of the channel: called on the thread of the UI.
-fn hear(change: Change) {
+fn apply_change(change: Change) {
     let Some(client) = CLIENT.with(|held| held.borrow().upgrade()) else {
         return;
     };
-    client.borrow_mut().changed(change);
-    HEARD.with(|heard| heard.set(Some(Instant::now())));
+    client.borrow_mut().on_change(change);
+    LAST_CHANGE_AT.with(|last| last.set(Some(Instant::now())));
 }
 
 const RELABEL_EVERY: Duration = Duration::from_secs(60);
@@ -73,7 +73,7 @@ struct Models {
 
 struct Viewer {
     me: domain::Member,
-    directory: HashMap<String, domain::Member>,
+    members: HashMap<String, domain::Member>,
 }
 
 /// A log as the UI shows it: the messages the core kept, oldest first.
@@ -102,13 +102,13 @@ struct Client {
     conversations: Vec<domain::Conversation>,
     log: Option<Log>,
     thread: Option<Thread>,
-    relabel: Option<slint::Timer>,
+    relabel_timer: Option<slint::Timer>,
 }
 
 pub fn build(options: Options) -> Result<AppWindow, StartError> {
     let ui = AppWindow::new()?;
     let mention_color = ui.global::<Theme>().get_accent();
-    let core = start(options, told)?;
+    let core = start(options, queue_change)?;
     let client = Rc::new(RefCell::new(Client {
         window: ui.as_weak(),
         core,
@@ -119,7 +119,7 @@ pub fn build(options: Options) -> Result<AppWindow, StartError> {
         conversations: Vec::new(),
         log: None,
         thread: None,
-        relabel: None,
+        relabel_timer: None,
     }));
     CLIENT.with(|held| *held.borrow_mut() = Rc::downgrade(&client));
 
@@ -279,7 +279,7 @@ pub fn build(options: Options) -> Result<AppWindow, StartError> {
         });
         relabel
     };
-    client.borrow_mut().relabel = Some(relabel);
+    client.borrow_mut().relabel_timer = Some(relabel);
 
     Ok(ui)
 }
@@ -294,7 +294,7 @@ fn completion(text: &str, name: &str) -> MentionCompletion {
 
 /// Puts `rows` in `model` in place and in their order. A row that is still
 /// there is drawn again only when among `changed` (`None`: any).
-fn put<T: Clone + PartialEq + 'static>(
+fn update_rows<T: Clone + PartialEq + 'static>(
     model: &VecModel<T>,
     rows: Vec<T>,
     id: fn(&T) -> &str,
@@ -327,7 +327,7 @@ fn put<T: Clone + PartialEq + 'static>(
 }
 
 /// Returns the ids of the messages whose rows may look different now.
-fn merged(
+fn merge_messages(
     messages: &mut Vec<domain::Message>,
     upserted: Vec<domain::Message>,
     removed: Vec<String>,
@@ -346,11 +346,11 @@ fn merged(
             None => messages.push(message),
         }
     }
-    messages.sort_by_key(place);
+    messages.sort_by_key(sort_key);
     dirty
 }
 
-fn place(message: &domain::Message) -> (bool, u64, Timestamp) {
+fn sort_key(message: &domain::Message) -> (bool, u64, Timestamp) {
     (
         message.seq.is_none(),
         message.seq.unwrap_or(0),
@@ -372,7 +372,7 @@ impl Client {
 
     fn sign_in(&mut self, email: &str, workspace_id: &str, password: &str) {
         let ui = self.ui();
-        let data = data(&ui);
+        let data = get_app_data(&ui);
         data.set_signing_in(true);
         data.set_sign_in_error(SharedString::new());
         self.ask(Command::SignIn {
@@ -388,7 +388,7 @@ impl Client {
         let ui = self.ui();
         if self.thread.take().is_some() {
             self.models.thread_replies.clear();
-            let data = data(&ui);
+            let data = get_app_data(&ui);
             data.set_thread_root(Message::default());
             data.set_thread_has_older(false);
             data.set_thread_typing(SharedString::new());
@@ -423,7 +423,7 @@ impl Client {
             return;
         }
         let text = match self.viewer.as_ref() {
-            Some(viewer) => mentions::tokenized(text, &viewer.directory),
+            Some(viewer) => mentions::tokenized(text, &viewer.members),
             None => return,
         };
         self.ask(Command::Send {
@@ -434,7 +434,11 @@ impl Client {
     }
 
     fn set_typing(&mut self, conversation_id: &str, thread_root_id: &str, typing: bool) {
-        if conversation_id != data(&self.ui()).get_active_conversation_id().as_str() {
+        if conversation_id
+            != get_app_data(&self.ui())
+                .get_active_conversation_id()
+                .as_str()
+        {
             return;
         }
         self.ask(Command::Typing {
@@ -479,24 +483,24 @@ impl Client {
 
     fn close_side_panel(&mut self) {
         let ui = self.ui();
-        if data(&ui).get_side_panel() == SidePanel::Thread {
+        if get_app_data(&ui).get_side_panel() == SidePanel::Thread {
             // The core reads and types there no more.
             self.ask(Command::HideThread);
             self.thread = None;
-            data(&ui).set_thread_typing(SharedString::new());
+            get_app_data(&ui).set_thread_typing(SharedString::new());
         }
-        data(&ui).set_side_panel(SidePanel::None);
+        get_app_data(&ui).set_side_panel(SidePanel::None);
     }
 
     fn show_profile(&mut self, member_id: &str) {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        let Some(member) = viewer.directory.get(member_id) else {
+        let Some(member) = viewer.members.get(member_id) else {
             return;
         };
         let ui = self.ui();
-        let data = data(&ui);
+        let data = get_app_data(&ui);
         data.set_profile_member(presenter::member(member, &viewer.me.id, Timestamp::now()));
         data.set_profile_open(true);
     }
@@ -517,24 +521,24 @@ impl Client {
     }
 }
 
-fn data(ui: &AppWindow) -> AppData<'_> {
+fn get_app_data(ui: &AppWindow) -> AppData<'_> {
     ui.global::<AppData>()
 }
 
 impl Client {
-    pub(super) fn changed(&mut self, change: Change) {
+    pub(super) fn on_change(&mut self, change: Change) {
         let ui = self.ui();
-        let data = data(&ui);
+        let data = get_app_data(&ui);
         match change {
-            Change::Connectivity(standing) => {
-                data.set_connectivity_status(Self::standing(standing))
+            Change::Connectivity(status) => {
+                data.set_connectivity_status(Self::connectivity_status(status))
             }
             Change::Workspaces(workspaces) => {
                 let rows: Vec<Workspace> = workspaces.iter().map(presenter::workspace).collect();
                 self.models.workspaces.set_vec(rows);
             }
-            Change::SignedIn { me, workspace } => self.enter(&ui, me, workspace),
-            Change::SignedOut => self.leave(&ui),
+            Change::SignedIn { me, workspace } => self.on_signed_in(&ui, me, workspace),
+            Change::SignedOut => self.on_signed_out(&ui),
             Change::SignInFailed(error) => {
                 data.set_signing_in(false);
                 data.set_sign_in_error(presenter::sign_in_error(&error).into());
@@ -543,7 +547,7 @@ impl Client {
                 let Some(viewer) = self.viewer.as_mut() else {
                     return;
                 };
-                viewer.directory = members
+                viewer.members = members
                     .iter()
                     .map(|member| (member.id.clone(), member.clone()))
                     .collect();
@@ -559,7 +563,7 @@ impl Client {
                     .map(|member| presenter::member(member, &me.id, now))
                     .collect();
                 // In place, row by row: whoever is still there is not made anew.
-                put(&self.models.members, rows, |row| row.id.as_str(), None);
+                update_rows(&self.models.members, rows, |row| row.id.as_str(), None);
                 self.show_conversations(&ui);
             }
             Change::MemberUpdated(member) => {
@@ -572,7 +576,7 @@ impl Client {
                     viewer.me = member.clone();
                     data.set_me(presenter::member(&member, &viewer.me.id, Timestamp::now()));
                 }
-                viewer.directory.insert(member.id.clone(), member);
+                viewer.members.insert(member.id.clone(), member);
                 let at = (0..self.models.members.row_count()).find(|at| {
                     self.models
                         .members
@@ -622,7 +626,7 @@ impl Client {
                 }
                 self.show_conversations(&ui);
             }
-            Change::LogOpened(log) => self.show_log(
+            Change::LogOpened(log) => self.log_opened(
                 &ui,
                 Log {
                     conversation_id: log.conversation_id,
@@ -632,7 +636,7 @@ impl Client {
             ),
             Change::LogChanged { upserted, removed } => self.log_changed(&ui, upserted, removed),
             Change::LogPrepended(page) => self.log_prepended(&ui, page.messages, page.has_older),
-            Change::ThreadOpened(thread) => self.show_thread(
+            Change::ThreadOpened(thread) => self.thread_opened(
                 &ui,
                 Thread {
                     root: thread.root,
@@ -654,9 +658,9 @@ impl Client {
                     thread_root_id.as_deref() == Some(thread.root.id.as_str())
                 });
                 match thread_root_id {
-                    None => data.set_typing(presenter::typing(&members, "typing")),
+                    None => data.set_typing(presenter::typing_line(&members, "typing")),
                     Some(_) if told => {
-                        data.set_thread_typing(presenter::typing(&members, "replying"))
+                        data.set_thread_typing(presenter::typing_line(&members, "replying"))
                     }
                     Some(_) => {}
                 }
@@ -666,8 +670,8 @@ impl Client {
         }
     }
 
-    fn standing(standing: spider_core::ConnectivityStatus) -> crate::ConnectivityStatus {
-        match standing {
+    fn connectivity_status(status: spider_core::ConnectivityStatus) -> crate::ConnectivityStatus {
+        match status {
             spider_core::ConnectivityStatus::Offline => crate::ConnectivityStatus::Offline,
             spider_core::ConnectivityStatus::Connecting => crate::ConnectivityStatus::Connecting,
             spider_core::ConnectivityStatus::Online => crate::ConnectivityStatus::Online,
@@ -675,12 +679,12 @@ impl Client {
     }
 
     /// As far as the cache knows it: everybody, the chats and the open chat follow from the stream.
-    fn enter(&mut self, ui: &AppWindow, me: domain::Member, workspace: String) {
+    fn on_signed_in(&mut self, ui: &AppWindow, me: domain::Member, workspace: String) {
         self.viewer = Some(Viewer {
             me: me.clone(),
-            directory: HashMap::new(),
+            members: HashMap::new(),
         });
-        let data = data(ui);
+        let data = get_app_data(ui);
         data.set_workspace_name(workspace.into());
         data.set_me(presenter::member(&me, &me.id, Timestamp::now()));
         data.set_signing_in(false);
@@ -690,7 +694,7 @@ impl Client {
         data.set_signed_in(true);
     }
 
-    fn leave(&mut self, ui: &AppWindow) {
+    fn on_signed_out(&mut self, ui: &AppWindow) {
         self.viewer = None;
         self.mention_candidates.clear();
         self.conversations.clear();
@@ -703,7 +707,7 @@ impl Client {
         self.models.messages.clear();
         self.models.thread_replies.clear();
 
-        let data = data(ui);
+        let data = get_app_data(ui);
         data.set_side_panel(SidePanel::None);
         data.set_profile_open(false);
         data.set_active_conversation_id(SharedString::new());
@@ -723,33 +727,33 @@ impl Client {
         let rows: Vec<Conversation> = self
             .conversations
             .iter()
-            .map(|conversation| presenter::conversation(conversation, &viewer.directory))
+            .map(|conversation| presenter::conversation(conversation, &viewer.members))
             .collect();
         let of = |kept: fn(&Conversation) -> bool| -> Vec<Conversation> {
             rows.iter().filter(|row| kept(row)).cloned().collect()
         };
-        put(
+        update_rows(
             &self.models.channels,
             of(|row| row.kind == ConversationKind::Channel),
             |row| row.id.as_str(),
             None,
         );
-        put(
+        update_rows(
             &self.models.directs,
             of(|row| row.kind == ConversationKind::Direct),
             |row| row.id.as_str(),
             None,
         );
-        put(
+        update_rows(
             &self.models.favorites,
             of(|row| row.favorite),
             |row| row.id.as_str(),
             None,
         );
-        self.show_active_chat(ui);
+        self.show_active_conversation(ui);
     }
 
-    fn show_active_chat(&self, ui: &AppWindow) {
+    fn show_active_conversation(&self, ui: &AppWindow) {
         let (Some(viewer), Some(log)) = (self.viewer.as_ref(), self.log.as_ref()) else {
             return;
         };
@@ -760,10 +764,11 @@ impl Client {
         else {
             return;
         };
-        data(ui).set_active_conversation(presenter::conversation(conversation, &viewer.directory));
+        get_app_data(ui)
+            .set_active_conversation(presenter::conversation(conversation, &viewer.members));
     }
 
-    fn candidates_of(&self, conversation_id: &str) -> Vec<domain::Member> {
+    fn mention_candidates_of(&self, conversation_id: &str) -> Vec<domain::Member> {
         let Some(viewer) = self.viewer.as_ref() else {
             return Vec::new();
         };
@@ -771,17 +776,17 @@ impl Client {
             .iter()
             .filter(|conversation| conversation.id == conversation_id)
             .flat_map(|conversation| &conversation.member_ids)
-            .filter_map(|id| viewer.directory.get(id).cloned())
+            .filter_map(|id| viewer.members.get(id).cloned())
             .collect()
     }
 
-    fn rows_of(&self, messages: Option<&Vec<domain::Message>>) -> Vec<Message> {
+    fn message_rows(&self, messages: Option<&Vec<domain::Message>>) -> Vec<Message> {
         let (Some(viewer), Some(messages)) = (self.viewer.as_ref(), messages) else {
             return Vec::new();
         };
         let view = MessageView::new(
             &viewer.me,
-            &viewer.directory,
+            &viewer.members,
             Timestamp::now(),
             self.mention_color,
         );
@@ -801,7 +806,7 @@ impl Client {
         };
         MessageView::new(
             &viewer.me,
-            &viewer.directory,
+            &viewer.members,
             Timestamp::now(),
             self.mention_color,
         )
@@ -810,19 +815,19 @@ impl Client {
 
     /// The chat that is open already stays as it is: its log is put in place,
     /// row by row, and the thread, the profile and the scroll stay.
-    fn show_log(&mut self, ui: &AppWindow, log: Log) {
+    fn log_opened(&mut self, ui: &AppWindow, log: Log) {
         let same_chat = self
             .log
             .as_ref()
             .is_some_and(|shown| shown.conversation_id == log.conversation_id);
-        self.mention_candidates = self.candidates_of(&log.conversation_id);
+        self.mention_candidates = self.mention_candidates_of(&log.conversation_id);
         let has_older = log.has_older;
         self.log = Some(log);
-        let rows = self.rows_of(self.log.as_ref().map(|log| &log.messages));
+        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
         if same_chat {
-            put(&self.models.messages, rows, |row| row.id.as_str(), None);
-            data(ui).set_has_older(has_older);
-            self.show_active_chat(ui);
+            update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
+            get_app_data(ui).set_has_older(has_older);
+            self.show_active_conversation(ui);
             return;
         }
         self.models.messages.set_vec(rows);
@@ -830,7 +835,7 @@ impl Client {
         self.thread = None;
         self.models.thread_replies.clear();
 
-        let data = data(ui);
+        let data = get_app_data(ui);
         data.set_thread_root(Message::default());
         data.set_thread_has_older(false);
         data.set_has_older(has_older);
@@ -844,7 +849,7 @@ impl Client {
                 .as_ref()
                 .map_or_else(SharedString::new, |log| log.conversation_id.clone().into()),
         );
-        self.show_active_chat(ui);
+        self.show_active_conversation(ui);
     }
 
     fn log_changed(
@@ -856,9 +861,9 @@ impl Client {
         let Some(log) = self.log.as_mut() else {
             return;
         };
-        let dirty = merged(&mut log.messages, upserted, removed);
-        let rows = self.rows_of(self.log.as_ref().map(|log| &log.messages));
-        put(
+        let dirty = merge_messages(&mut log.messages, upserted, removed);
+        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        update_rows(
             &self.models.messages,
             rows,
             |row| row.id.as_str(),
@@ -870,7 +875,7 @@ impl Client {
             .as_ref()
             .is_some_and(|thread| dirty.contains(&thread.root.id))
         {
-            data(ui).set_thread_root(self.thread_root_row());
+            get_app_data(ui).set_thread_root(self.thread_root_row());
         }
     }
 
@@ -879,34 +884,34 @@ impl Client {
             return;
         };
         // The log keeps what is on screen where it is while they are put on top.
-        data(ui).set_anchoring(true);
+        get_app_data(ui).set_anchoring(true);
         older.append(&mut log.messages);
         log.messages = older;
         log.has_older = has_older;
-        let rows = self.rows_of(self.log.as_ref().map(|log| &log.messages));
-        put(
+        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        update_rows(
             &self.models.messages,
             rows,
             |row| row.id.as_str(),
             Some(&HashSet::new()),
         );
-        data(ui).set_has_older(has_older);
+        get_app_data(ui).set_has_older(has_older);
     }
 
     /// The thread that is there already stays as it is: its replies are put in
     /// place, row by row, and whoever was typing goes on being said of.
-    fn show_thread(&mut self, ui: &AppWindow, thread: Thread) {
+    fn thread_opened(&mut self, ui: &AppWindow, thread: Thread) {
         let same_thread = self
             .thread
             .as_ref()
             .is_some_and(|shown| shown.root.id == thread.root.id);
         self.thread = Some(thread);
         let root = self.thread_root_row();
-        let rows = self.rows_of(self.thread.as_ref().map(|thread| &thread.replies));
-        let data = data(ui);
+        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
+        let data = get_app_data(ui);
         let has_older = self.thread.as_ref().is_some_and(|thread| thread.has_older);
         if same_thread {
-            put(
+            update_rows(
                 &self.models.thread_replies,
                 rows,
                 |row| row.id.as_str(),
@@ -947,16 +952,16 @@ impl Client {
             .into_iter()
             .filter(|id| *id != thread.root.id)
             .collect();
-        let dirty = merged(&mut thread.replies, replies, gone);
-        let rows = self.rows_of(self.thread.as_ref().map(|thread| &thread.replies));
-        put(
+        let dirty = merge_messages(&mut thread.replies, replies, gone);
+        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
+        update_rows(
             &self.models.thread_replies,
             rows,
             |row| row.id.as_str(),
             Some(&dirty),
         );
         if root_told {
-            data(ui).set_thread_root(self.thread_root_row());
+            get_app_data(ui).set_thread_root(self.thread_root_row());
         }
     }
 
@@ -969,33 +974,33 @@ impl Client {
         let Some(thread) = self.thread.as_mut() else {
             return;
         };
-        data(ui).set_thread_anchoring(true);
+        get_app_data(ui).set_thread_anchoring(true);
         older.append(&mut thread.replies);
         thread.replies = older;
         thread.has_older = has_older;
-        let rows = self.rows_of(self.thread.as_ref().map(|thread| &thread.replies));
-        put(
+        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
+        update_rows(
             &self.models.thread_replies,
             rows,
             |row| row.id.as_str(),
             Some(&HashSet::new()),
         );
-        data(ui).set_thread_has_older(has_older);
+        get_app_data(ui).set_thread_has_older(has_older);
     }
 
     pub(super) fn relabel(&mut self) {
         let ui = self.ui();
-        let rows = self.rows_of(self.log.as_ref().map(|log| &log.messages));
-        put(&self.models.messages, rows, |row| row.id.as_str(), None);
-        let rows = self.rows_of(self.thread.as_ref().map(|thread| &thread.replies));
-        put(
+        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
+        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
+        update_rows(
             &self.models.thread_replies,
             rows,
             |row| row.id.as_str(),
             None,
         );
         if self.thread.is_some() {
-            data(&ui).set_thread_root(self.thread_root_row());
+            get_app_data(&ui).set_thread_root(self.thread_root_row());
         }
     }
 }

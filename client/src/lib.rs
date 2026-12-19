@@ -2,7 +2,7 @@ mod app;
 mod mentions;
 mod presenter;
 
-pub use app::{StartError, build, heard_last};
+pub use app::{StartError, build, last_change_at};
 pub use spider_core::{Options, model};
 
 slint::include_modules!();

@@ -15,7 +15,7 @@ use crate::{
 
 mod time;
 
-use time::{ago, clock, day_label};
+use time::{ago, day_label, time_of_day};
 
 /// From this many on the badge reads "9+".
 const BADGE_LIMIT: u32 = 9;
@@ -49,7 +49,7 @@ const BROADCAST_MENTIONS: [&str; 2] = ["channel", "here"];
 
 const UNKNOWN_TINT: Color = Color::from_rgb_u8(0x9a, 0x9a, 0x9a);
 
-fn tint(rgb: u32) -> Color {
+fn color_from_rgb(rgb: u32) -> Color {
     Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
@@ -103,7 +103,7 @@ pub fn presence(presence: domain::Presence) -> Presence {
 pub fn avatar(member: &domain::Member) -> AvatarData {
     AvatarData {
         initials: member.initials().into(),
-        tint: tint(member.color),
+        tint: color_from_rgb(member.color),
     }
 }
 
@@ -122,7 +122,7 @@ pub fn member(member: &domain::Member, me: &str, now: Timestamp) -> Member {
         full_name: member.full_name.clone().into(),
         title: member.title.clone().into(),
         email: member.email.clone().into(),
-        local_time: format!("{} local time", clock(now, member.utc_offset)).into(),
+        local_time: format!("{} local time", time_of_day(now, member.utc_offset)).into(),
         presence: presence(member.presence),
         is_me: member.id == me,
         avatar: avatar(member),
@@ -138,7 +138,7 @@ fn reaction(reaction: &domain::Reaction, me: &str) -> Reaction {
     }
 }
 
-pub fn counter(count: u32) -> SharedString {
+pub fn badge_text(count: u32) -> SharedString {
     match count {
         0 => SharedString::new(),
         1..=BADGE_LIMIT => count.to_string().into(),
@@ -147,7 +147,7 @@ pub fn counter(count: u32) -> SharedString {
 }
 
 /// "Lena is typing…", "Lena and Timur are typing…"; from three on, how many are.
-pub fn typing(members: &[domain::Member], verb: &str) -> SharedString {
+pub fn typing_line(members: &[domain::Member], verb: &str) -> SharedString {
     let line = match members {
         [] => return SharedString::new(),
         [one] => format!("{} is {verb}…", one.name),
@@ -192,7 +192,7 @@ pub fn conversation(
         partner_id: conversation.partner_id.clone().unwrap_or_default().into(),
         member_count: conversation.member_ids.len() as i32,
         unread: conversation.unread > 0,
-        badge: counter(badge),
+        badge: badge_text(badge),
         muted: conversation.muted,
         favorite: conversation.favorite,
         is_private: conversation.is_private,
@@ -202,14 +202,14 @@ pub fn conversation(
 }
 
 /// Whatever the renderer rejects is still shown: first without the highlighting, then as plain text.
-fn markdown(source: &str, marked: &str) -> StyledText {
+fn styled_text(source: &str, marked: &str) -> StyledText {
     StyledText::from_markdown(marked)
         .or_else(|_| StyledText::from_markdown(source))
         .unwrap_or_else(|_| StyledText::from_plain_text(source))
 }
 
 /// What sits between backticks is left alone.
-fn highlighted(shown: &mentions::Shown, color: Color) -> String {
+fn highlight_mentions(shown: &mentions::Shown, color: Color) -> String {
     let source = &shown.text;
     let mut found: Vec<Range<usize>> = shown
         .names
@@ -218,13 +218,13 @@ fn highlighted(shown: &mentions::Shown, color: Color) -> String {
         .chain(
             BROADCAST_MENTIONS
                 .iter()
-                .flat_map(|name| mentions::ranges(source, name)),
+                .flat_map(|name| mentions::mention_ranges(source, name)),
         )
         .collect();
     found.sort_unstable_by_key(|span| (span.start, span.end));
     found.dedup();
 
-    let tag = format!("<font color=\"{}\">", hex(color));
+    let tag = format!("<font color=\"{}\">", color_hex(color));
     let code = mentions::code_spans(source);
     let mut marked = String::with_capacity(source.len() + found.len() * (tag.len() + 7));
     let mut at = 0;
@@ -245,7 +245,7 @@ fn highlighted(shown: &mentions::Shown, color: Color) -> String {
     marked
 }
 
-fn hex(color: Color) -> String {
+fn color_hex(color: Color) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
         color.red(),
@@ -298,11 +298,11 @@ impl<'a> MessageView<'a> {
             author_name: author
                 .map_or_else(|| "Unknown".into(), |author| author.name.clone().into()),
             author: author.map_or_else(unknown_avatar, avatar),
-            time: clock(message.created_at, offset).into(),
+            time: time_of_day(message.created_at, offset).into(),
             date: date.into(),
             text: match message.deleted {
                 true => StyledText::from_plain_text(DELETED),
-                false => markdown(&shown.text, &highlighted(&shown, self.mention_color)),
+                false => styled_text(&shown.text, &highlight_mentions(&shown, self.mention_color)),
             },
             edited: message.edited,
             deleted: message.deleted,
@@ -524,11 +524,11 @@ mod tests {
     #[test]
     fn markdown_is_parsed_and_bad_markup_still_shows() {
         assert_ne!(
-            markdown("**bold**", "**bold**"),
+            styled_text("**bold**", "**bold**"),
             StyledText::from_plain_text("**bold**")
         );
         // Whatever the parser rejects must not panic or vanish.
-        let _ = markdown(
+        let _ = styled_text(
             "<font color=\"red\">unclosed",
             "<font color=\"red\">unclosed",
         );
@@ -538,7 +538,7 @@ mod tests {
     fn the_member_a_token_addresses_is_marked_whatever_was_typed() {
         let shown = mentions::shown("Thanks <@lena> and <@lena>!", &members());
         assert_eq!(
-            highlighted(&shown, MENTION),
+            highlight_mentions(&shown, MENTION),
             format!("Thanks {} and {}!", marked("@Lena"), marked("@Lena")),
         );
     }
@@ -547,7 +547,7 @@ mod tests {
     fn everybody_is_marked_like_a_mention() {
         let shown = mentions::shown("@channel bus @here", &members());
         assert_eq!(
-            highlighted(&shown, MENTION),
+            highlight_mentions(&shown, MENTION),
             format!("{} bus {}", marked("@channel"), marked("@here")),
         );
     }
@@ -557,11 +557,11 @@ mod tests {
         // Inside code the token is a name like anywhere else, only not marked.
         let shown = mentions::shown("`<@lena>` and ``<@lena>`` <@lena>", &members());
         assert_eq!(
-            highlighted(&shown, MENTION),
+            highlight_mentions(&shown, MENTION),
             format!("`@Lena` and ``@Lena`` {}", marked("@Lena")),
         );
         let shown = mentions::shown("mail@lena", &members());
-        assert_eq!(highlighted(&shown, MENTION), "mail@lena");
+        assert_eq!(highlight_mentions(&shown, MENTION), "mail@lena");
     }
 
     #[test]
@@ -585,12 +585,12 @@ mod tests {
 
     #[test]
     fn a_badge_counts_to_nine_and_then_gives_up() {
-        assert_eq!(counter(0), "");
+        assert_eq!(badge_text(0), "");
         for count in 1..=9 {
-            assert_eq!(counter(count), count.to_string());
+            assert_eq!(badge_text(count), count.to_string());
         }
-        assert_eq!(counter(10), "9+");
-        assert_eq!(counter(23), "9+");
+        assert_eq!(badge_text(10), "9+");
+        assert_eq!(badge_text(23), "9+");
     }
 
     #[test]
@@ -606,29 +606,29 @@ mod tests {
         assert_eq!(badge_of(channel, 0, 0), (false, "".into()));
     }
 
-    fn typing_line(ids: &[&str], verb: &str) -> String {
+    fn line_of(ids: &[&str], verb: &str) -> String {
         let members = members();
         let who: Vec<domain::Member> = ids
             .iter()
             .filter_map(|id| members.get(*id).cloned())
             .collect();
-        typing(&who, verb).to_string()
+        typing_line(&who, verb).to_string()
     }
 
     #[test]
     fn who_is_typing_is_told_in_one_line() {
-        assert_eq!(typing_line(&[], "typing"), "");
-        assert_eq!(typing_line(&["lena"], "typing"), "Lena is typing…");
+        assert_eq!(line_of(&[], "typing"), "");
+        assert_eq!(line_of(&["lena"], "typing"), "Lena is typing…");
         assert_eq!(
-            typing_line(&["lena", "timur"], "typing"),
+            line_of(&["lena", "timur"], "typing"),
             "Lena and Timur are typing…"
         );
         assert_eq!(
-            typing_line(&["pavel", "lena", "timur"], "typing"),
+            line_of(&["pavel", "lena", "timur"], "typing"),
             "Several people are typing…"
         );
         assert_eq!(
-            typing_line(&["lena", "timur"], "replying"),
+            line_of(&["lena", "timur"], "replying"),
             "Lena and Timur are replying…"
         );
     }
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(shown.presence, Presence::Away);
         assert!(!shown.is_me);
         assert_eq!(shown.avatar.initials.as_str(), "LM");
-        assert_eq!(shown.avatar.tint, tint(0x112233));
+        assert_eq!(shown.avatar.tint, color_from_rgb(0x112233));
         assert!(super::member(&lena, "lena", NOW).is_me);
     }
 

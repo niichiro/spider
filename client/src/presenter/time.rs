@@ -4,7 +4,7 @@ const MINUTES_PER_HOUR: i64 = 60;
 const MINUTES_PER_DAY: i64 = 24 * MINUTES_PER_HOUR;
 
 /// "10:24 AM".
-pub fn clock(ts: Timestamp, utc_offset_hours: i32) -> String {
+pub fn time_of_day(ts: Timestamp, utc_offset_hours: i32) -> String {
     local(ts, utc_offset_hours)
         .strftime("%-I:%M %p")
         .to_string()
@@ -30,7 +30,7 @@ pub fn day_label(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String
 
 /// "just now", "5 minutes ago", "3 hours ago" or "Yesterday at 6:12 PM".
 pub fn ago(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String {
-    let minutes = minutes_until(ts, now);
+    let minutes = minutes_since(ts, now);
     match minutes {
         0 => "just now".into(),
         1 => "a minute ago".into(),
@@ -42,13 +42,13 @@ pub fn ago(ts: Timestamp, utc_offset_hours: i32, now: Timestamp) -> String {
         _ => format!(
             "{} at {}",
             day_label(ts, utc_offset_hours, now),
-            clock(ts, utc_offset_hours)
+            time_of_day(ts, utc_offset_hours)
         ),
     }
 }
 
 /// A `ts` from the future, as by a clock that is ahead, is as good as now.
-fn minutes_until(ts: Timestamp, now: Timestamp) -> i64 {
+fn minutes_since(ts: Timestamp, now: Timestamp) -> i64 {
     ts.until(TimestampDifference::new(now).smallest(Unit::Minute))
         .unwrap_or_default()
         .get_minutes()
@@ -83,11 +83,11 @@ mod tests {
 
     #[test]
     fn times_read_like_slack() {
-        assert_eq!(clock(NOW, 0), "10:24 AM");
-        assert_eq!(clock(NOW, 3), "1:24 PM");
+        assert_eq!(time_of_day(NOW, 0), "10:24 AM");
+        assert_eq!(time_of_day(NOW, 3), "1:24 PM");
         // Ten days and 10h24m earlier lands on midnight.
-        assert_eq!(clock(minutes_ago(15_024), 0), "12:00 AM");
-        assert_eq!(clock(minutes_ago(15_024 - 12 * 60), 0), "12:00 PM");
+        assert_eq!(time_of_day(minutes_ago(15_024), 0), "12:00 AM");
+        assert_eq!(time_of_day(minutes_ago(15_024 - 12 * 60), 0), "12:00 PM");
 
         assert_eq!(day_label(NOW, 0, NOW), "Today");
         assert_eq!(day_label(minutes_ago(26 * 60), 0, NOW), "Yesterday");
@@ -106,7 +106,7 @@ mod tests {
     fn a_day_is_the_members_own() {
         // 23:30 UTC of the day before is already today in Kazan, three hours ahead.
         let late = minutes_ago(10 * 60 + 54);
-        assert_eq!(clock(late, 3), "2:30 AM");
+        assert_eq!(time_of_day(late, 3), "2:30 AM");
         assert_eq!(day_label(late, 0, NOW), "Yesterday");
         assert_eq!(day_label(late, 3, NOW), "Today");
         // Midnight UTC is still yesterday in New York, five hours behind.
@@ -144,9 +144,9 @@ mod tests {
 
     #[test]
     fn an_offset_no_place_has_is_read_as_utc() {
-        assert_eq!(clock(NOW, 40), clock(NOW, 0));
-        assert_eq!(clock(NOW, -40), clock(NOW, 0));
-        assert_eq!(clock(NOW, i32::MAX), "10:24 AM");
+        assert_eq!(time_of_day(NOW, 40), time_of_day(NOW, 0));
+        assert_eq!(time_of_day(NOW, -40), time_of_day(NOW, 0));
+        assert_eq!(time_of_day(NOW, i32::MAX), "10:24 AM");
     }
 
     #[test]

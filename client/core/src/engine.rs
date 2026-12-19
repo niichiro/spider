@@ -44,20 +44,12 @@ enum Refresh {
     NotReached(Failure),
 }
 
-struct EarlySend {
-    conversation_id: String,
-    thread_root_id: Option<String>,
-    text: String,
-}
-
 struct Engine<R: Remote, C: Cache> {
     options: Options,
     remote: Arc<R>,
     signed_in: Option<SignedIn<C>>,
     workspaces: Vec<Workspace>,
     view: View,
-    /// What was asked to be sent before the stream listed its chat; it goes once the client is in step.
-    early_sends: Vec<EarlySend>,
     link: ServerLink,
     /// When to send what waits again.
     retry_at: Option<Instant>,
@@ -85,7 +77,6 @@ impl Engine<Api, Store> {
             signed_in,
             workspaces: Vec::new(),
             view: View::default(),
-            early_sends: Vec::new(),
             link: ServerLink::default(),
             retry_at: None,
             retry_after: Backoff::default(),
@@ -462,8 +453,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     fn on_signed_out(&mut self) {
         self.link.stream_stopped();
-        // What never went is not the next session's to send.
-        self.early_sends.clear();
         self.retry_at = None;
         self.token_refresh_at = None;
         let Some(signed) = self.signed_in.take() else {
@@ -713,18 +702,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             return Ok(());
         };
         // Only a chat the member takes part in is written in.
-        let known = self.cache().conversation(&conversation_id)?.is_some();
-        if !known {
-            if self.link.in_step() {
-                tracing::debug!(chat = %conversation_id, "a message is asked for in a chat the member is not in");
-                return Ok(());
-            }
-            // Not in step yet: the stream may be on its way with the chat.
-            self.early_sends.push(EarlySend {
-                conversation_id,
-                thread_root_id,
-                text,
-            });
+        if self.cache().conversation(&conversation_id)?.is_none() {
+            tracing::debug!(chat = %conversation_id, "a message is asked for in a chat the member is not in");
             return Ok(());
         }
         // The key the message is sent under is its id until the server
@@ -1343,7 +1322,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         self.view.open = None;
         match self.first_channel()? {
             Some(first) => self.open_conversation(&first, emit).await,
-            None => Ok(()),
+            None => {
+                // Nothing takes its place: the next start opens nothing either.
+                self.cache_mut().set_open_conversation(None)?;
+                Ok(())
+            }
         }
     }
 
@@ -1360,16 +1343,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             && !self.cache().replies_loaded(root)?
         {
             self.load_replies(root, emit).await?;
-        }
-        // What was asked for before the chats were listed goes now, in the
-        for early in std::mem::take(&mut self.early_sends) {
-            self.send(
-                early.conversation_id,
-                early.thread_root_id,
-                early.text,
-                emit,
-            )
-            .await?;
         }
         self.send_pending(emit).await?;
         // What is read is told of, now that the server listens again.

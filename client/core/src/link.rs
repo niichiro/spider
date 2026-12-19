@@ -8,17 +8,17 @@ use crate::core::Tell;
 use crate::{Change, ConnectivityStatus};
 
 enum Standing {
-    /// Not reached; tried again at `again`.
-    Away {
-        again: Instant,
+    /// Not reached; tried again at `retry_at`.
+    Offline {
+        retry_at: Instant,
     },
-    Asked,
-    Answered,
-    Reaching {
+    Checking,
+    SignedIn,
+    OpeningStream {
         task: AbortHandle,
     },
     /// `in_step`: whether the stream brought the client in step with the server.
-    Open {
+    Streaming {
         task: AbortHandle,
         in_step: bool,
     },
@@ -27,34 +27,35 @@ enum Standing {
 impl Standing {
     fn connectivity(&self) -> ConnectivityStatus {
         match self {
-            Self::Away { .. } => ConnectivityStatus::Offline,
-            Self::Asked | Self::Reaching { .. } => ConnectivityStatus::Connecting,
-            Self::Answered | Self::Open { .. } => ConnectivityStatus::Online,
+            Self::Offline { .. } => ConnectivityStatus::Offline,
+            Self::Checking | Self::OpeningStream { .. } => ConnectivityStatus::Connecting,
+            Self::SignedIn | Self::Streaming { .. } => ConnectivityStatus::Online,
         }
     }
 
     fn task(&self) -> Option<&AbortHandle> {
         match self {
-            Self::Reaching { task } | Self::Open { task, .. } => Some(task),
+            Self::OpeningStream { task } | Self::Streaming { task, .. } => Some(task),
             _ => None,
         }
     }
 }
 
-/// The UI is told of a change in what it was told, not of every change in what goes on.
-pub(crate) struct Link {
+/// How the core stands with the server's stream. The UI is told of a change in what it was
+/// told, not of every change in what goes on.
+pub(crate) struct ServerLink {
     standing: Standing,
     /// What the UI heard last.
     told: ConnectivityStatus,
     backoff: Backoff,
 }
 
-impl Default for Link {
+impl Default for ServerLink {
     fn default() -> Self {
         Self {
             // Not reached yet: tried as soon as anything asks for the server.
-            standing: Standing::Away {
-                again: Instant::now(),
+            standing: Standing::Offline {
+                retry_at: Instant::now(),
             },
             told: ConnectivityStatus::Offline,
             backoff: Backoff::default(),
@@ -62,37 +63,37 @@ impl Default for Link {
     }
 }
 
-impl Link {
+impl ServerLink {
     /// Says how long the wait is.
-    pub(crate) fn away(&mut self, emit: Tell<'_>) -> Duration {
+    pub(crate) fn went_offline(&mut self, emit: Tell<'_>) -> Duration {
         let wait = self.backoff.next();
         self.became(
-            Standing::Away {
-                again: Instant::now() + wait,
+            Standing::Offline {
+                retry_at: Instant::now() + wait,
             },
             emit,
         );
         wait
     }
 
-    pub(crate) fn asking(&mut self, emit: Tell<'_>) {
-        self.became(Standing::Asked, emit);
+    pub(crate) fn checking(&mut self, emit: Tell<'_>) {
+        self.became(Standing::Checking, emit);
     }
 
-    pub(crate) fn answered(&mut self, emit: Tell<'_>) {
+    pub(crate) fn signed_in(&mut self, emit: Tell<'_>) {
         self.backoff.reset();
-        self.became(Standing::Answered, emit);
+        self.became(Standing::SignedIn, emit);
     }
 
-    pub(crate) fn reaching(&mut self, task: AbortHandle, emit: Tell<'_>) {
-        self.became(Standing::Reaching { task }, emit);
+    pub(crate) fn opening_stream(&mut self, task: AbortHandle, emit: Tell<'_>) {
+        self.became(Standing::OpeningStream { task }, emit);
     }
 
-    pub(crate) fn taken(&mut self, emit: Tell<'_>) {
+    pub(crate) fn stream_opened(&mut self, emit: Tell<'_>) {
         self.backoff.reset();
         // The task goes on reading: it is not stopped, only handed over.
-        if let Standing::Reaching { task } = &self.standing {
-            self.standing = Standing::Open {
+        if let Standing::OpeningStream { task } = &self.standing {
+            self.standing = Standing::Streaming {
                 task: task.clone(),
                 in_step: false,
             };
@@ -101,44 +102,44 @@ impl Link {
     }
 
     pub(crate) fn brought_in_step(&mut self) {
-        if let Standing::Open { in_step, .. } = &mut self.standing {
+        if let Standing::Streaming { in_step, .. } = &mut self.standing {
             *in_step = true;
         }
     }
 
     /// Ends the stream without a word; whoever calls says what comes next.
-    pub(crate) fn stops(&mut self) {
+    pub(crate) fn stream_stopped(&mut self) {
         if let Some(task) = self.standing.task() {
             task.abort();
         }
-        self.standing = Standing::Away {
-            again: Instant::now(),
+        self.standing = Standing::Offline {
+            retry_at: Instant::now(),
         };
     }
 
     /// When the server is tried again, if it is.
-    pub(crate) fn again(&self) -> Option<Instant> {
+    pub(crate) fn retry_at(&self) -> Option<Instant> {
         match self.standing {
-            Standing::Away { again } => Some(again),
+            Standing::Offline { retry_at } => Some(retry_at),
             _ => None,
         }
     }
 
     pub(crate) fn due(&self, now: Instant) -> bool {
-        matches!(self.standing, Standing::Away { again } if again <= now)
+        matches!(self.standing, Standing::Offline { retry_at } if retry_at <= now)
     }
 
     /// Whether the stream may bring something.
     pub(crate) fn open(&self) -> bool {
         matches!(
             self.standing,
-            Standing::Reaching { .. } | Standing::Open { .. }
+            Standing::OpeningStream { .. } | Standing::Streaming { .. }
         )
     }
 
     /// What is asked of the server can be asked now.
     pub(crate) fn in_step(&self) -> bool {
-        matches!(self.standing, Standing::Open { in_step: true, .. })
+        matches!(self.standing, Standing::Streaming { in_step: true, .. })
     }
 
     fn became(&mut self, next: Standing, emit: Tell<'_>) {

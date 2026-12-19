@@ -4,7 +4,7 @@ use spider_proto::spider::v1::event_envelope::Event;
 use crate::cache::Cache;
 use crate::error::Error;
 use crate::model::{Conversation, Member, Message};
-use crate::view::{Place, View};
+use crate::view::{ChatOrThread, View};
 use crate::{Change, wire};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,8 +24,8 @@ pub(crate) struct Touched {
     /// The stream brought the client in step: a snapshot came, or a replay ended.
     pub synced: bool,
     /// Who is typing where, until when, in milliseconds since the Unix epoch.
-    pub typing: Vec<(Place, String, i64)>,
-    pub fresh: Vec<Place>,
+    pub typing: Vec<(ChatOrThread, String, i64)>,
+    pub fresh: Vec<ChatOrThread>,
 }
 
 /// Of a row touched again before it is told of, the last is what stands.
@@ -46,31 +46,31 @@ pub(crate) fn apply(
     touched: &mut Touched,
 ) -> Result<Flow, Error> {
     match envelope.event.as_ref() {
-        Some(Event::Ready(ready)) => snapshot(cache, ready, changes, touched)?,
+        Some(Event::Ready(snapshot)) => ready(cache, snapshot, changes, touched)?,
         Some(Event::CaughtUp(_)) => touched.synced = true,
         Some(Event::ResyncRequired(_)) => return Ok(Flow::StartOver),
-        Some(Event::MessageNew(new)) => came(view, me, cache, new, touched)?,
-        Some(Event::MessageUpdated(updated)) => changed(view, me, cache, updated, touched)?,
+        Some(Event::MessageNew(new)) => message_new(view, me, cache, new, touched)?,
+        Some(Event::MessageUpdated(updated)) => message_updated(view, me, cache, updated, touched)?,
         Some(Event::MessageDeleted(gone)) => {
             if let Some(row) = cache.set_deleted(&gone.id)? {
-                shows(view, &row, touched);
+                show_if_open(view, &row, touched);
             }
         }
         Some(Event::ReactionSet(set)) => {
             if let Some(row) =
                 cache.react(&set.message_id, &set.emoji, &set.member_id, set.active)?
             {
-                shows(view, &row, touched);
+                show_if_open(view, &row, touched);
             }
         }
-        Some(Event::ReadReceipt(mark)) => read(view, me, cache, mark, touched)?,
+        Some(Event::ReadReceipt(mark)) => read_receipt(view, me, cache, mark, touched)?,
         Some(Event::ConversationUpdated(told)) => conversation_updated(cache, told, changes)?,
         Some(Event::ConversationRemoved(gone)) => {
             cache.remove_conversation(&gone.conversation_id)?;
             changes.push(Change::ConversationRemoved(gone.conversation_id.clone()));
         }
         Some(Event::Typing(typing)) => touched.typing.push((
-            Place {
+            ChatOrThread {
                 conversation_id: typing.conversation_id.clone(),
                 thread_root_id: (!typing.thread_root_id.is_empty())
                     .then(|| typing.thread_root_id.clone()),
@@ -80,7 +80,7 @@ pub(crate) fn apply(
         )),
         Some(Event::PresenceChanged(presence)) => {
             cache.set_presence(&presence.member_id, wire::presence(presence.presence))?;
-            told_of(cache, &presence.member_id, changes)?;
+            presence_changed(cache, &presence.member_id, changes)?;
         }
         Some(Event::MemberUpdated(told)) => {
             if let Some(from) = &told.member {
@@ -94,7 +94,7 @@ pub(crate) fn apply(
     Ok(Flow::GoOn)
 }
 
-fn snapshot(
+fn ready(
     cache: &dyn Cache,
     ready: &v1::ReadyEvent,
     changes: &mut Vec<Change>,
@@ -137,7 +137,7 @@ fn snapshot(
 
 /// Only what the UI can show is kept: the end of a loaded log or of an opened thread.
 /// What the member sent is theirs whatever chat it is in.
-fn came(
+fn message_new(
     view: &View,
     me: &str,
     cache: &dyn Cache,
@@ -173,9 +173,9 @@ fn came(
         }
         cache.accept(&row, &from.client_message_id)?;
     }
-    shows(view, &row, touched);
+    show_if_open(view, &row, touched);
     if row.author_id != me {
-        touched.fresh.push(Place {
+        touched.fresh.push(ChatOrThread {
             conversation_id: row.conversation_id.clone(),
             thread_root_id: row.thread_root_id.clone(),
         });
@@ -184,7 +184,7 @@ fn came(
 }
 
 /// What the cache does not hold is not added by it.
-fn changed(
+fn message_updated(
     view: &View,
     me: &str,
     cache: &dyn Cache,
@@ -204,13 +204,13 @@ fn changed(
         false => Some(told),
     };
     if let Some(row) = row {
-        shows(view, &row, touched);
+        show_if_open(view, &row, touched);
     }
     Ok(())
 }
 
 /// Only the fate of the member's own messages moves, and only in the place the mark is for.
-fn read(
+fn read_receipt(
     view: &View,
     me: &str,
     cache: &dyn Cache,
@@ -244,7 +244,7 @@ fn read(
     Ok(())
 }
 
-fn shows(view: &View, row: &Message, touched: &mut Touched) {
+fn show_if_open(view: &View, row: &Message, touched: &mut Touched) {
     let Some(open) = &view.open else {
         return;
     };
@@ -277,7 +277,7 @@ fn conversation_updated(
     Ok(())
 }
 
-fn told_of(cache: &dyn Cache, id: &str, changes: &mut Vec<Change>) -> Result<(), Error> {
+fn presence_changed(cache: &dyn Cache, id: &str, changes: &mut Vec<Change>) -> Result<(), Error> {
     if let Some(member) = cache.member(id)? {
         changes.push(Change::MemberUpdated(member));
     }

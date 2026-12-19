@@ -10,52 +10,52 @@ pub(crate) const TYPING_HEARTBEAT: Duration = Duration::from_secs(4);
 /// Two heartbeats without a key, whatever the UI says.
 const TYPING_IDLE: Duration = TYPING_HEARTBEAT.saturating_mul(2);
 
-/// A place where things happen and are read: a chat, or a thread of it.
+/// Where things happen and are read: a chat, or a thread of it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Place {
+pub struct ChatOrThread {
     pub conversation_id: String,
     pub thread_root_id: Option<String>,
 }
 
 /// The chat the UI shows, with the thread beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Open {
+pub struct Shown {
     pub conversation_id: String,
     pub thread_root_id: Option<String>,
 }
 
-impl Open {
-    pub fn chat(&self) -> Place {
+impl Shown {
+    pub fn chat(&self) -> ChatOrThread {
         self.place(None).expect("the chat is always a place")
     }
 
-    pub fn thread(&self) -> Option<Place> {
-        self.thread_root_id.as_ref().map(|root| Place {
+    pub fn thread(&self) -> Option<ChatOrThread> {
+        self.thread_root_id.as_ref().map(|root| ChatOrThread {
             conversation_id: self.conversation_id.clone(),
             thread_root_id: Some(root.clone()),
         })
     }
 
     /// `None` for a thread that is not shown.
-    pub fn place(&self, thread_root_id: Option<String>) -> Option<Place> {
+    pub fn place(&self, thread_root_id: Option<String>) -> Option<ChatOrThread> {
         let thread_root_id = match thread_root_id {
             None => None,
             Some(root) if Some(&root) == self.thread_root_id.as_ref() => Some(root),
             Some(_) => return None,
         };
-        Some(Place {
+        Some(ChatOrThread {
             conversation_id: self.conversation_id.clone(),
             thread_root_id,
         })
     }
 }
 
-/// The member's own typing: where, since when, whether the others were told.
-struct Mine {
-    at: Place,
-    keystroke: Instant,
-    last_tried: Instant,
-    told: bool,
+/// The member's own typing: where, when the last key was, when the others were last told, and whether at all.
+struct MyTyping {
+    place: ChatOrThread,
+    last_key_at: Instant,
+    last_told_at: Instant,
+    told_server: bool,
 }
 
 /// What a keystroke has the core tell the others.
@@ -64,19 +64,22 @@ pub(crate) enum Told {
     /// Nothing new: they were told already, and are told again on time.
     Nothing,
     /// That the member types in `at`, and stopped in `stopped` if they did.
-    Started { stopped: Option<Place>, at: Place },
+    Started {
+        stopped: Option<ChatOrThread>,
+        at: ChatOrThread,
+    },
 }
 
 /// What the member's typing needs from one moment to the next.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Typing {
     /// To be told again.
-    Still(Place),
+    Still(ChatOrThread),
     /// To be taken back.
-    Stopped(Place),
+    Stopped(ChatOrThread),
 }
 
-fn shown(open: &Option<Open>, place: &Place) -> bool {
+fn is_shown(open: &Option<Shown>, place: &ChatOrThread) -> bool {
     open.as_ref().is_some_and(|open| {
         place == &open.chat() || open.thread().is_some_and(|thread| thread == *place)
     })
@@ -84,24 +87,24 @@ fn shown(open: &Option<Open>, place: &Place) -> bool {
 
 #[derive(Default)]
 pub struct View {
-    pub open: Option<Open>,
+    pub open: Option<Shown>,
     /// Where the UI reads, each with the moment its next mark falls due (`None`: nothing to mark).
-    reading: Vec<(Place, Option<Instant>)>,
+    reading: Vec<(ChatOrThread, Option<Instant>)>,
     /// Who is typing in a place, in the order they started, and until when.
-    typing: HashMap<Place, Vec<(Member, Instant)>>,
-    mine: Option<Mine>,
+    typing: HashMap<ChatOrThread, Vec<(Member, Instant)>>,
+    my_typing: Option<MyTyping>,
 }
 
 impl View {
     /// Gives where the others were told the member typed, to be told they stopped.
-    pub fn moved_to(&mut self, open: Open) -> Option<Place> {
+    pub fn moved_to(&mut self, open: Shown) -> Option<ChatOrThread> {
         self.open = Some(open);
         self.stop_reading_elsewhere();
         self.left_typing()
     }
 
     /// The UI closed the thread; [`Self::moved_to`] says what that means.
-    pub fn thread_closed(&mut self) -> Option<Place> {
+    pub fn thread_closed(&mut self) -> Option<ChatOrThread> {
         if let Some(open) = &mut self.open {
             open.thread_root_id = None;
         }
@@ -111,15 +114,15 @@ impl View {
 
     fn stop_reading_elsewhere(&mut self) {
         let open = &self.open;
-        self.reading.retain(|(place, _)| shown(open, place));
+        self.reading.retain(|(place, _)| is_shown(open, place));
     }
 
-    pub fn place(&self, thread_root_id: Option<String>) -> Option<Place> {
+    pub fn place(&self, thread_root_id: Option<String>) -> Option<ChatOrThread> {
         self.open.as_ref()?.place(thread_root_id)
     }
 
     /// Whether the UI reads the place: it shows the end of what is there.
-    pub fn reading(&mut self, place: Place, reading: bool, now: Instant) {
+    pub fn reading(&mut self, place: ChatOrThread, reading: bool, now: Instant) {
         if reading {
             if !self.reading.iter().any(|(at, _)| at == &place) {
                 self.reading.push((place, Some(now + READ_DEBOUNCE)));
@@ -130,7 +133,7 @@ impl View {
     }
 
     /// Marked read a moment later, if the UI is reading there.
-    pub fn something_new(&mut self, place: &Place, now: Instant) {
+    pub fn something_new(&mut self, place: &ChatOrThread, now: Instant) {
         if let Some((_, due)) = self.reading.iter_mut().find(|(at, _)| at == place) {
             *due = due.or(Some(now + READ_DEBOUNCE));
         }
@@ -144,7 +147,7 @@ impl View {
     }
 
     /// Nothing stays due until something new comes.
-    pub fn marks_due(&mut self, now: Instant) -> Vec<Place> {
+    pub fn marks_due(&mut self, now: Instant) -> Vec<ChatOrThread> {
         let due = self
             .reading
             .iter()
@@ -163,7 +166,7 @@ impl View {
         self.reading.iter().filter_map(|(_, due)| *due).min()
     }
 
-    pub fn typing_came(&mut self, place: Place, member: Member, until: Instant) {
+    pub fn typing_came(&mut self, place: ChatOrThread, member: Member, until: Instant) {
         let typing = self.typing.entry(place).or_default();
         match typing.iter_mut().find(|(who, _)| who.id == member.id) {
             Some(known) => known.1 = until,
@@ -202,7 +205,7 @@ impl View {
     }
 
     /// Who is typing in the place now, in the order they started.
-    pub fn typing_in(&self, place: &Place, now: Instant) -> Vec<Member> {
+    pub fn typing_in(&self, place: &ChatOrThread, now: Instant) -> Vec<Member> {
         self.typing
             .get(place)
             .into_iter()
@@ -220,72 +223,74 @@ impl View {
             .min()
     }
 
-    pub fn keystroke(&mut self, at: Place, now: Instant) -> Told {
-        if let Some(mine) = self.mine.as_mut().filter(|mine| mine.at == at) {
-            mine.keystroke = now;
+    pub fn keystroke(&mut self, at: ChatOrThread, now: Instant) -> Told {
+        if let Some(mine) = self.my_typing.as_mut().filter(|mine| mine.place == at) {
+            mine.last_key_at = now;
             return Told::Nothing;
         }
         let stopped = self.left_typing();
-        self.mine = Some(Mine {
-            at: at.clone(),
-            keystroke: now,
-            last_tried: now,
-            told: true,
+        self.my_typing = Some(MyTyping {
+            place: at.clone(),
+            last_key_at: now,
+            last_told_at: now,
+            told_server: true,
         });
         Told::Started { stopped, at }
     }
 
     /// Gives where the others were told they typed, to be told they stopped.
-    pub fn typing_stopped(&mut self, at: &Place) -> Option<Place> {
-        self.mine
+    pub fn typing_stopped(&mut self, at: &ChatOrThread) -> Option<ChatOrThread> {
+        self.my_typing
             .as_ref()
-            .is_some_and(|mine| mine.at == *at)
+            .is_some_and(|mine| mine.place == *at)
             .then(|| self.left_typing())
             .flatten()
     }
 
     /// The member types nowhere any more; gives the place to be told they stopped.
-    pub fn left_typing(&mut self) -> Option<Place> {
+    pub fn left_typing(&mut self) -> Option<ChatOrThread> {
         let told = self
-            .mine
+            .my_typing
             .as_ref()
-            .filter(|mine| mine.told)
-            .map(|mine| mine.at.clone());
-        self.mine = None;
+            .filter(|mine| mine.told_server)
+            .map(|mine| mine.place.clone());
+        self.my_typing = None;
         told
     }
 
     /// The others could not be told: the next beat tells them, or the stream coming back.
     pub fn typing_untold(&mut self) {
-        if let Some(mine) = &mut self.mine {
-            mine.told = false;
+        if let Some(mine) = &mut self.my_typing {
+            mine.told_server = false;
         }
     }
 
     pub fn typing_tick(&mut self, now: Instant) -> Option<Typing> {
-        let mine = self.mine.as_mut()?;
+        let mine = self.my_typing.as_mut()?;
         // Two heartbeats without a key: the member stopped typing, whatever
         // the UI said.
-        if now >= mine.keystroke + TYPING_IDLE {
+        if now >= mine.last_key_at + TYPING_IDLE {
             // Whoever was not told they typed is not told they stopped.
-            let stopped = mine.told.then(|| Typing::Stopped(mine.at.clone()));
-            self.mine = None;
+            let stopped = mine
+                .told_server
+                .then(|| Typing::Stopped(mine.place.clone()));
+            self.my_typing = None;
             return stopped;
         }
         // Told before: said again at the next beat. Not told: now.
-        if mine.told && now < mine.last_tried + TYPING_HEARTBEAT {
+        if mine.told_server && now < mine.last_told_at + TYPING_HEARTBEAT {
             return None;
         }
-        mine.last_tried = now;
-        mine.told = true;
-        Some(Typing::Still(mine.at.clone()))
+        mine.last_told_at = now;
+        mine.told_server = true;
+        Some(Typing::Still(mine.place.clone()))
     }
 
     pub fn next_keystroke_check(&self) -> Option<Instant> {
-        self.mine.as_ref().map(|mine| {
+        self.my_typing.as_ref().map(|mine| {
             // A beat after the last try, told or not: nothing is tried at
             // once, and again at once. The stream coming back tells sooner.
-            (mine.last_tried + TYPING_HEARTBEAT).min(mine.keystroke + TYPING_IDLE)
+            (mine.last_told_at + TYPING_HEARTBEAT).min(mine.last_key_at + TYPING_IDLE)
         })
     }
 }
@@ -294,18 +299,18 @@ impl View {
 mod tests {
     use tokio::time::{Duration, Instant};
 
-    use super::{Open, READ_DEBOUNCE, TYPING_HEARTBEAT, Told, Typing, View};
+    use super::{READ_DEBOUNCE, Shown, TYPING_HEARTBEAT, Told, Typing, View};
     use crate::model::Member;
 
-    fn general() -> Open {
-        Open {
+    fn general() -> Shown {
+        Shown {
             conversation_id: "general".into(),
             thread_root_id: None,
         }
     }
 
-    fn thread(root: &str) -> Open {
-        Open {
+    fn thread(root: &str) -> Shown {
+        Shown {
             thread_root_id: Some(root.into()),
             ..general()
         }
@@ -327,7 +332,7 @@ mod tests {
         assert_eq!(general().thread(), None);
         assert_eq!(
             thread("m1").thread(),
-            Some(super::Place {
+            Some(super::ChatOrThread {
                 conversation_id: "general".into(),
                 thread_root_id: Some("m1".into()),
             })
@@ -382,7 +387,7 @@ mod tests {
         assert_eq!(view.next_mark(), Some(now + READ_DEBOUNCE));
         view.moved_to(general());
         view.reading(chat.clone(), true, now);
-        view.moved_to(Open {
+        view.moved_to(Shown {
             conversation_id: "random".into(),
             thread_root_id: None,
         });
@@ -454,11 +459,11 @@ mod tests {
         let now = Instant::now();
         let mut view = View::default();
         let (general, random) = (
-            Open {
+            Shown {
                 conversation_id: "general".into(),
                 thread_root_id: None,
             },
-            Open {
+            Shown {
                 conversation_id: "random".into(),
                 thread_root_id: None,
             },

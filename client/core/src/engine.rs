@@ -12,12 +12,12 @@ use uuid::Uuid;
 use crate::cache::{Cache, Store};
 use crate::core::{Core, Tell, ToCore};
 use crate::error::Error;
-use crate::link::{Backoff, Link};
+use crate::link::{Backoff, ServerLink};
 use crate::model::{Member, Message, Preference, SignInError, Workspace, moment};
 use crate::remote::{Api, Remote};
 use crate::session::{self, Session};
 use crate::sync::{Flow, Touched, apply};
-use crate::view::{Open, Place, Told, Typing, View};
+use crate::view::{ChatOrThread, Shown, Told, Typing, View};
 use crate::wire;
 use crate::{Change, Command, Failure, Log, Page, Password, Reason, Thread};
 
@@ -52,7 +52,7 @@ struct Engine<R: Remote, C: Cache> {
     view: View,
     /// What was asked to be sent before the stream listed its chat; it goes once the client is in step.
     early: Vec<(String, Option<String>, String)>,
-    link: Link,
+    link: ServerLink,
     /// When to send what waits again.
     retry: Option<Instant>,
     retry_after: Backoff,
@@ -80,7 +80,7 @@ impl Engine<Api, Store> {
             workspaces: Vec::new(),
             view: View::default(),
             early: Vec::new(),
-            link: Link::default(),
+            link: ServerLink::default(),
             retry: None,
             retry_after: Backoff::default(),
             token_due: None,
@@ -155,7 +155,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let (sent, received) = mpsc::unbounded_channel();
         // What the stream before would have brought is not waited for.
         let task = tokio::spawn(pump(self.remote.clone(), token, after_seq, sent)).abort_handle();
-        self.link.reaching(task, emit);
+        self.link.opening_stream(task, emit);
         *events = received;
         tracing::debug!(from = after_seq, "the stream is opened");
         Ok(())
@@ -180,7 +180,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         for next in waiting {
             match next {
                 FromStream::Event(envelope) => batch.push(*envelope),
-                FromStream::Open => self.link.taken(emit),
+                FromStream::Open => self.link.stream_opened(emit),
                 FromStream::Ended(how) => {
                     if !batch.is_empty() {
                         self.apply(batch, events, emit).await?;
@@ -215,7 +215,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 }
             }
         }
-        let again = self.link.away(emit);
+        let again = self.link.went_offline(emit);
         tracing::debug!(?how, in = ?again, "the stream ended; tried again later");
         Ok(())
     }
@@ -264,7 +264,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     fn next_wakeup(&self) -> Option<Instant> {
         [
-            self.link.again(),
+            self.link.retry_at(),
             self.retry,
             self.token_due,
             self.view.next_mark(),
@@ -278,16 +278,16 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     /// Asked again and again, a little later each time, until the server answers.
     async fn look_for_server(&mut self, emit: Tell<'_>) -> Result<(), Error> {
-        self.link.asking(emit);
+        self.link.checking(emit);
         match self.remote.spaces().await {
             Ok(workspaces) => {
                 self.workspaces = workspaces;
                 emit(Change::Workspaces(self.workspaces.clone()));
-                self.link.answered(emit);
+                self.link.signed_in(emit);
             }
             Err(failure) => {
                 tracing::debug!(%failure, "the server is not reached");
-                self.link.away(emit);
+                self.link.went_offline(emit);
             }
         }
         Ok(())
@@ -344,7 +344,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 // The server went while the member sat at the sign-in: it is
                 // looked for again, as when it was not there at the start.
                 if failure.not_reached() {
-                    self.link.away(emit);
+                    self.link.went_offline(emit);
                 }
                 return Ok(());
             }
@@ -399,7 +399,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.link.stops();
+        self.link.stream_stopped();
         self.view = View::default();
         if let Some((me, workspace)) = &signed_in_as {
             self.cache_mut().together(|cache| {
@@ -431,7 +431,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         emit(Change::MemberList(members));
         emit(Change::ConversationList(chats));
         if let Some(conversation_id) = open {
-            self.view.open = Some(Open {
+            self.view.open = Some(Shown {
                 conversation_id,
                 thread_root_id: None,
             });
@@ -455,7 +455,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn leave(&mut self) {
-        self.link.stops();
+        self.link.stream_stopped();
         // What never went is not the next session's to send.
         self.early.clear();
         self.retry = None;
@@ -633,7 +633,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if same {
             return Ok(());
         }
-        let stopped = self.view.moved_to(Open {
+        let stopped = self.view.moved_to(Shown {
             conversation_id: id.to_owned(),
             thread_root_id: None,
         });
@@ -668,7 +668,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if !shown {
             return Ok(());
         }
-        let stopped = self.view.moved_to(Open {
+        let stopped = self.view.moved_to(Shown {
             conversation_id: open.conversation_id,
             thread_root_id: Some(root.to_owned()),
         });
@@ -985,7 +985,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
     }
 
-    pub(super) async fn tell_typing(&mut self, place: &Place, typing: bool) {
+    pub(super) async fn tell_typing(&mut self, place: &ChatOrThread, typing: bool) {
         if !self.link.in_step() {
             if typing {
                 self.view.typing_untold();
@@ -1012,7 +1012,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
     }
 
-    pub(super) async fn mark_read(&mut self, place: &Place) {
+    pub(super) async fn mark_read(&mut self, place: &ChatOrThread) {
         if !self.link.in_step() {
             return;
         }
@@ -1144,7 +1144,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(open) = self.view.open.as_ref() else {
             return;
         };
-        let in_log = shown(&touched.log, |row| {
+        let in_log = of_open_place(&touched.log, |row| {
             row.conversation_id == open.conversation_id && row.thread_root_id.is_none()
         });
         if !in_log.is_empty() || !touched.log_gone.is_empty() {
@@ -1156,7 +1156,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(root) = open.thread_root_id.as_deref() else {
             return;
         };
-        let in_thread = shown(&touched.thread, |row| {
+        let in_thread = of_open_place(&touched.thread, |row| {
             row.conversation_id == open.conversation_id
                 && (row.thread_root_id.as_deref() == Some(root) || row.id == root)
         });
@@ -1280,7 +1280,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if self.view.open.is_none()
             && let Some(first) = self.landing()?
         {
-            self.view.open = Some(Open {
+            self.view.open = Some(Shown {
                 conversation_id: first.clone(),
                 thread_root_id: None,
             });
@@ -1359,7 +1359,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 }
 
 /// Only what is shown in the open place, oldest first.
-fn shown(rows: &[Message], is_shown: impl Fn(&Message) -> bool) -> Vec<Message> {
+fn of_open_place(rows: &[Message], is_shown: impl Fn(&Message) -> bool) -> Vec<Message> {
     let mut rows: Vec<Message> = rows.iter().filter(|row| is_shown(row)).cloned().collect();
     rows.sort_by_key(|row| row.seq);
     rows
@@ -1431,6 +1431,6 @@ pub async fn run(
             },
         }
     }
-    engine.link.stops();
+    engine.link.stream_stopped();
     Ok(())
 }

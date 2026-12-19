@@ -10,7 +10,7 @@ use crate::Change;
 use crate::cache::Cache;
 use crate::cache::{Store, account, conversation, member, message, receipt};
 use crate::model::{Message as Kept, Preference, Presence as KeptPresence};
-use crate::view::{Open, View};
+use crate::view::{Shown, View};
 use crate::wire;
 use jiff::Timestamp;
 
@@ -97,7 +97,7 @@ fn opened(store: &mut Store) -> View {
         })
         .expect("the cache is filled");
     let mut view = View::default();
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: None,
     });
@@ -209,7 +209,7 @@ fn a_message_older_than_what_the_log_or_the_thread_keeps_is_not_kept() {
             message::put(db, &wire::message(&reply("r3", "general", "root", 7, LENA)))
         })
         .expect("a thread with a page of replies");
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });
@@ -246,7 +246,7 @@ fn my_own_message_is_nothing_new_to_read() {
 fn a_reply_is_kept_once_its_thread_was_opened() {
     let mut store = Store::memory(ME, "artek-2026").expect("a cache");
     let mut view = opened(&mut store);
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });
@@ -349,7 +349,7 @@ fn an_update_or_a_deletion_changes_only_what_the_cache_holds() {
 fn a_reaction_is_set_and_told_where_the_message_shows() {
     let mut store = Store::memory(ME, "artek-2026").expect("a cache");
     let mut view = opened(&mut store);
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });
@@ -379,7 +379,7 @@ fn a_reaction_is_set_and_told_where_the_message_shows() {
 fn a_mark_moves_my_messages_of_its_place_only() {
     let mut store = Store::memory(ME, "artek-2026").expect("a cache");
     let mut view = opened(&mut store);
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });
@@ -713,7 +713,7 @@ fn what_changed_in_the_thread_shown_beside_the_log_is_shown_there() {
     store
         .write(|db| message::set_replies_loaded(db, "root"))
         .expect("the thread is opened");
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });
@@ -768,7 +768,7 @@ fn the_echo_of_a_reply_of_mine_takes_the_waiting_one_out_of_the_thread() {
         .write(|db| message::set_replies_loaded(db, "root"))
         .expect("the thread is opened");
     let mut view = opened(&mut store);
-    view.moved_to(Open {
+    view.moved_to(Shown {
         conversation_id: "general".into(),
         thread_root_id: Some("root".into()),
     });

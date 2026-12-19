@@ -3,7 +3,7 @@ use spider_proto::spider::v1::event_envelope::Event;
 
 use crate::cache::Cache;
 use crate::error::Error;
-use crate::model::{Conversation, Member};
+use crate::model::{Conversation, Member, Message};
 use crate::view::{Place, View};
 use crate::{Change, wire};
 
@@ -15,17 +15,25 @@ pub(crate) enum Flow {
 
 #[derive(Default)]
 pub(crate) struct Touched {
-    pub log: Vec<String>,
+    /// What is shown now, as it stands.
+    pub log: Vec<Message>,
     /// What waited there and is gone: taken by the server, or taken back.
     pub log_gone: Vec<String>,
-    pub thread: Vec<String>,
+    pub thread: Vec<Message>,
     pub thread_gone: Vec<String>,
-    /// The stream brought the client in step: a snapshot came, or a replay
-    /// ended.
+    /// The stream brought the client in step: a snapshot came, or a replay ended.
     pub synced: bool,
     /// Who is typing where, until when, in milliseconds since the Unix epoch.
     pub typing: Vec<(Place, String, i64)>,
     pub fresh: Vec<Place>,
+}
+
+/// Of a row touched again before it is told of, the last is what stands.
+fn touch(shown: &mut Vec<Message>, row: &Message) {
+    match shown.iter_mut().find(|kept| kept.id == row.id) {
+        Some(kept) => *kept = row.clone(),
+        None => shown.push(row.clone()),
+    }
 }
 
 /// Applying an event again changes nothing.
@@ -42,15 +50,17 @@ pub(crate) fn apply(
         Some(Event::CaughtUp(_)) => touched.synced = true,
         Some(Event::ResyncRequired(_)) => return Ok(Flow::StartOver),
         Some(Event::MessageNew(new)) => came(view, me, cache, new, touched)?,
-        Some(Event::MessageUpdated(updated)) => changed(view, cache, updated, touched)?,
+        Some(Event::MessageUpdated(updated)) => changed(view, me, cache, updated, touched)?,
         Some(Event::MessageDeleted(gone)) => {
-            if cache.set_deleted(&gone.id)? {
-                shows(view, cache, &gone.id, touched)?;
+            if let Some(row) = cache.set_deleted(&gone.id)? {
+                shows(view, &row, touched);
             }
         }
         Some(Event::ReactionSet(set)) => {
-            if cache.react(&set.message_id, &set.emoji, &set.member_id, set.active)? {
-                shows(view, cache, &set.message_id, touched)?;
+            if let Some(row) =
+                cache.react(&set.message_id, &set.emoji, &set.member_id, set.active)?
+            {
+                shows(view, &row, touched);
             }
         }
         Some(Event::ReadReceipt(mark)) => read(view, me, cache, mark, touched)?,
@@ -139,22 +149,9 @@ fn came(
     };
     let row = wire::message(from);
     if from.client_message_id.is_empty() {
-        let thread_root_id = row.thread_root_id.as_deref();
-        let kept = match thread_root_id {
-            Some(root) => cache.replies_loaded(root)?,
-            None => cache.log_loaded(&row.conversation_id)?,
-        };
-        if !kept {
+        if !cache.keep_new(&row)? {
             return Ok(());
         }
-        let oldest = cache.oldest(&row.conversation_id, thread_root_id)?;
-        if row
-            .seq
-            .is_some_and(|seq| oldest.is_some_and(|oldest| seq < oldest))
-        {
-            return Ok(());
-        }
-        cache.keep_message(&row)?;
     } else {
         // Of a chat the cache let go — the member left it, or a snapshot came
         // without it — nothing is kept: an echo does not bring the chat back.
@@ -176,7 +173,7 @@ fn came(
         }
         cache.accept(&row, &from.client_message_id)?;
     }
-    shows(view, cache, &row.id, touched)?;
+    shows(view, &row, touched);
     if row.author_id != me {
         touched.fresh.push(Place {
             conversation_id: row.conversation_id.clone(),
@@ -189,6 +186,7 @@ fn came(
 /// What the cache does not hold is not added by it.
 fn changed(
     view: &View,
+    me: &str,
     cache: &dyn Cache,
     updated: &v1::MessageUpdatedEvent,
     touched: &mut Touched,
@@ -196,12 +194,19 @@ fn changed(
     let Some(from) = &updated.message else {
         return Ok(());
     };
-    if cache.message(&from.id)?.is_none() {
+    let told = wire::message(from);
+    if !cache.update_message(&told)? {
         return Ok(());
     }
-    let row = wire::message(from);
-    cache.keep_message(&row)?;
-    shows(view, cache, &row.id, touched)
+    // How far the member's own got is read off the marks, which the event does not carry.
+    let row = match told.author_id == me {
+        true => cache.message(&told.id)?,
+        false => Some(told),
+    };
+    if let Some(row) = row {
+        shows(view, &row, touched);
+    }
+    Ok(())
 }
 
 /// Only the fate of the member's own messages moves, and only in the place the mark is for.
@@ -233,32 +238,30 @@ fn read(
     } else {
         &mut touched.log
     };
-    shown.extend(own);
+    for row in own {
+        touch(shown, &row);
+    }
     Ok(())
 }
 
-fn shows(view: &View, cache: &dyn Cache, id: &str, touched: &mut Touched) -> Result<(), Error> {
-    let Some(row) = cache.message(id)? else {
-        return Ok(());
-    };
+fn shows(view: &View, row: &Message, touched: &mut Touched) {
     let Some(open) = &view.open else {
-        return Ok(());
+        return;
     };
     if open.conversation_id != row.conversation_id {
-        return Ok(());
+        return;
     }
     if let Some(root) = &row.thread_root_id {
         if open.thread_root_id.as_ref() == Some(root) {
-            touched.thread.push(id.to_owned());
+            touch(&mut touched.thread, row);
         }
     } else {
-        touched.log.push(id.to_owned());
+        touch(&mut touched.log, row);
         // The root of the open thread is shown beside the log as well.
-        if open.thread_root_id.as_deref() == Some(id) {
-            touched.thread.push(id.to_owned());
+        if open.thread_root_id.as_deref() == Some(row.id.as_str()) {
+            touch(&mut touched.thread, row);
         }
     }
-    Ok(())
 }
 
 fn conversation_updated(

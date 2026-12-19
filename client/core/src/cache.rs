@@ -86,6 +86,14 @@ pub(crate) trait Cache {
     /// In the place of what was there under its id; how much of a thread is cached stays.
     fn keep_message(&self, message: &Message) -> Result<(), Error>;
 
+    /// A message as it came from the server: kept only where the cache can show it.
+    /// Says whether it was kept.
+    fn keep_new(&self, message: &Message) -> Result<bool, Error>;
+
+    /// What the server tells of a message again: takes the place of what was there and adds
+    /// nothing. Says whether anything was.
+    fn update_message(&self, message: &Message) -> Result<bool, Error>;
+
     /// The one that waited under `sent_as` is replaced by this one; its id is told for the UI to let go of.
     /// `None` when nothing waited.
     fn accept(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error>;
@@ -99,10 +107,17 @@ pub(crate) trait Cache {
     /// `false` when the server took it already.
     fn take_back(&self, id: &str) -> Result<bool, Error>;
 
-    fn set_deleted(&self, id: &str) -> Result<bool, Error>;
+    /// The message as it stands now; `None` when the cache does not hold it.
+    fn set_deleted(&self, id: &str) -> Result<Option<Message>, Error>;
 
-    /// `false` when the message is not in the cache.
-    fn react(&self, id: &str, emoji: &str, member: &str, active: bool) -> Result<bool, Error>;
+    /// The message as it stands now; `None` when the cache does not hold it.
+    fn react(
+        &self,
+        id: &str,
+        emoji: &str,
+        member: &str,
+        active: bool,
+    ) -> Result<Option<Message>, Error>;
 
     fn oldest(
         &self,
@@ -125,13 +140,13 @@ pub(crate) trait Cache {
 
     fn set_replies_loaded(&self, root_id: &str) -> Result<(), Error>;
 
-    /// The member's own messages there: the ones whose fate the marks of the others decide.
+    /// The member's own messages there, as they stand: the ones whose fate the marks of the others decide.
     fn own_in(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         me: &str,
-    ) -> Result<Vec<String>, Error>;
+    ) -> Result<Vec<Message>, Error>;
 
     fn set_has_older_replies(&self, root_id: &str, has_older: bool) -> Result<(), Error>;
 
@@ -314,6 +329,14 @@ impl Cache for Store {
         Ok(message::put(&self.conn, message)?)
     }
 
+    fn keep_new(&self, message: &Message) -> Result<bool, Error> {
+        Ok(message::keep_new(&self.conn, message)?)
+    }
+
+    fn update_message(&self, message: &Message) -> Result<bool, Error> {
+        Ok(message::update_message(&self.conn, message)?)
+    }
+
     fn accept(&self, message: &Message, sent_as: &str) -> Result<Option<String>, Error> {
         Ok(message::accept(&self.conn, message, sent_as)?)
     }
@@ -330,11 +353,17 @@ impl Cache for Store {
         Ok(message::take_back(&self.conn, id)?)
     }
 
-    fn set_deleted(&self, id: &str) -> Result<bool, Error> {
+    fn set_deleted(&self, id: &str) -> Result<Option<Message>, Error> {
         Ok(message::set_deleted(&self.conn, id)?)
     }
 
-    fn react(&self, id: &str, emoji: &str, member: &str, active: bool) -> Result<bool, Error> {
+    fn react(
+        &self,
+        id: &str,
+        emoji: &str,
+        member: &str,
+        active: bool,
+    ) -> Result<Option<Message>, Error> {
         Ok(message::react(&self.conn, id, emoji, member, active)?)
     }
 
@@ -383,7 +412,7 @@ impl Cache for Store {
         conversation_id: &str,
         thread_root_id: Option<&str>,
         me: &str,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         Ok(message::own_in(
             &self.conn,
             conversation_id,

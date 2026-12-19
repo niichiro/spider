@@ -378,20 +378,22 @@ fn a_deleted_message_keeps_its_place_without_its_text_and_its_reactions() {
             message::put(db, &said("m1", "general", 1, "lena"))?;
             message::react(db, "m1", "🔥", ME, true)
         })
-        .expect("a message with a reaction");
-    assert!(
-        store
-            .write(|db| message::set_deleted(db, "m1"))
-            .expect("deleted")
-    );
+        .expect("a message with a reaction")
+        .expect("the message as it stands");
     let deleted = store
-        .read(|db| message::get(db, "m1"))
-        .expect("read")
+        .write(|db| message::set_deleted(db, "m1"))
+        .expect("deleted")
         .expect("still there");
     assert!(deleted.deleted);
     assert_eq!(deleted.text, "");
     assert!(deleted.reactions.is_empty());
     assert_eq!(deleted.seq, Some(1));
+    assert!(
+        store
+            .write(|db| message::set_deleted(db, "m9"))
+            .expect("deleted")
+            .is_none()
+    );
 }
 
 #[test]
@@ -401,19 +403,15 @@ fn reactions_are_kept_in_the_order_they_came_in() {
     store
         .write(|db| message::put(db, &said("m1", "general", 1, "lena")))
         .expect("a message");
-    store
-        .write(|db| {
-            message::react(db, "m1", "🔥", "lena", true)?;
-            message::react(db, "m1", "✅", "timur", true)?;
-            message::react(db, "m1", "🔥", "timur", true)?;
-            message::react(db, "m1", "🔥", "lena", false)
-        })
-        .expect("reactions are set");
     let reactions = store
-        .read(|db| message::get(db, "m1"))
-        .expect("read")
-        .expect("the message")
-        .reactions;
+        .write(|db| {
+            for (emoji, member) in [("🔥", "lena"), ("✅", "timur"), ("🔥", "timur")] {
+                assert!(message::react(db, "m1", emoji, member, true)?.is_some());
+            }
+            Ok(message::react(db, "m1", "🔥", "lena", false)?.map(|row| row.reactions))
+        })
+        .expect("reactions are set")
+        .expect("the message as it stands");
     assert_eq!(
         reactions,
         [
@@ -422,9 +420,10 @@ fn reactions_are_kept_in_the_order_they_came_in() {
         ]
     );
     assert!(
-        !store
+        store
             .write(|db| message::react(db, "m9", "🔥", ME, true))
             .expect("set")
+            .is_none()
     );
 }
 

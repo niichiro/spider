@@ -60,28 +60,32 @@ pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Messag
     Ok(Some(message))
 }
 
-pub(crate) fn put(conn: &Connection, message: &Message) -> rusqlite::Result<()> {
+/// `gate` says which row may go in; what is there under its id is replaced.
+fn upsert(conn: &Connection, message: &Message, gate: &str) -> rusqlite::Result<usize> {
     conn.execute(
-        "INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms,
-            edited, deleted, text, reply_count, reply_authors, last_reply_ms, unread_replies,
-            recipients, reactions, failed, has_older_replies)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)
-         ON CONFLICT (id) DO UPDATE SET
-             conversation_id = excluded.conversation_id,
-             seq = excluded.seq,
-             thread_root_id = excluded.thread_root_id,
-             author_id = excluded.author_id,
-             created_ms = excluded.created_ms,
-             edited = excluded.edited,
-             deleted = excluded.deleted,
-             text = excluded.text,
-             reply_count = excluded.reply_count,
-             reply_authors = excluded.reply_authors,
-             last_reply_ms = excluded.last_reply_ms,
-             unread_replies = excluded.unread_replies,
-             recipients = excluded.recipients,
-             reactions = excluded.reactions,
-             failed = excluded.failed",
+        &format!(
+            "INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms,
+                edited, deleted, text, reply_count, reply_authors, last_reply_ms, unread_replies,
+                recipients, reactions, failed, has_older_replies)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0
+             {gate}
+             ON CONFLICT (id) DO UPDATE SET
+                 conversation_id = excluded.conversation_id,
+                 seq = excluded.seq,
+                 thread_root_id = excluded.thread_root_id,
+                 author_id = excluded.author_id,
+                 created_ms = excluded.created_ms,
+                 edited = excluded.edited,
+                 deleted = excluded.deleted,
+                 text = excluded.text,
+                 reply_count = excluded.reply_count,
+                 reply_authors = excluded.reply_authors,
+                 last_reply_ms = excluded.last_reply_ms,
+                 unread_replies = excluded.unread_replies,
+                 recipients = excluded.recipients,
+                 reactions = excluded.reactions,
+                 failed = excluded.failed"
+        ),
         params![
             message.id,
             message.conversation_id,
@@ -100,8 +104,36 @@ pub(crate) fn put(conn: &Connection, message: &Message) -> rusqlite::Result<()> 
             packed(&message.reactions),
             code(message.failed),
         ],
-    )?;
-    Ok(())
+    )
+}
+
+pub(crate) fn put(conn: &Connection, message: &Message) -> rusqlite::Result<()> {
+    // The `WHERE` is what tells the parser that the `ON` is the upsert's.
+    upsert(conn, message, "WHERE true").map(|_| ())
+}
+
+/// A message as it came from the server: kept only where the cache can show it — the tail of
+/// its chat or the page of its thread is there, and it is not before what they hold.
+/// Says whether it was kept; of a chat or a thread the cache does not hold, nothing is.
+pub(crate) fn keep_new(conn: &Connection, message: &Message) -> rusqlite::Result<bool> {
+    let shown = match message.thread_root_id.as_deref() {
+        None => "EXISTS (SELECT 1 FROM conversation WHERE id = ?2 AND tail_loaded = 1)",
+        Some(_) => "EXISTS (SELECT 1 FROM message WHERE id = ?4 AND replies_loaded = 1)",
+    };
+    let oldest = "SELECT MIN(seq) FROM message
+        WHERE conversation_id = ?2 AND thread_root_id IS ?4 AND seq IS NOT NULL";
+    let gate = format!("WHERE {shown} AND (?3 IS NULL OR ?3 >= COALESCE(({oldest}), 0))");
+    Ok(upsert(conn, message, &gate)? > 0)
+}
+
+/// What the server tells of a message again: takes the place of what the cache held and adds
+/// nothing. Says whether anything was there.
+pub(crate) fn update_message(conn: &Connection, message: &Message) -> rusqlite::Result<bool> {
+    Ok(upsert(
+        conn,
+        message,
+        "WHERE EXISTS (SELECT 1 FROM message WHERE id = ?1)",
+    )? > 0)
 }
 
 pub(crate) fn accept(
@@ -138,26 +170,32 @@ pub(crate) fn take_back(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     Ok(conn.execute("DELETE FROM message WHERE id = ?1 AND seq IS NULL", [id])? > 0)
 }
 
-pub(crate) fn set_deleted(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    Ok(conn.execute(
+/// The message as it stands now; `None` when the cache does not hold it.
+pub(crate) fn set_deleted(conn: &Connection, id: &str) -> rusqlite::Result<Option<Message>> {
+    let gone = conn.execute(
         "UPDATE message SET deleted = 1, text = '', reactions = '[]' WHERE id = ?1",
         [id],
-    )? > 0)
+    )?;
+    if gone == 0 {
+        return Ok(None);
+    }
+    get(conn, id)
 }
 
+/// The message as it stands now; `None` when the cache does not hold it.
 pub(crate) fn react(
     conn: &Connection,
     id: &str,
     emoji: &str,
     member: &str,
     active: bool,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<Message>> {
     let Some(mut message) = get(conn, id)? else {
-        return Ok(false);
+        return Ok(None);
     };
     set_reaction(&mut message.reactions, emoji, member, active);
     put(conn, &message)?;
-    Ok(true)
+    Ok(Some(message))
 }
 
 pub(crate) fn oldest(
@@ -210,23 +248,21 @@ pub(crate) fn set_replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::
     Ok(())
 }
 
+/// The member's own messages there, as they stand, oldest first.
 pub(crate) fn own_in(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
     me: &str,
-) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM message
+) -> rusqlite::Result<Vec<Message>> {
+    let mut stmt = conn.prepare(&sql("SELECT {COLUMNS} FROM message
          WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND author_id = ?3
              AND seq IS NOT NULL
-         ORDER BY seq",
-    )?;
-    let own = stmt
-        .query_map(params![conversation_id, thread_root_id, me], |row| {
-            row.get(0)
-        })?
+         ORDER BY seq"))?;
+    let mut own: Vec<Message> = stmt
+        .query_map(params![conversation_id, thread_root_id, me], of_row)?
         .collect::<Result<_, _>>()?;
+    read_by(conn, &mut own)?;
     Ok(own)
 }
 

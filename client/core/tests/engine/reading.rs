@@ -41,6 +41,46 @@ async fn the_open_chat_shows_its_last_page_and_earlier_pages_on_demand() {
 }
 
 #[tokio::test]
+async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core() {
+    let mut signed = signed_in().await;
+    signed
+        .app
+        .with_world(|world| world.answer(ME, RANDOM, "", "A note of mine".into()))
+        .expect("posted");
+    let root = said_in(RANDOM, &signed.app).pop().expect("the note").id;
+    signed
+        .core
+        .hears_nothing_of(|_| true, Duration::from_millis(300))
+        .await;
+    signed
+        .app
+        .with_world(|world| world.answer(LENA, RANDOM, &root, "On it.".into()))
+        .expect("answered");
+
+    // The reply is of a thread the cache holds nothing of, there being no log
+    // of the chat: the chat is told of all the same, and the core goes on.
+    signed
+        .core
+        .next_that(
+            |change| matches!(change, Change::ConversationUpdated(chat) if chat.id == RANDOM),
+        )
+        .await;
+    signed
+        .core
+        .ask(Command::OpenConversation { id: RANDOM.into() });
+    let seen = signed
+        .core
+        .until(|change| matches!(change, Change::Opened(_)))
+        .await;
+    assert!(
+        !seen
+            .iter()
+            .any(|change| matches!(change, Change::Failed(_))),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
 async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
     let mut signed = signed_in().await;
     let chat = signed

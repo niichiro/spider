@@ -2,6 +2,8 @@ use std::{collections::HashMap, time::Duration};
 
 use tokio::time::Instant;
 
+use crate::model::Member;
+
 /// How long what the UI shows may sit still before it counts as read.
 pub(crate) const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) const TYPING_HEARTBEAT: Duration = Duration::from_secs(4);
@@ -86,7 +88,7 @@ pub struct View {
     /// Where the UI reads, each with the moment its next mark falls due (`None`: nothing to mark).
     reading: Vec<(Place, Option<Instant>)>,
     /// Who is typing in a place, in the order they started, and until when.
-    typing: HashMap<Place, Vec<(String, Instant)>>,
+    typing: HashMap<Place, Vec<(Member, Instant)>>,
     mine: Option<Mine>,
 }
 
@@ -161,11 +163,29 @@ impl View {
         self.reading.iter().filter_map(|(_, due)| *due).min()
     }
 
-    pub fn typing_came(&mut self, place: Place, member: String, until: Instant) {
+    pub fn typing_came(&mut self, place: Place, member: Member, until: Instant) {
         let typing = self.typing.entry(place).or_default();
-        match typing.iter_mut().find(|(who, _)| *who == member) {
+        match typing.iter_mut().find(|(who, _)| who.id == member.id) {
             Some(known) => known.1 = until,
             None => typing.push((member, until)),
+        }
+    }
+
+    /// The profile of one known to type somewhere; `None` of anybody else.
+    pub fn typing_who(&self, id: &str) -> Option<Member> {
+        self.typing
+            .values()
+            .flatten()
+            .find(|(who, _)| who.id == id)
+            .map(|(who, _)| who.clone())
+    }
+
+    /// One told of again is shown as they are now.
+    pub fn retold(&mut self, member: &Member) {
+        for (who, _) in self.typing.values_mut().flatten() {
+            if who.id == member.id {
+                *who = member.clone();
+            }
         }
     }
 
@@ -182,7 +202,7 @@ impl View {
     }
 
     /// Who is typing in the place now, in the order they started.
-    pub fn typing_in(&self, place: &Place, now: Instant) -> Vec<String> {
+    pub fn typing_in(&self, place: &Place, now: Instant) -> Vec<Member> {
         self.typing
             .get(place)
             .into_iter()
@@ -275,6 +295,7 @@ mod tests {
     use tokio::time::{Duration, Instant};
 
     use super::{Open, READ_DEBOUNCE, TYPING_HEARTBEAT, Told, Typing, View};
+    use crate::model::Member;
 
     fn general() -> Open {
         Open {
@@ -288,6 +309,17 @@ mod tests {
             thread_root_id: Some(root.into()),
             ..general()
         }
+    }
+
+    fn person(id: &str) -> Member {
+        Member {
+            name: id.into(),
+            ..Member::by_id(id)
+        }
+    }
+
+    fn who_types(typing: &[Member]) -> Vec<&str> {
+        typing.iter().map(|who| who.name.as_str()).collect()
     }
 
     #[test]
@@ -384,14 +416,14 @@ mod tests {
         let now = Instant::now();
         let mut view = View::default();
         let place = general().chat();
-        view.typing_came(place.clone(), "lena".into(), now + Duration::from_secs(6));
-        view.typing_came(place.clone(), "timur".into(), now + Duration::from_secs(3));
-        assert_eq!(view.typing_in(&place, now), ["lena", "timur"]);
+        view.typing_came(place.clone(), person("lena"), now + Duration::from_secs(6));
+        view.typing_came(place.clone(), person("timur"), now + Duration::from_secs(3));
+        assert_eq!(who_types(&view.typing_in(&place, now)), ["lena", "timur"]);
 
         assert!(!view.typing_went_out(now + Duration::from_secs(2)));
         assert!(view.typing_went_out(now + Duration::from_secs(4)));
         assert_eq!(
-            view.typing_in(&place, now + Duration::from_secs(4)),
+            who_types(&view.typing_in(&place, now + Duration::from_secs(4))),
             ["lena"]
         );
         assert!(view.typing_went_out(now + Duration::from_secs(7)));
@@ -400,6 +432,21 @@ mod tests {
                 .is_empty()
         );
         assert!(!view.typing_went_out(now + Duration::from_secs(8)));
+    }
+
+    #[test]
+    fn a_member_told_of_again_is_shown_as_they_are_now() {
+        let now = Instant::now();
+        let mut view = View::default();
+        let place = general().chat();
+        view.typing_came(place.clone(), person("lena"), now + Duration::from_secs(6));
+        assert_eq!(view.typing_who("timur"), None);
+
+        let mut chief = person("lena");
+        chief.title = "Chief of everything".into();
+        view.retold(&chief);
+        assert_eq!(view.typing_who("lena"), Some(chief.clone()));
+        assert_eq!(view.typing_in(&place, now), [chief]);
     }
 
     #[tokio::test(start_paused = true)]

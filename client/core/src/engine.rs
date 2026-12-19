@@ -247,7 +247,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         // Typing indicators go out on their own.
         if self.view.typing_went_out(now) {
-            self.show_typing(emit)?;
+            self.show_typing(emit);
         }
         if let Some(typing) = self.view.typing_tick(now) {
             let (place, typing) = match typing {
@@ -649,7 +649,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         } else {
             self.show_log(emit)?;
         }
-        self.show_typing(emit)
+        self.show_typing(emit);
+        Ok(())
     }
 
     async fn show_thread(&mut self, root: &str, emit: Tell<'_>) -> Result<(), Error> {
@@ -680,14 +681,16 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         } else {
             self.show_thread_as_cached(emit)?;
         }
-        self.show_typing(emit)
+        self.show_typing(emit);
+        Ok(())
     }
 
     async fn hide_thread(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         if let Some(place) = self.view.thread_closed() {
             self.tell_typing(&place, false).await;
         }
-        self.show_typing(emit)
+        self.show_typing(emit);
+        Ok(())
     }
 
     pub(super) async fn send(
@@ -725,11 +728,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         );
         self.cache_mut().keep_message(&pending)?;
         let touched = Touched {
-            log: vec![id.clone()],
-            thread: vec![id],
+            log: vec![pending.clone()],
+            thread: vec![pending],
             ..Touched::default()
         };
-        self.show_touched(&touched, emit)?;
+        self.show_touched(&touched, emit);
         self.send_what_waits(emit).await
     }
 
@@ -738,17 +741,18 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             return Ok(());
         }
         loop {
-            let Some(next) = self.cache().next_to_send()? else {
+            let Some(mut next) = self.cache().next_to_send()? else {
                 return Ok(());
             };
             let key = next.id.clone();
+            let was_reply = next.is_reply();
             let sent = self
                 .call(async |remote, token| remote.send(token, &next).await)
                 .await;
             match sent {
                 Ok(row) => {
                     self.retry_after.reset();
-                    self.taken(row, &key, emit)?;
+                    self.taken(row, &key, was_reply, emit)?;
                 }
                 Err(failure) if failure.session_over() => return Ok(()),
                 Err(failure) if failure.transient() => {
@@ -757,26 +761,33 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 }
                 Err(failure) => {
                     tracing::info!(reason = ?failure.reason(), message = %key, "the server would not take a message");
-                    self.cache_mut().set_failed(&key, true)?;
-                    let touched = Touched {
-                        log: vec![key.clone()],
-                        thread: vec![key],
-                        ..Touched::default()
-                    };
-                    self.show_touched(&touched, emit)?;
+                    // Taken by the server meanwhile: the echo tells of it.
+                    if self.cache_mut().set_failed(&key, true)? {
+                        next.failed = true;
+                        let touched = Touched {
+                            log: vec![next.clone()],
+                            thread: vec![next],
+                            ..Touched::default()
+                        };
+                        self.show_touched(&touched, emit);
+                    }
                 }
             }
         }
     }
 
-    fn taken(&mut self, row: Message, key: &str, emit: Tell<'_>) -> Result<(), Error> {
+    fn taken(
+        &mut self,
+        row: Message,
+        key: &str,
+        was_reply: bool,
+        emit: Tell<'_>,
+    ) -> Result<(), Error> {
         let mut touched = Touched::default();
-        let (was_reply, waited) = self.cache_mut().together(|cache| {
-            let was_reply = cache
-                .message(key)?
-                .is_some_and(|waited| waited.seq.is_none() && waited.is_reply());
-            Ok((was_reply, cache.accept(&row, key)?.is_some()))
-        })?;
+        let waited = self
+            .cache_mut()
+            .together(|cache| cache.accept(&row, key))?
+            .is_some();
         if waited {
             let gone = if was_reply {
                 &mut touched.thread_gone
@@ -785,19 +796,20 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             };
             gone.push(key.to_owned());
         }
-        touched.log.push(row.id.clone());
-        touched.thread.push(row.id);
-        self.show_touched(&touched, emit)
+        touched.log.push(row.clone());
+        touched.thread.push(row);
+        self.show_touched(&touched, emit);
+        Ok(())
     }
 
     async fn retry(&mut self, message_id: &str, emit: Tell<'_>) -> Result<(), Error> {
         self.cache_mut().set_failed(message_id, false)?;
-        let touched = Touched {
-            log: vec![message_id.to_owned()],
-            thread: vec![message_id.to_owned()],
-            ..Touched::default()
-        };
-        self.show_touched(&touched, emit)?;
+        let mut touched = Touched::default();
+        if let Some(row) = self.cache().message(message_id)? {
+            touched.log.push(row.clone());
+            touched.thread.push(row);
+        }
+        self.show_touched(&touched, emit);
         self.send_what_waits(emit).await
     }
 
@@ -816,7 +828,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             }
             Ok(())
         })?;
-        self.show_touched(&touched, emit)
+        self.show_touched(&touched, emit);
+        Ok(())
     }
 
     async fn load_older(&mut self, emit: Tell<'_>) -> Result<(), Error> {
@@ -1126,13 +1139,14 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         self.show_thread_as_cached(emit)
     }
 
-    pub(super) fn show_touched(&mut self, touched: &Touched, emit: Tell<'_>) -> Result<(), Error> {
-        let Some(open) = self.view.open.clone() else {
-            return Ok(());
+    /// What was touched is told of as it stands, oldest first.
+    pub(super) fn show_touched(&self, touched: &Touched, emit: Tell<'_>) {
+        let Some(open) = self.view.open.as_ref() else {
+            return;
         };
-        let in_log = self.shown(&touched.log, |row| {
+        let in_log = shown(&touched.log, |row| {
             row.conversation_id == open.conversation_id && row.thread_root_id.is_none()
-        })?;
+        });
         if !in_log.is_empty() || !touched.log_gone.is_empty() {
             emit(Change::LogChanged {
                 upserted: in_log,
@@ -1140,60 +1154,34 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             });
         }
         let Some(root) = open.thread_root_id.as_deref() else {
-            return Ok(());
+            return;
         };
-        let in_thread = self.shown(&touched.thread, |row| {
+        let in_thread = shown(&touched.thread, |row| {
             row.conversation_id == open.conversation_id
                 && (row.thread_root_id.as_deref() == Some(root) || row.id == root)
-        })?;
+        });
         if !in_thread.is_empty() || !touched.thread_gone.is_empty() {
             emit(Change::ThreadChanged {
                 upserted: in_thread,
                 removed: touched.thread_gone.clone(),
             });
         }
-        Ok(())
     }
 
-    fn shown(
-        &mut self,
-        ids: &[String],
-        is_shown: impl Fn(&Message) -> bool,
-    ) -> Result<Vec<Message>, Error> {
-        let mut rows = Vec::new();
-        for id in ids {
-            let row = self.cache().message(id)?;
-            if let Some(row) = row.filter(|row| is_shown(row)) {
-                rows.push(row);
-            }
-        }
-        rows.sort_by_key(|row| row.seq);
-        rows.dedup_by(|a, b| a.id == b.id);
-        Ok(rows)
-    }
-
-    pub(super) fn show_typing(&self, emit: Tell<'_>) -> Result<(), Error> {
+    pub(super) fn show_typing(&self, emit: Tell<'_>) {
         let Some(open) = self.view.open.as_ref() else {
-            return Ok(());
+            return;
         };
         let now = Instant::now();
         let mut places = vec![open.chat()];
         places.extend(open.thread());
         for place in places {
-            let who = self.view.typing_in(&place, now);
-            let members = who
-                .iter()
-                .map(|id| self.cache().member(id))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten()
-                .collect();
+            let members = self.view.typing_in(&place, now);
             emit(Change::Typing {
                 thread_root_id: place.thread_root_id,
                 members,
             });
         }
-        Ok(())
     }
 
     pub(super) async fn apply(
@@ -1245,6 +1233,9 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             |change| matches!(change, Change::ConversationRemoved(id) if Some(id.as_str()) == open),
         );
         for change in changes {
+            if let Change::MemberUpdated(member) = &change {
+                self.view.retold(member);
+            }
             emit(change);
         }
         if over {
@@ -1258,7 +1249,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             self.workspaces = ready.workspaces.iter().map(wire::workspace).collect();
             emit(Change::Workspaces(self.workspaces.clone()));
         }
-        self.show_touched(&touched, emit)?;
+        self.show_touched(&touched, emit);
         let now = Instant::now();
         let seen_at = Timestamp::now();
         let typing = !touched.typing.is_empty();
@@ -1270,10 +1261,17 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             let Some(until) = now.checked_add(left) else {
                 continue;
             };
-            self.view.typing_came(place, who, until);
+            // Read once as they begin; kept, and told of as they are, until they stop.
+            let member = match self.view.typing_who(&who) {
+                Some(known) => Some(known),
+                None => self.cache().member(&who)?,
+            };
+            if let Some(member) = member {
+                self.view.typing_came(place, member, until);
+            }
         }
         if typing {
-            self.show_typing(emit)?;
+            self.show_typing(emit);
         }
         for place in &touched.fresh {
             self.view.something_new(place, now);
@@ -1358,6 +1356,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         Ok(())
     }
+}
+
+/// Only what is shown in the open place, oldest first.
+fn shown(rows: &[Message], is_shown: impl Fn(&Message) -> bool) -> Vec<Message> {
+    let mut rows: Vec<Message> = rows.iter().filter(|row| is_shown(row)).cloned().collect();
+    rows.sort_by_key(|row| row.seq);
+    rows
 }
 
 /// A cache that cannot be opened is made anew — a cache is only what the server can send again;

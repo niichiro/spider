@@ -128,6 +128,10 @@ fn ids(list: &[String]) -> Vec<&str> {
     list.iter().map(String::as_str).collect()
 }
 
+fn rows(list: &[Kept]) -> Vec<&str> {
+    list.iter().map(|row| row.id.as_str()).collect()
+}
+
 fn fresh_places(touched: &Touched) -> Vec<(String, Option<String>)> {
     touched
         .fresh
@@ -161,7 +165,7 @@ fn a_message_is_kept_only_where_the_ui_can_show_it() {
         &view,
         vec![envelope(2, came(said("m2", "general", 3, LENA)))],
     );
-    assert_eq!(ids(&touched.log), ["m2"]);
+    assert_eq!(rows(&touched.log), ["m2"]);
     assert_eq!(fresh_places(&touched), [("general".into(), None)]);
     let (log, _) = store
         .read(|db| message::log(db, "general"))
@@ -222,7 +226,7 @@ fn a_message_older_than_what_the_log_or_the_thread_keeps_is_not_kept() {
         &view,
         vec![envelope(3, came(reply("r4", "general", "root", 8, LENA)))],
     );
-    assert_eq!(ids(&touched.thread), ["r4"]);
+    assert_eq!(rows(&touched.thread), ["r4"]);
 }
 
 #[test]
@@ -234,7 +238,7 @@ fn my_own_message_is_nothing_new_to_read() {
         &view,
         vec![envelope(1, came(said("mine", "general", 3, ME)))],
     );
-    assert_eq!(ids(&touched.log), ["mine"]);
+    assert_eq!(rows(&touched.log), ["mine"]);
     assert!(touched.fresh.is_empty());
 }
 
@@ -256,12 +260,29 @@ fn a_reply_is_kept_once_its_thread_was_opened() {
         .write(|db| message::set_replies_loaded(db, "root"))
         .expect("the thread is opened");
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(2, came(first))]);
-    assert_eq!(ids(&touched.thread), ["r1"]);
+    assert_eq!(rows(&touched.thread), ["r1"]);
     assert!(touched.log.is_empty(), "a reply waits in its thread");
     assert_eq!(
         fresh_places(&touched),
         [("general".into(), Some("root".into()))]
     );
+}
+
+#[test]
+fn a_reply_to_a_thread_the_cache_does_not_hold_is_not_kept() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    // The thread is of a chat whose log is not there, and of a root older than the page.
+    for (at, root, seq) in [("random", "old", 3), ("general", "older", 4)] {
+        let (changes, touched, flow) = applied(
+            &mut store,
+            &view,
+            vec![envelope(seq, came(reply("r1", at, root, seq, LENA)))],
+        );
+        assert!(changes.is_empty() && touched.log.is_empty() && touched.thread.is_empty());
+        assert_eq!(flow, Flow::GoOn);
+        assert_eq!(store.read(|db| message::get(db, "r1")).expect("read"), None);
+    }
 }
 
 #[test]
@@ -276,7 +297,7 @@ fn what_the_server_made_of_my_message_takes_the_place_of_what_waited() {
     taken.client_message_id = "key-1".into();
 
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, came(taken.clone()))]);
-    assert_eq!(ids(&touched.log), ["m3"]);
+    assert_eq!(rows(&touched.log), ["m3"]);
     assert_eq!(ids(&touched.log_gone), ["key-1"]);
     assert!(touched.fresh.is_empty(), "it is the member's own");
     let (log, _) = store
@@ -313,12 +334,12 @@ fn an_update_or_a_deletion_changes_only_what_the_cache_holds() {
     edited.text = "Edited".into();
     edited.edited_ms = 2_000;
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(3, told(edited))]);
-    assert_eq!(ids(&touched.log), ["m1"]);
+    assert_eq!(rows(&touched.log), ["m1"]);
     let row = kept(&store, "m1");
     assert_eq!((row.text.as_str(), row.edited), ("Edited", true));
 
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(4, gone("m1"))]);
-    assert_eq!(ids(&touched.log), ["m1"]);
+    assert_eq!(rows(&touched.log), ["m1"]);
     let row = kept(&store, "m1");
     assert!(row.deleted);
     assert_eq!(row.seq, Some(1));
@@ -344,8 +365,8 @@ fn a_reaction_is_set_and_told_where_the_message_shows() {
 
     // The root is shown in the log and, beside it, in the thread.
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, set("root"))]);
-    assert_eq!(ids(&touched.log), ["root"]);
-    assert_eq!(ids(&touched.thread), ["root"]);
+    assert_eq!(rows(&touched.log), ["root"]);
+    assert_eq!(rows(&touched.thread), ["root"]);
     let reactions = kept(&store, "root").reactions;
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].user_ids, [LENA]);
@@ -383,22 +404,57 @@ fn a_mark_moves_my_messages_of_its_place_only() {
     };
 
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, mark("", 3))]);
-    assert_eq!(ids(&touched.log), ["mine"]);
+    assert_eq!(rows(&touched.log), ["mine"]);
     assert!(
         touched.thread.is_empty(),
         "the chat's mark is not the thread's"
     );
-    assert_eq!(kept(&store, "mine").read_by, [LENA]);
+    assert_eq!(touched.log[0].read_by, [LENA], "told of as it stands");
 
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(2, mark("elsewhere", 9))]);
     assert!(touched.log.is_empty() && touched.thread.is_empty());
 
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(3, mark("root", 4))]);
-    assert_eq!(ids(&touched.thread), ["mine-reply"]);
+    assert_eq!(rows(&touched.thread), ["mine-reply"]);
+    assert_eq!(touched.thread[0].read_by, [LENA]);
     assert!(
         touched.log.is_empty(),
         "the thread's mark is not the chat's"
     );
+}
+
+#[test]
+fn what_came_twice_in_one_batch_is_told_of_once_as_it_stands_last() {
+    let mut store = Store::memory(ME, "artek-2026").expect("a cache");
+    let view = opened(&mut store);
+    let mut mine = said("mine", "general", 3, ME);
+    mine.recipient_ids = vec![LENA.into()];
+    store
+        .write(|db| message::put(db, &wire::message(&mine)))
+        .expect("a message of mine");
+    let mut edited = mine.clone();
+    edited.text = "Edited".into();
+    edited.edited_ms = 2_000;
+    let mark = ReadReceiptEvent {
+        conversation_id: "general".into(),
+        member_id: LENA.into(),
+        up_to_seq: 3,
+        ..Default::default()
+    };
+
+    let (_, touched, _) = applied(
+        &mut store,
+        &view,
+        vec![
+            envelope(1, told(edited)),
+            envelope(2, Event::ReadReceipt(mark)),
+        ],
+    );
+    let [row] = &touched.log[..] else {
+        panic!("told of once: {:?}", rows(&touched.log));
+    };
+    assert_eq!((row.text.as_str(), row.edited), ("Edited", true));
+    assert_eq!(row.read_by, [LENA]);
 }
 
 #[test]
@@ -667,7 +723,7 @@ fn what_changed_in_the_thread_shown_beside_the_log_is_shown_there() {
     let mut changed = first;
     changed.text = "Changed".into();
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(2, told(changed))]);
-    assert_eq!(ids(&touched.thread), ["r1"]);
+    assert_eq!(rows(&touched.thread), ["r1"]);
     assert!(
         touched.log.is_empty(),
         "a reply is shown in its thread only"
@@ -677,8 +733,8 @@ fn what_changed_in_the_thread_shown_beside_the_log_is_shown_there() {
     let mut root = said("root", "general", 2, LENA);
     root.text = "Root changed".into();
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(3, told(root))]);
-    assert_eq!(ids(&touched.log), ["root"]);
-    assert_eq!(ids(&touched.thread), ["root"]);
+    assert_eq!(rows(&touched.log), ["root"]);
+    assert_eq!(rows(&touched.thread), ["root"]);
 }
 
 #[test]
@@ -733,7 +789,7 @@ fn the_echo_of_a_reply_of_mine_takes_the_waiting_one_out_of_the_thread() {
     let (_, touched, _) = applied(&mut store, &view, vec![envelope(1, came(taken))]);
     assert_eq!(ids(&touched.thread_gone), ["key-2"]);
     assert!(touched.log_gone.is_empty(), "nothing waited in the log");
-    assert_eq!(ids(&touched.thread), ["r9"]);
+    assert_eq!(rows(&touched.thread), ["r9"]);
 }
 
 #[test]

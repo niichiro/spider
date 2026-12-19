@@ -6,14 +6,14 @@ import { Workspace, Member, Conversation, Message, Emoji, MentionCompletion } fr
 export enum SidePanel { none, thread, members }
 
 // How the client stands with the server.
-export enum Connection { offline, connecting, online }
+export enum ConnectivityStatus { offline, connecting, online }
 
 export global AppData {
     in-out property <bool> signed-in: false;
     // The sign-in was asked for and is not answered yet.
     in-out property <bool> signing-in: false;
     in-out property <string> sign-in-error;
-    in property <Connection> connection: Connection.offline;
+    in property <ConnectivityStatus> connectivity-status: ConnectivityStatus.offline;
     in property <[Workspace]> workspaces;
 
     in property <string> workspace-name;

@@ -177,13 +177,6 @@ impl From<rusqlite_migration::Error> for Error {
 }
 
 impl Store {
-    #[cfg(test)]
-    pub(crate) fn memory(user_id: &str, workspace_id: &str) -> Result<Self, Error> {
-        let mut conn = Connection::open_in_memory()?;
-        Self::prepare(&mut conn, user_id, workspace_id)?;
-        Ok(Self { conn })
-    }
-
     fn prepare(conn: &mut Connection, user_id: &str, workspace_id: &str) -> Result<(), Error> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // The migration changes tables under the foreign keys: they are checked only from then on.
@@ -197,6 +190,13 @@ impl Store {
         message::trim(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory(user_id: &str, workspace_id: &str) -> Result<Self, Error> {
+        let mut conn = Connection::open_in_memory()?;
+        Self::prepare(&mut conn, user_id, workspace_id)?;
+        Ok(Self { conn })
     }
 
     #[cfg(test)]

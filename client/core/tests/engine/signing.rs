@@ -5,7 +5,7 @@ use super::support::{
 };
 use jiff::{SignedDuration, Timestamp};
 use spider_core::{
-    Api, Change, Command, Connection, Password,
+    Api, Change, Command, ConnectivityStatus, Password,
     model::{Delivery, Preference, SignInError},
 };
 use spider_server::Config;
@@ -78,9 +78,12 @@ async fn a_sign_in_that_cannot_reach_the_server_says_so() {
     assert_eq!(core.next().await, Change::SignedOut);
     assert_eq!(
         core.next().await,
-        Change::Connection(Connection::Connecting)
+        Change::Connectivity(ConnectivityStatus::Connecting)
     );
-    assert_eq!(core.next().await, Change::Connection(Connection::Offline));
+    assert_eq!(
+        core.next().await,
+        Change::Connectivity(ConnectivityStatus::Offline)
+    );
     core.ask(sign_in());
     assert_eq!(
         core.next().await,
@@ -105,7 +108,10 @@ async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
         core.next().await,
         Change::SignInFailed(SignInError::Offline)
     );
-    assert_eq!(core.next().await, Change::Connection(Connection::Offline));
+    assert_eq!(
+        core.next().await,
+        Change::Connectivity(ConnectivityStatus::Offline)
+    );
     assert!(!data.path().join("session.json").exists());
     door.opens_to(server);
     assert!(
@@ -358,7 +364,7 @@ async fn a_token_that_died_early_is_traded_in_and_the_call_goes_again() {
             |change| {
                 matches!(
                     change,
-                    Change::Connection(_) | Change::SignedOut | Change::SignInFailed(_)
+                    Change::Connectivity(_) | Change::SignedOut | Change::SignInFailed(_)
                 )
             },
             Duration::from_millis(300),

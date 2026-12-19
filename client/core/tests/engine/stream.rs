@@ -3,7 +3,7 @@ use super::support::{
     offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
 };
 use spider_core::{
-    Change, Command, Connection, PAGE,
+    Change, Command, ConnectivityStatus, PAGE,
     model::{Conversation, Delivery, Member, SignInError},
 };
 use spider_server::Config;
@@ -45,9 +45,12 @@ async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
     assert!(kept.has_older);
     assert_eq!(
         again.next().await,
-        Change::Connection(Connection::Connecting)
+        Change::Connectivity(ConnectivityStatus::Connecting)
     );
-    assert_eq!(again.next().await, Change::Connection(Connection::Offline));
+    assert_eq!(
+        again.next().await,
+        Change::Connectivity(ConnectivityStatus::Offline)
+    );
     // The server is back: nothing is shown twice.
     signed.door.opens_to(signed.server);
     online(&mut again).await;
@@ -155,7 +158,7 @@ async fn the_stream_stays_open_while_nothing_comes_for_longer_than_a_call_may_ta
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::Connection(_)),
+            |change| matches!(change, Change::Connectivity(_)),
             Duration::from_secs(12),
         )
         .await;

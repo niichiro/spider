@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Conversation, ConversationKind } from "../model.slint";
-import { AppData, Actions, Connection, Typing } from "../state.slint";
+import { AppData, Actions, ConnectivityStatus, Typing } from "../state.slint";
 import { Avatar } from "avatar.slint";
 import { Icons, LockIcon } from "../icons.slint";
 import { Composer } from "composer.slint";
@@ -112,7 +112,7 @@ component ChatHeader inherits Rectangle {
         Rectangle { horizontal-stretch: 1; }
 
         // How it stands with the server, when it is not behind the chat.
-        if AppData.connection == Connection.offline: Text {
+        if AppData.connectivity-status == ConnectivityStatus.offline: Text {
             text: "Offline";
             color: Theme.danger;
             font-size: Theme.font-label;
@@ -120,7 +120,7 @@ component ChatHeader inherits Rectangle {
             accessible-role: text;
             accessible-label: "Offline: what is sent waits until the server is back";
         }
-        if AppData.connection == Connection.connecting: Text {
+        if AppData.connectivity-status == ConnectivityStatus.connecting: Text {
             text: "Connecting…";
             color: Theme.text-secondary;
             font-size: Theme.font-label;

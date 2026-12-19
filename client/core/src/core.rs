@@ -8,7 +8,7 @@ pub trait Core {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Connection {
+pub enum ConnectivityStatus {
     Offline,
     Connecting,
     Online,
@@ -113,7 +113,7 @@ pub enum Command {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    Connection(Connection),
+    Connectivity(ConnectivityStatus),
     Workspaces(Vec<Workspace>),
     SignedIn {
         me: Member,

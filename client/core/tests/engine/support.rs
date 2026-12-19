@@ -6,7 +6,7 @@ use std::{
 };
 
 use spider_core::{
-    Api, Change, Command, Connection, Log, Options, PAGE, Page, Password, Thread,
+    Api, Change, Command, ConnectivityStatus, Log, Options, PAGE, Page, Password, Thread,
     model::{Conversation, Delivery, Member, Message},
     run,
     session::Session,
@@ -357,17 +357,20 @@ pub(super) async fn conversation_where(
 
 pub(super) async fn online(core: &mut Running) {
     assert_eq!(
-        core.next_that(|change| matches!(change, Change::Connection(Connection::Online)))
+        core.next_that(|change| matches!(change, Change::Connectivity(ConnectivityStatus::Online)))
             .await,
-        Change::Connection(Connection::Online)
+        Change::Connectivity(ConnectivityStatus::Online)
     );
 }
 
 pub(super) async fn offline(core: &mut Running) {
     assert_eq!(
-        core.next_that(|change| matches!(change, Change::Connection(Connection::Offline)))
-            .await,
-        Change::Connection(Connection::Offline)
+        core.next_that(|change| matches!(
+            change,
+            Change::Connectivity(ConnectivityStatus::Offline)
+        ))
+        .await,
+        Change::Connectivity(ConnectivityStatus::Offline)
     );
 }
 
@@ -442,13 +445,16 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     assert_eq!(core.next().await, Change::SignedOut);
     assert_eq!(
         core.next().await,
-        Change::Connection(Connection::Connecting)
+        Change::Connectivity(ConnectivityStatus::Connecting)
     );
     assert!(
         matches!(core.next().await, Change::Workspaces(spaces) if spaces.iter().any(|space| space.id == MAIN)),
         "the spaces are listed"
     );
-    assert_eq!(core.next().await, Change::Connection(Connection::Online));
+    assert_eq!(
+        core.next().await,
+        Change::Connectivity(ConnectivityStatus::Online)
+    );
 
     core.ask(sign_in());
     let (me, workspace) = match core.next().await {
@@ -459,9 +465,12 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     assert_eq!(core.next().await, Change::ConversationList(Vec::new()));
     assert_eq!(
         core.next().await,
-        Change::Connection(Connection::Connecting)
+        Change::Connectivity(ConnectivityStatus::Connecting)
     );
-    assert_eq!(core.next().await, Change::Connection(Connection::Online));
+    assert_eq!(
+        core.next().await,
+        Change::Connectivity(ConnectivityStatus::Online)
+    );
     let members = members(&mut core).await;
     let chats = conversations(&mut core).await;
     assert!(

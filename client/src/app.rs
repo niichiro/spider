@@ -522,7 +522,9 @@ impl Client {
         let ui = self.ui();
         let data = data(&ui);
         match change {
-            Change::Connection(standing) => data.set_connection(Self::standing(standing)),
+            Change::Connectivity(standing) => {
+                data.set_connectivity_status(Self::standing(standing))
+            }
             Change::Workspaces(workspaces) => {
                 let rows: Vec<Workspace> = workspaces.iter().map(presenter::workspace).collect();
                 self.models.workspaces.set_vec(rows);
@@ -660,11 +662,11 @@ impl Client {
         }
     }
 
-    fn standing(standing: spider_core::Connection) -> crate::Connection {
+    fn standing(standing: spider_core::ConnectivityStatus) -> crate::ConnectivityStatus {
         match standing {
-            spider_core::Connection::Offline => crate::Connection::Offline,
-            spider_core::Connection::Connecting => crate::Connection::Connecting,
-            spider_core::Connection::Online => crate::Connection::Online,
+            spider_core::ConnectivityStatus::Offline => crate::ConnectivityStatus::Offline,
+            spider_core::ConnectivityStatus::Connecting => crate::ConnectivityStatus::Connecting,
+            spider_core::ConnectivityStatus::Online => crate::ConnectivityStatus::Online,
         }
     }
 

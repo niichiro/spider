@@ -5,7 +5,7 @@ use super::support::{
 };
 use jiff::Timestamp;
 use spider_core::{
-    Api, Change, Command, Connection,
+    Api, Change, Command, ConnectivityStatus,
     model::{Delivery, Message},
 };
 use spider_proto::spider::v1::{EventEnvelope, TypingEvent, event_envelope::Event};
@@ -126,7 +126,7 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
             |change| {
                 matches!(
                     change,
-                    Change::LogChanged { .. } | Change::Connection(Connection::Online)
+                    Change::LogChanged { .. } | Change::Connectivity(ConnectivityStatus::Online)
                 )
             },
             Duration::from_secs(2),
@@ -161,7 +161,7 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
         .core
         .until(|change| {
             match change {
-                Change::Connection(Connection::Offline) => gone = true,
+                Change::Connectivity(ConnectivityStatus::Offline) => gone = true,
                 Change::LogChanged { upserted, .. } => {
                     mine |= upserted
                         .iter()

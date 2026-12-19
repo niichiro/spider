@@ -1,5 +1,5 @@
 use super::support::{WHILE, heed, sign_in};
-use spider_core::{Change, Connection, Options, start};
+use spider_core::{Change, ConnectivityStatus, Options, start};
 use spider_server::Config;
 use tokio::{sync::mpsc, time::timeout};
 
@@ -21,10 +21,10 @@ async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui()
     )
     .expect("the core starts");
     let change = heed(&mut changes, |change| {
-        matches!(change, Change::Connection(Connection::Online))
+        matches!(change, Change::Connectivity(ConnectivityStatus::Online))
     })
     .await;
-    assert_eq!(change, Change::Connection(Connection::Online));
+    assert_eq!(change, Change::Connectivity(ConnectivityStatus::Online));
     core.ask(sign_in());
     let mut let_in = false;
     heed(&mut changes, |change| {

@@ -5,7 +5,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::core::Tell;
-use crate::{Change, Connection};
+use crate::{Change, ConnectivityStatus};
 
 enum Standing {
     /// Not reached; tried again at `again`.
@@ -25,11 +25,11 @@ enum Standing {
 }
 
 impl Standing {
-    fn connection(&self) -> Connection {
+    fn connectivity(&self) -> ConnectivityStatus {
         match self {
-            Self::Away { .. } => Connection::Offline,
-            Self::Asked | Self::Reaching { .. } => Connection::Connecting,
-            Self::Answered | Self::Open { .. } => Connection::Online,
+            Self::Away { .. } => ConnectivityStatus::Offline,
+            Self::Asked | Self::Reaching { .. } => ConnectivityStatus::Connecting,
+            Self::Answered | Self::Open { .. } => ConnectivityStatus::Online,
         }
     }
 
@@ -45,7 +45,7 @@ impl Standing {
 pub(crate) struct Link {
     standing: Standing,
     /// What the UI heard last.
-    told: Connection,
+    told: ConnectivityStatus,
     backoff: Backoff,
 }
 
@@ -56,7 +56,7 @@ impl Default for Link {
             standing: Standing::Away {
                 again: Instant::now(),
             },
-            told: Connection::Offline,
+            told: ConnectivityStatus::Offline,
             backoff: Backoff::default(),
         }
     }
@@ -97,7 +97,7 @@ impl Link {
                 in_step: false,
             };
         }
-        self.said(Connection::Online, emit);
+        self.said(ConnectivityStatus::Online, emit);
     }
 
     pub(crate) fn brought_in_step(&mut self) {
@@ -145,14 +145,14 @@ impl Link {
         if let Some(task) = self.standing.task() {
             task.abort();
         }
-        self.said(next.connection(), emit);
+        self.said(next.connectivity(), emit);
         self.standing = next;
     }
 
-    fn said(&mut self, told: Connection, emit: Tell<'_>) {
+    fn said(&mut self, told: ConnectivityStatus, emit: Tell<'_>) {
         if self.told != told {
             self.told = told;
-            emit(Change::Connection(told));
+            emit(Change::Connectivity(told));
         }
     }
 }

@@ -1,7 +1,7 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Workspace } from "../model.slint";
-import { AppData, Actions, Connection } from "../state.slint";
+import { AppData, Actions, ConnectivityStatus } from "../state.slint";
 import { PrimaryButton } from "button.slint";
 import { CheckIcon, SpiderMark } from "../icons.slint";
 
@@ -237,10 +237,10 @@ export component SignInScreen inherits Rectangle {
 
                     // How it stands with the server, while there is no workspace to choose from.
                     if AppData.workspaces.length == 0: Text {
-                        text: AppData.connection == Connection.offline
+                        text: AppData.connectivity-status == ConnectivityStatus.offline
                             ? "Can’t reach the server. Trying again…"
                             : "Connecting…";
-                        color: AppData.connection == Connection.offline ? Theme.danger : Theme.text-secondary;
+                        color: AppData.connectivity-status == ConnectivityStatus.offline ? Theme.danger : Theme.text-secondary;
                         font-size: Theme.font-small;
                         horizontal-alignment: center;
                     }

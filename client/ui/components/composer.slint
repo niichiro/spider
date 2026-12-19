@@ -54,6 +54,8 @@ component MentionRow inherits Rectangle {
 // people it can address in this chat.
 export component Composer inherits Rectangle {
     in property <string> placeholder: "Message";
+    // Off while there is no chat to write in.
+    in property <bool> enabled: true;
     // The list of names is up; the window then leaves Escape to the text.
     out property <bool> mention-open: root.mention-shown && root.suggestions.length > 0;
     callback send(text: string);
@@ -96,6 +98,7 @@ export component Composer inherits Rectangle {
     border-color: input.has-focus ? Theme.accent : Theme.border;
     border-radius: Theme.radius;
     background: Theme.bg;
+    opacity: root.enabled ? 1 : 0.5;
     animate border-color { duration: Theme.hover-duration; }
 
     VerticalLayout {
@@ -117,6 +120,7 @@ export component Composer inherits Rectangle {
                     padding-right: 4px;
 
                     input := TextInput {
+                        enabled: root.enabled;
                         single-line: false;
                         wrap: word-wrap;
                         color: Theme.text;
@@ -171,7 +175,7 @@ export component Composer inherits Rectangle {
                 }
             }
 
-            if input.text == "": Text {
+            if input.text == "" && root.enabled: Text {
                 x: root.frame-padding + 8px;
                 y: root.frame-padding + root.text-padding;
                 text: root.placeholder;
@@ -198,7 +202,7 @@ export component Composer inherits Rectangle {
             IconButton {
                 icon: Icons.send;
                 label: "Send now";
-                enabled: root.can-send;
+                enabled: root.can-send && root.enabled;
                 tint: Theme.primary;
                 hover-tint: Theme.primary-hover;
                 size: 30px;

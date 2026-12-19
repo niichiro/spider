@@ -286,6 +286,7 @@ export component ChatView inherits Rectangle {
             spacing: 0px;
 
             composer := Composer {
+                enabled: AppData.active-conversation-id != "";
                 placeholder: AppData.active-conversation.kind == ConversationKind.channel
                     ? "Message #\{AppData.active-conversation.name}"
                     : "Message \{AppData.active-conversation.name}";

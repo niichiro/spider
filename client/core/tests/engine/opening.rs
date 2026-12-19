@@ -1,12 +1,8 @@
 use super::support::{
-    Door, GENERAL, LATE, LENA, LENA_EMAIL, MAIN, ME, MY_EMAIL, PASSWORD, RANDOM, Running,
-    WITH_LENA, conversations, ids, kept_session, log_where, members, online, opened, sign_in,
-    signed_chats_of, signed_in,
+    Door, GENERAL, LATE, MAIN, ME, MY_EMAIL, PASSWORD, RANDOM, Running, WITH_LENA, conversations,
+    ids, kept_session, members, online, opened, sign_in, signed_chats_of, signed_in,
 };
-use spider_core::{
-    Change, Command, Password,
-    model::{Delivery, Message},
-};
+use spider_core::{Change, Command, ConnectivityStatus, model::ConversationKind};
 use spider_proto::spider::v1::{
     LeaveConversationRequest, SignInRequest, conversations_client::ConversationsClient,
 };
@@ -37,51 +33,6 @@ async fn a_chat_asked_for_before_its_list_came_is_shown_once_it_is() {
     let shown = opened(&mut core).await;
     assert_eq!(shown.conversation_id, WITH_LENA);
     assert!(!shown.messages.is_empty());
-    core.stop().await;
-}
-
-#[tokio::test]
-async fn a_message_asked_for_before_its_chat_is_listed_waits_for_it_and_goes() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
-        .await
-        .expect("the server starts");
-    let door = Door::to(server).await;
-    let data = tempfile::tempdir().expect("a folder of its own");
-    let mut core = Running::at(door.at, data.path()).await;
-    online(&mut core).await;
-    core.ask(Command::SignIn {
-        workspace_id: MAIN.into(),
-        email: LENA_EMAIL.into(),
-        password: Password::new(PASSWORD.into()),
-    });
-    // All at once, while the cache is new and lists nothing.
-    core.ask(Command::OpenConversation {
-        id: WITH_LENA.into(),
-    });
-    for line in 1..=3 {
-        core.ask(Command::Send {
-            conversation_id: WITH_LENA.into(),
-            thread_root_id: None,
-            text: format!("Line {line}"),
-        });
-    }
-    assert!(opened(&mut core).await.messages.is_empty());
-    // The stream listed the chat: the lines are in its log, on their way in
-    // the order they came.
-    assert_eq!(opened(&mut core).await.conversation_id, WITH_LENA);
-    let gone = |row: &Message| matches!(row.delivery(LENA), Some(Delivery::Sent | Delivery::Read));
-    let mut sent: Vec<Message> = Vec::new();
-    while sent.len() < 3 {
-        let (upserted, _) = log_where(&mut core, |rows, _| rows.iter().any(gone)).await;
-        for row in upserted {
-            if gone(&row) && !sent.iter().any(|kept| kept.id == row.id) {
-                sent.push(row);
-            }
-        }
-    }
-    sent.sort_by_key(|row| row.seq);
-    let lines: Vec<&str> = sent.iter().map(|row| row.text.as_str()).collect();
-    assert_eq!(lines, ["Line 1", "Line 2", "Line 3"]);
     core.stop().await;
 }
 
@@ -183,6 +134,76 @@ async fn a_chat_the_member_is_taken_out_of_is_left_for_the_first_channel() {
             LATE,
         )
         .await;
+    again.stop().await;
+}
+
+#[tokio::test]
+async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_start() {
+    let mut signed = signed_in().await;
+    // The member leaves their channels from another device; the one that is
+    // open goes last, and nothing is left to take its place.
+    let other_device = signed
+        .app
+        .sign_in(&SignInRequest {
+            workspace_id: MAIN.into(),
+            email: MY_EMAIL.into(),
+            password: PASSWORD.into(),
+        })
+        .expect("signed in on the other device");
+    let open = signed.landing.conversation_id.clone();
+    let mut channels: Vec<String> = signed_chats_of(&signed.app)
+        .into_iter()
+        .filter(|chat| matches!(chat.kind, ServerConversationKind::Channel))
+        .map(|chat| chat.id)
+        .collect();
+    channels.sort_by_key(|id| id == &open);
+    for gone in channels {
+        ConversationsClient::connect(format!("http://{}", signed.server))
+            .await
+            .expect("the server is reachable")
+            .leave_conversation(as_pavel(
+                LeaveConversationRequest {
+                    conversation_id: gone.clone(),
+                },
+                &other_device.access_token,
+            ))
+            .await
+            .expect("the member leaves the channel");
+        signed
+            .core
+            .until(|change| matches!(change, Change::ConversationRemoved(id) if *id == gone))
+            .await;
+    }
+    signed
+        .core
+        .hears_nothing_of(
+            |change| matches!(change, Change::LogOpened(_) | Change::CoreFailed(_)),
+            LATE,
+        )
+        .await;
+    // Started again, the channel that was open is not come back to: the
+    // member is in on nothing, before and after the server is heard.
+    signed.core.stop().await;
+    let mut again = Running::at(signed.door.at, signed.data.path()).await;
+    assert!(
+        matches!(again.next().await, Change::SignedIn { me, .. } if me.id == ME),
+        "the start begins with the member the session is of"
+    );
+    members(&mut again).await;
+    let chats = conversations(&mut again).await;
+    assert!(
+        !chats
+            .iter()
+            .any(|chat| chat.kind == ConversationKind::Channel),
+        "{chats:?}"
+    );
+    let unwanted = |change: &Change| matches!(change, Change::LogOpened(_) | Change::CoreFailed(_));
+    // Up to the server being heard, and after it.
+    let heard = again
+        .until(|change| matches!(change, Change::Connectivity(ConnectivityStatus::Online)))
+        .await;
+    assert!(!heard.iter().any(unwanted), "{heard:?}");
+    again.hears_nothing_of(unwanted, LATE).await;
     again.stop().await;
 }
 

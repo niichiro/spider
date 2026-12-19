@@ -303,14 +303,14 @@ fn a_snapshot_speaks_only_of_the_workspace_it_is_asked_in() {
     // There it is told of. In the other workspace Lena is in the chat is
     // not among hers — and so its marks are not among the marks either: the
     // snapshot has to agree with itself.
-    let lounge = world.snapshot(&signed_in(LENA, LOUNGE));
+    let lounge = world.ready(&signed_in(LENA, LOUNGE));
     assert!(
         lounge
             .receipts
             .iter()
             .any(|receipt| receipt.conversation_id == IN_THE_LOUNGE)
     );
-    let main = world.snapshot(&signed_in(LENA, MAIN));
+    let main = world.ready(&signed_in(LENA, MAIN));
     let chats: Vec<&str> = main
         .conversations
         .iter()
@@ -342,7 +342,10 @@ fn only_the_author_sees_who_a_message_is_for() {
     assert_eq!(mine.recipient_ids, ["ilya", "timur"]);
     assert_eq!(mine.client_message_id, "");
 
-    let for_timur = world.list_messages(TIMUR, "eng", 0, 1).expect("a member").0;
+    let for_timur = world
+        .list_messages(TIMUR, "eng", 0, 1)
+        .expect("a member")
+        .messages;
     assert_eq!(for_timur[0].id, mine.id);
     assert!(for_timur[0].recipient_ids.is_empty());
 }
@@ -457,7 +460,7 @@ fn a_thread_in_a_direct_chat_stays_out_of_the_chat_counter() {
 fn my_own_typing_is_not_shown_to_me() {
     let mut world = World::seeded(now());
     world
-        .typing(ME, "general", "", now() + 6000)
+        .set_typing(ME, "general", "", now() + 6000)
         .expect("a member");
     let typers_of = |member: &str| {
         told(&world, member)
@@ -475,7 +478,7 @@ fn typing_in_a_thread_is_not_typing_in_the_channel() {
     let root = root_of(&world, "general", "Moving the client");
     let until = now() + 6000;
     world
-        .typing(ME, "general", &root.id, until)
+        .set_typing(ME, "general", &root.id, until)
         .expect("a member");
     let Some(Event::Typing(typing)) = told(&world, LENA).pop() else {
         panic!("Lena is told that Pavel is typing");
@@ -484,7 +487,7 @@ fn typing_in_a_thread_is_not_typing_in_the_channel() {
     assert_eq!(typing.member_id, ME);
     assert_eq!(typing.until_ms, until);
     assert_eq!(
-        world.typing(ME, "general", "no-such-message", 0),
+        world.set_typing(ME, "general", "no-such-message", 0),
         Err(Error::NotFound("message"))
     );
 }
@@ -499,14 +502,14 @@ fn a_member_of_another_chat_may_not_read_it() {
         world.mark_read(DENIS, "eng", "", u64::MAX),
         Err(Error::Forbidden)
     );
-    assert_eq!(world.typing(DENIS, "eng", "", 0), Err(Error::Forbidden));
+    assert_eq!(world.set_typing(DENIS, "eng", "", 0), Err(Error::Forbidden));
     assert_eq!(
         world.list_messages(ME, "cafe", 0, 30),
         Err(Error::Forbidden)
     );
     assert_eq!(
         world.list_messages(ME, "no-such-chat", 0, 30),
-        Err(Error::NotFound("chat"))
+        Err(Error::NotFound("conversation"))
     );
 }
 #[test]
@@ -516,11 +519,11 @@ fn a_member_who_leaves_a_channel_is_told_it_is_gone_and_whoever_stays_how_it_sta
     let told_lena = told(&world, LENA).len();
 
     world
-        .leave(&me(), "design")
+        .leave_conversation(&me(), "design")
         .expect("Pavel leaves the channel");
 
     // He is out, and told so — once.
-    let design = world.chat("design").expect("the chat stays");
+    let design = world.conversation("design").expect("the chat stays");
     assert!(!design.member_ids.contains(&ME.to_owned()));
     let mine = &told(&world, ME)[told_me..];
     assert!(
@@ -559,31 +562,37 @@ fn a_member_who_leaves_a_channel_is_told_it_is_gone_and_whoever_stays_how_it_sta
         world.set_preference(&me(), "design", Preference::Favorite, true),
         Err(Error::Forbidden)
     );
-    assert_eq!(world.leave(&me(), "design"), Err(Error::Forbidden));
+    assert_eq!(
+        world.leave_conversation(&me(), "design"),
+        Err(Error::Forbidden)
+    );
 }
 #[test]
 fn a_direct_chat_is_not_left_and_an_unknown_one_is_not_found() {
     let mut world = World::seeded(now());
-    let (told_me, _) = world.events_after(ME, 0);
-    let (told_lena, _) = world.events_after(LENA, 0);
+    let told_me = world.events_after(ME, 0).events;
+    let told_lena = world.events_after(LENA, 0).events;
 
     assert_eq!(
-        world.leave(&me(), "dm-pavel-lena"),
-        Err(Error::InvalidArgument("a direct chat is not left"))
+        world.leave_conversation(&me(), "dm-pavel-lena"),
+        Err(Error::InvalidArgument("a direct conversation is not left"))
     );
-    assert_eq!(world.leave(&me(), "nowhere"), Err(Error::NotFound("chat")));
+    assert_eq!(
+        world.leave_conversation(&me(), "nowhere"),
+        Err(Error::NotFound("conversation"))
+    );
 
     // The chat of two is as it was, and nobody was told anything.
     assert_eq!(
         world
-            .chat("dm-pavel-lena")
+            .conversation("dm-pavel-lena")
             .expect("the chat")
             .member_ids
             .len(),
         2
     );
-    assert_eq!(world.events_after(ME, 0).0.len(), told_me.len());
-    assert_eq!(world.events_after(LENA, 0).0.len(), told_lena.len());
+    assert_eq!(world.events_after(ME, 0).events.len(), told_me.len());
+    assert_eq!(world.events_after(LENA, 0).events.len(), told_lena.len());
 }
 #[test]
 fn the_members_are_listed_for_the_workspace_asked_of() {
@@ -625,9 +634,9 @@ fn a_preference_is_set_once_and_unset_and_one_that_is_not_is_refused() {
     assert!(state(&world, ME, "general").0);
     assert_eq!(
         world
-            .chat("general")
+            .conversation("general")
             .expect("the chat")
-            .starred
+            .favorited
             .iter()
             .filter(|id| id.as_str() == ME)
             .count(),

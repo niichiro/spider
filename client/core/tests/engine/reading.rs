@@ -108,7 +108,7 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
     assert_eq!(conversation_of(&mut signed.core, WITH_LENA).await.unread, 0);
     let unread = signed.app.with_world(|world| {
         world
-            .conversation(world.chat(WITH_LENA).expect("the chat"), ME)
+            .conversation_view(world.conversation(WITH_LENA).expect("the chat"), ME)
             .state
             .expect("the state as the member sees it")
             .unread_count
@@ -134,10 +134,11 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
                 .expect("posted");
         }
     });
-    let (_, theirs, _) = signed.app.with_world(|world| {
+    let theirs = signed.app.with_world(|world| {
         world
             .list_replies(ME, &root, 0, 100)
             .expect("a member of the chat")
+            .replies
     });
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),
@@ -169,24 +170,29 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     let (sent, removed) = thread_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
     assert_eq!(removed, [key]);
     assert_eq!(the_one(sent, Delivery::Sent).text, "On it.");
-    let replies = signed
-        .app
-        .with_world(|world| world.presented(&root, ME).expect("the root").reply_count);
+    let replies = signed.app.with_world(|world| {
+        world
+            .presented_message(&root, ME)
+            .expect("the root")
+            .reply_count
+    });
     let heard = |row: &Message| row.id == root && row.reply_count >= replies;
     log_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
     thread_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
     signed.app.with_world(|world| {
         world
-            .typing(LENA, GENERAL, &root, server_now() + 6000)
+            .set_typing(LENA, GENERAL, &root, server_now() + 6000)
             .expect("Lena types")
     });
     assert_eq!(
         typing_where(&mut signed.core, Some(&root), |who| !who.is_empty()).await,
         (Some(root.clone()), vec![signed.lena.clone()])
     );
-    signed
-        .app
-        .with_world(|world| world.typing(LENA, GENERAL, &root, 0).expect("she stopped"));
+    signed.app.with_world(|world| {
+        world
+            .set_typing(LENA, GENERAL, &root, 0)
+            .expect("she stopped")
+    });
     assert_eq!(
         typing_where(&mut signed.core, Some(&root), |who| who.is_empty()).await,
         (Some(root), vec![])
@@ -265,10 +271,11 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
             .answer(LENA, GENERAL, &root, "A reply".into())
             .expect("posted")
     });
-    let (_, replies, _) = signed.app.with_world(|world| {
+    let replies = signed.app.with_world(|world| {
         world
             .list_replies(ME, &root, 0, 100)
             .expect("a member of the chat")
+            .replies
     });
     for not_a_root in ["nowhere".to_owned(), elsewhere, replies[0].id.clone()] {
         signed.core.ask(Command::ShowThread {
@@ -463,7 +470,7 @@ async fn what_was_read_while_the_server_was_away_is_told_of_once_it_is_back() {
     let unread = |app: &App| {
         app.with_world(|world| {
             world
-                .conversation(world.chat(WITH_LENA).expect("the chat"), ME)
+                .conversation_view(world.conversation(WITH_LENA).expect("the chat"), ME)
                 .state
                 .expect("the state as the member sees it")
                 .unread_count

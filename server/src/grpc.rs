@@ -25,7 +25,7 @@ use tonic::service::RoutesBuilder;
 use tonic::{Request, Response, Status};
 
 use crate::App;
-use crate::auth::{AuthContext, require};
+use crate::auth::{AuthContext, require_auth};
 use crate::error::Error;
 use crate::mock::world::{Subscription, TYPING_WINDOW, now};
 
@@ -43,7 +43,7 @@ pub fn services(app: &App) -> RoutesBuilder {
 }
 
 fn caller<T>(request: &Request<T>) -> Result<AuthContext, Status> {
-    require(request).cloned().map_err(Status::from)
+    require_auth(request).cloned().map_err(Status::from)
 }
 
 pub struct AuthApi {
@@ -101,7 +101,7 @@ impl Users for UsersApi {
         let caller = caller(&request)?;
         let id = request.into_inner().user_id;
         self.app
-            .with_world(|world| world.get_member(&caller, &id))
+            .with_world(|world| world.member_in(&caller, &id))
             .map(Response::new)
             .map_err(Status::from)
     }
@@ -204,7 +204,9 @@ impl Conversations for ConversationsApi {
     ) -> Result<Response<LeaveConversationResponse>, Status> {
         let caller = caller(&request)?;
         self.app
-            .with_world(|world| world.leave(&caller, &request.into_inner().conversation_id))
+            .with_world(|world| {
+                world.leave_conversation(&caller, &request.into_inner().conversation_id)
+            })
             .map_err(Status::from)?;
         Ok(Response::new(LeaveConversationResponse {}))
     }
@@ -223,7 +225,7 @@ impl Messages for MessagesApi {
         let caller = caller(&request)?;
         let request = request.into_inner();
         self.app
-            .post(
+            .send_message(
                 &caller,
                 &request.conversation_id,
                 &request.thread_root_id,
@@ -240,7 +242,7 @@ impl Messages for MessagesApi {
     ) -> Result<Response<ListMessagesResponse>, Status> {
         let caller = caller(&request)?;
         let request = request.into_inner();
-        let (messages, has_more) = self
+        let page = self
             .app
             .with_world(|world| {
                 let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
@@ -252,7 +254,10 @@ impl Messages for MessagesApi {
                 )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(ListMessagesResponse { messages, has_more }))
+        Ok(Response::new(ListMessagesResponse {
+            messages: page.messages,
+            has_more: page.has_older,
+        }))
     }
 
     async fn list_replies(
@@ -261,7 +266,7 @@ impl Messages for MessagesApi {
     ) -> Result<Response<ListRepliesResponse>, Status> {
         let caller = caller(&request)?;
         let request = request.into_inner();
-        let (root, replies, has_more) = self
+        let page = self
             .app
             .with_world(|world| {
                 let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
@@ -269,9 +274,9 @@ impl Messages for MessagesApi {
             })
             .map_err(Status::from)?;
         Ok(Response::new(ListRepliesResponse {
-            root: Some(root),
-            replies,
-            has_more,
+            root: Some(page.root),
+            replies: page.replies,
+            has_more: page.has_older,
         }))
     }
 
@@ -332,7 +337,7 @@ impl Messages for MessagesApi {
         };
         self.app
             .with_world(|world| {
-                world.typing(
+                world.set_typing(
                     &caller.user_id,
                     &request.conversation_id,
                     &request.thread_root_id,
@@ -352,7 +357,7 @@ pub struct EventsApi {
 
 #[tonic::async_trait]
 impl Events for EventsApi {
-    type StreamEventsStream = Live;
+    type StreamEventsStream = EventStream;
 
     async fn stream_events(
         &self,
@@ -372,7 +377,7 @@ impl Events for EventsApi {
             self.app.caught_up(&caller.user_id);
         }
         let (sender, receiver) = mpsc::channel(QUEUE);
-        let pump = tokio::spawn(pump(
+        let forwarder = tokio::spawn(forward_events(
             self.app.clone(),
             caller.user_id.clone(),
             start,
@@ -381,19 +386,19 @@ impl Events for EventsApi {
         ));
         // The stream is what is sent, as it is: the generated trait asks for
         // a type of its own, not for a box.
-        let live = Live {
+        let stream = EventStream {
             events: ReceiverStream::new(receiver),
             app: self.app.clone(),
             member: caller.user_id,
             id,
-            pump: pump.abort_handle(),
+            forward_task: forwarder.abort_handle(),
         };
-        Ok(Response::new(live))
+        Ok(Response::new(stream))
     }
 }
 
-/// It only waits for something to come; that nobody reads any more is noticed by [`Live`].
-async fn pump(
+/// It only waits for something to come; that nobody reads any more is noticed by [`EventStream`].
+async fn forward_events(
     app: App,
     member: String,
     mut position: u64,
@@ -401,15 +406,15 @@ async fn pump(
     sender: mpsc::Sender<Result<EventEnvelope, Status>>,
 ) {
     loop {
-        let (events, lost) = app.events_after(&member, position);
-        if lost {
+        let replay = app.events_after(&member, position);
+        if replay.lost {
             // Told in the stream itself, so that the client has one way
             // back: start over.
-            position = app.resync(&member) - 1;
+            position = app.resync_required(&member) - 1;
             continue;
         }
         let mut open = true;
-        for event in events {
+        for event in replay.events {
             open = sender.send(Ok((*event).clone())).await.is_ok();
             if !open {
                 break;
@@ -423,15 +428,15 @@ async fn pump(
 }
 
 /// However it ends, the member is away from the keyboard from then on, and nothing is read for it.
-pub struct Live {
+pub struct EventStream {
     events: ReceiverStream<Result<EventEnvelope, Status>>,
     app: App,
     member: String,
     id: u64,
-    pump: tokio::task::AbortHandle,
+    forward_task: tokio::task::AbortHandle,
 }
 
-impl Stream for Live {
+impl Stream for EventStream {
     type Item = Result<EventEnvelope, Status>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -439,9 +444,9 @@ impl Stream for Live {
     }
 }
 
-impl Drop for Live {
+impl Drop for EventStream {
     fn drop(&mut self) {
         self.app.stream_closed(&self.member, self.id);
-        self.pump.abort();
+        self.forward_task.abort();
     }
 }

@@ -11,7 +11,7 @@ use spider_proto::spider::v1::{
     LeaveConversationRequest, SignInRequest, conversations_client::ConversationsClient,
 };
 use spider_server::Config;
-use spider_server::mock::world::ChatKind;
+use spider_server::mock::world::ConversationKind as ServerConversationKind;
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 
@@ -103,7 +103,7 @@ async fn a_chat_that_is_not_there_to_open_is_left_for_the_first_channel() {
     // member is put into the first channel instead.
     let first = signed_chats_of(&app)
         .into_iter()
-        .find(|chat| matches!(chat.kind, ChatKind::Channel))
+        .find(|chat| matches!(chat.kind, ServerConversationKind::Channel))
         .expect("a channel");
     let landed = opened(&mut core).await;
     assert_eq!(landed.conversation_id, first.id);

@@ -12,7 +12,9 @@ use spider_core::{
     session::Session,
 };
 use spider_proto::spider::v1::{self, Message as Said};
-use spider_server::mock::world::{Chat, ChatKind};
+use spider_server::mock::world::{
+    Conversation as ServerConversation, ConversationKind as ServerConversationKind,
+};
 use spider_server::{App, Config};
 use tokio::{
     io::copy_bidirectional,
@@ -398,14 +400,14 @@ pub(super) fn said_in(chat: &str, app: &App) -> Vec<Said> {
         world
             .list_messages(ME, chat, 0, 100)
             .expect("a member of the chat")
-            .0
+            .messages
     })
 }
 
-pub(super) fn signed_chats_of(app: &App) -> Vec<Chat> {
+pub(super) fn signed_chats_of(app: &App) -> Vec<ServerConversation> {
     app.with_world(|world| {
         world
-            .chats
+            .conversations
             .iter()
             .filter(|chat| {
                 chat.workspace_id == MAIN && chat.member_ids.iter().any(|member| member == ME)
@@ -479,7 +481,7 @@ pub(super) async fn signed_in_on(config: Config) -> SignedIn {
     );
     let first = signed_chats_of(&app)
         .into_iter()
-        .find(|chat| matches!(chat.kind, ChatKind::Channel))
+        .find(|chat| matches!(chat.kind, ServerConversationKind::Channel))
         .expect("a channel");
     let landing = opened(&mut core).await;
     assert_eq!(landing.conversation_id, first.id);

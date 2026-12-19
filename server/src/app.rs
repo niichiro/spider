@@ -7,7 +7,7 @@ use axum::Router;
 use axum::routing::get;
 use jiff::Timestamp;
 use spider_proto::spider::v1::{
-    EventEnvelope, Message, RefreshResponse, SignInRequest, SignInResponse, Workspace,
+    Message, RefreshResponse, SignInRequest, SignInResponse, Workspace,
 };
 use tokio::time::sleep;
 use tonic_reflection::server::Builder as Reflection;
@@ -15,10 +15,10 @@ use tonic_reflection::server::Builder as Reflection;
 use crate::auth::{Attempts, AuthContext, AuthLayer, Sessions};
 use crate::error::Error;
 use crate::grpc;
-use crate::mock::demo_accounts;
+use crate::mock::{DemoAccount, demo_accounts};
 use crate::mock::{
     World, passwords,
-    world::{Play, Subscription, now, space_view},
+    world::{FollowUp, Replay, Subscription, now, workspace_view},
 };
 
 pub const DEFAULT_ADDR: SocketAddr =
@@ -85,7 +85,7 @@ impl App {
         }
     }
 
-    pub fn demo_accounts(&self) -> Vec<(String, String)> {
+    pub fn demo_accounts(&self) -> Vec<DemoAccount> {
         demo_accounts()
     }
 
@@ -103,9 +103,9 @@ impl App {
             return Err(Error::InvalidEmail(request.email.clone()));
         }
         let unknown = || Error::UnknownWorkspace(request.workspace_id.clone());
-        let space = self
+        let workspace = self
             .state
-            .with_world(|world| world.space(&request.workspace_id).map(space_view))
+            .with_world(|world| world.workspace(&request.workspace_id).map(workspace_view))
             .ok_or_else(unknown)?;
         // Counted before the password is checked, so that nobody can try
         // forever.
@@ -118,29 +118,29 @@ impl App {
             .state
             .with_world(|world| world.member_by_email(&email).cloned());
         let Some(member) = account.filter(|_| passwords().check(&email, &request.password)) else {
-            self.state.attempts.record(&email);
+            self.state.attempts.record_failure(&email);
             return Err(Error::InvalidCredentials);
         };
-        self.state.attempts.forgive(&email);
+        self.state.attempts.clear_failures(&email);
         // The password may be right and the workspace still not theirs: that
         // is told only to whoever got the password right.
         let in_workspace = self.state.with_world(|world| {
-            world.humanize(&member.id);
-            world.in_space(&space.id, &member.id)
+            world.mark_as_human(&member.id);
+            world.is_member(&workspace.id, &member.id)
         });
         if !in_workspace {
             return Err(Error::NotMember {
                 email,
-                workspace: space.name.clone(),
+                workspace: workspace.name.clone(),
             });
         }
-        let tokens = self.state.sessions.open(&member.id, &space.id);
+        let tokens = self.state.sessions.start_session(&member.id, &workspace.id);
         Ok(SignInResponse {
-            access_expires_at_ms: dies_in(self.state.sessions.access_ttl()),
+            access_expires_at_ms: expires_at_ms(self.state.sessions.access_ttl()),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
             user: Some(member),
-            workspace: Some(space),
+            workspace: Some(workspace),
         })
     }
 
@@ -151,7 +151,7 @@ impl App {
             .refresh(refresh_token)
             .map_err(|_| Error::InvalidRefreshToken)?;
         Ok(RefreshResponse {
-            access_expires_at_ms: dies_in(self.state.sessions.access_ttl()),
+            access_expires_at_ms: expires_at_ms(self.state.sessions.access_ttl()),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
         })
@@ -162,19 +162,25 @@ impl App {
     }
 
     /// …and sets the members who are not at the keyboard playing.
-    pub fn post(
+    pub fn send_message(
         &self,
         caller: &AuthContext,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         client_message_id: &str,
         text: String,
     ) -> Result<Message, Error> {
-        let (message, plays) = self.state.with_world(|world| {
-            world.send(caller, chat_id, thread_root_id, client_message_id, text)
+        let sent = self.state.with_world(|world| {
+            world.send(
+                caller,
+                conversation_id,
+                thread_root_id,
+                client_message_id,
+                text,
+            )
         })?;
-        perform(self.state.clone(), plays);
-        Ok(message)
+        perform_follow_ups(self.state.clone(), sent.follow_ups);
+        Ok(sent.message)
     }
 
     pub fn subscribe(&self, caller: &AuthContext, after_seq: u64) -> Subscription {
@@ -188,14 +194,14 @@ impl App {
     }
 
     /// …and whether some of it was lost.
-    pub fn events_after(&self, member: &str, position: u64) -> (Vec<Arc<EventEnvelope>>, bool) {
+    pub fn events_after(&self, member: &str, position: u64) -> Replay {
         self.state
             .with_world(|world| world.events_after(member, position))
     }
 
     /// Tells `member` they are too far behind to catch up by replay; gives the position told.
-    pub fn resync(&self, member: &str) -> u64 {
-        self.state.with_world(|world| world.resync(member))
+    pub fn resync_required(&self, member: &str) -> u64 {
+        self.state.with_world(|world| world.resync_required(member))
     }
 
     pub fn stream_closed(&self, member: &str, stream: u64) {
@@ -257,7 +263,7 @@ fn is_email(text: &str) -> bool {
         && !text.chars().any(char::is_whitespace)
 }
 
-fn dies_in(ttl: Duration) -> i64 {
+fn expires_at_ms(ttl: Duration) -> i64 {
     (Timestamp::now() + ttl).as_millisecond()
 }
 
@@ -266,41 +272,48 @@ const READ_AFTER: Duration = Duration::from_millis(2500);
 const TYPING_AFTER: Duration = Duration::from_millis(1000);
 const ANSWER_AFTER: Duration = Duration::from_millis(4000);
 
-fn perform(state: Arc<State>, plays: Vec<Play>) {
-    for play in plays {
+fn perform_follow_ups(state: Arc<State>, follow_ups: Vec<FollowUp>) {
+    for follow_up in follow_ups {
         let state = state.clone();
-        tokio::spawn(async move { play_out(state, play).await });
+        tokio::spawn(async move { perform_follow_up(state, follow_up).await });
     }
 }
 
-async fn play_out(state: Arc<State>, play: Play) {
+async fn perform_follow_up(state: Arc<State>, follow_up: FollowUp) {
     // Whoever answers types first, and stops the moment the answer lands.
-    if let Some(answer) = &play.answer {
+    if let Some(answer) = &follow_up.answer {
         sleep(TYPING_AFTER).await;
         let thread = answer.thread_root_id.clone().unwrap_or_default();
         let until = (Timestamp::now() + (ANSWER_AFTER - TYPING_AFTER)).as_millisecond();
-        let _ = state.with_world(|world| world.typing(&play.member, &play.chat, &thread, until));
+        let _ = state.with_world(|world| {
+            world.set_typing(&follow_up.member, &follow_up.conversation, &thread, until)
+        });
         sleep(READ_AFTER - TYPING_AFTER).await;
     } else {
         sleep(READ_AFTER).await;
     }
     let _ = state.with_world(|world| {
         world.mark_read(
-            &play.member,
-            &play.chat,
-            &play.thread_root_id,
-            play.up_to_seq,
+            &follow_up.member,
+            &follow_up.conversation,
+            &follow_up.thread_root_id,
+            follow_up.up_to_seq,
         )
     });
-    let Some(answer) = play.answer else {
+    let Some(answer) = follow_up.answer else {
         return;
     };
     sleep(ANSWER_AFTER - READ_AFTER).await;
     let thread = answer.thread_root_id.unwrap_or_default();
-    let Ok(plays) =
-        state.with_world(|world| world.answer(&play.member, &play.chat, &thread, answer.text))
-    else {
+    let Ok(follow_ups) = state.with_world(|world| {
+        world.answer(
+            &follow_up.member,
+            &follow_up.conversation,
+            &thread,
+            answer.text,
+        )
+    }) else {
         return;
     };
-    perform(state, plays);
+    perform_follow_ups(state, follow_ups);
 }

@@ -31,8 +31,8 @@ pub fn me() -> AuthContext {
     signed_in(ME, MAIN)
 }
 pub fn seen(world: &World, viewer: &str, chat: &str) -> Conversation {
-    let chat = world.chat(chat).expect("a seeded chat");
-    world.conversation(chat, viewer)
+    let chat = world.conversation(chat).expect("a seeded chat");
+    world.conversation_view(chat, viewer)
 }
 /// The flags, the counters and the cursor of `viewer` in the chat.
 pub fn state(world: &World, viewer: &str, chat: &str) -> (bool, bool, u32, u32, u64) {
@@ -48,7 +48,7 @@ pub fn state(world: &World, viewer: &str, chat: &str) -> (bool, bool, u32, u32, 
 pub fn told(world: &World, member: &str) -> Vec<Event> {
     world
         .events_after(member, 0)
-        .0
+        .events
         .iter()
         .filter_map(|envelope| envelope.event.clone())
         .collect()
@@ -69,7 +69,7 @@ pub fn post(world: &mut World, chat: &str, thread: &str, text: &str) -> Message 
     world
         .send(&me(), chat, thread, "", text.to_owned())
         .expect("the message is posted")
-        .0
+        .message
 }
 /// Another member writes, the way one who is not at the keyboard would.
 pub fn say(world: &mut World, member: &str, chat: &str, thread: &str, text: &str) {

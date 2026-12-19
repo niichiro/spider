@@ -309,7 +309,7 @@ pub fn hold_server() {
 /// The core asks for everything anew, from a snapshot.
 pub fn resync(member: &str) {
     let app = SERVER.get().expect("the server is up");
-    app.resync(member);
+    app.resync_required(member);
 }
 
 fn window_size(size: Point) -> WindowSize {

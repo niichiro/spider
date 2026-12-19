@@ -98,7 +98,11 @@ mod tests {
                 Reason::TooManyAttempts,
                 Code::ResourceExhausted,
             ),
-            (Error::NotFound("chat"), Reason::NotFound, Code::NotFound),
+            (
+                Error::NotFound("conversation"),
+                Reason::NotFound,
+                Code::NotFound,
+            ),
             (Error::Forbidden, Reason::Forbidden, Code::PermissionDenied),
             (
                 Error::InvalidArgument("the text is empty"),

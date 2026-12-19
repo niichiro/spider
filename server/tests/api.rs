@@ -128,7 +128,7 @@ async fn after_five_failures_the_address_waits_a_while() {
 #[tokio::test(start_paused = true)]
 async fn a_refresh_token_is_traded_in_for_a_new_pair_and_dies() {
     let sessions = Sessions::new(SECOND, 10 * SECOND);
-    let first = sessions.open(ME, MAIN);
+    let first = sessions.start_session(ME, MAIN);
     let who = |token: &str| {
         sessions
             .authenticate(token)
@@ -156,7 +156,7 @@ async fn a_refresh_token_is_traded_in_for_a_new_pair_and_dies() {
 #[tokio::test(start_paused = true)]
 async fn an_expired_access_token_opens_nothing_but_the_session_lives() {
     let sessions = Sessions::new(SECOND, 10 * SECOND);
-    let first = sessions.open(ME, MAIN);
+    let first = sessions.start_session(ME, MAIN);
     tokio::time::advance(2 * SECOND).await;
     assert!(sessions.authenticate(&first.access_token).is_none());
     let second = sessions
@@ -175,7 +175,7 @@ async fn an_expired_access_token_opens_nothing_but_the_session_lives() {
 #[tokio::test(start_paused = true)]
 async fn a_signed_out_session_opens_nothing() {
     let sessions = Sessions::new(SECOND, 10 * SECOND);
-    let tokens = sessions.open(ME, MAIN);
+    let tokens = sessions.start_session(ME, MAIN);
     sessions.sign_out(&tokens.access_token);
     assert!(sessions.authenticate(&tokens.access_token).is_none());
     assert!(matches!(
@@ -190,9 +190,9 @@ fn started(app: &App, who: &AuthContext) -> u64 {
     let Subscription {
         start: position, ..
     } = app.subscribe(who, 0);
-    let (events, lost) = app.events_after(&who.user_id, position);
-    assert!(!lost);
-    let ready = events.last().expect("the snapshot").clone();
+    let replay = app.events_after(&who.user_id, position);
+    assert!(!replay.lost);
+    let ready = replay.events.last().expect("the snapshot").clone();
     assert!(
         matches!(ready.event, Some(Event::Ready(_))),
         "a stream from zero starts with the snapshot: {ready:?}"
@@ -202,12 +202,13 @@ fn started(app: &App, who: &AuthContext) -> u64 {
 
 /// What Pavel was told since `position`, which moves to the newest.
 fn told(app: &App, position: &mut u64) -> Vec<Event> {
-    let (events, lost) = app.events_after(ME, *position);
-    assert!(!lost, "nothing was missed");
-    if let Some(newest) = events.last() {
+    let replay = app.events_after(ME, *position);
+    assert!(!replay.lost, "nothing was missed");
+    if let Some(newest) = replay.events.last() {
         *position = newest.seq;
     }
-    events
+    replay
+        .events
         .iter()
         .filter_map(|event| event.event.clone())
         .collect()
@@ -235,7 +236,7 @@ async fn the_partner_of_a_direct_chat_types_then_reads_then_answers() {
     let before = spider_server::mock::world::now();
 
     let sent = app
-        .post(
+        .send_message(
             &pavel,
             "dm-pavel-lena",
             "",
@@ -299,7 +300,7 @@ async fn in_a_channel_only_who_is_addressed_answers_in_the_thread() {
     let mut position = started(&app, &pavel);
 
     let sent = app
-        .post(
+        .send_message(
             &pavel,
             "general",
             "",
@@ -359,7 +360,7 @@ async fn nobody_is_played_who_is_at_the_keyboard() {
     sign_in(&app, MAIN, "lena@artek.example", PASSWORD).expect("Lena signs in");
     let mut position = started(&app, &pavel);
 
-    app.post(&pavel, "dm-pavel-lena", "", "k1", "Anyone there?".into())
+    app.send_message(&pavel, "dm-pavel-lena", "", "k1", "Anyone there?".into())
         .expect("Pavel is in the chat");
     assert_eq!(told(&app, &mut position).len(), 1, "only the echo");
     after(10 * SECOND).await;
@@ -374,7 +375,7 @@ async fn events_come_in_order_without_gaps() {
     let app = app();
     let pavel = pavel(&app);
     let position = started(&app, &pavel);
-    app.post(
+    app.send_message(
         &pavel,
         "dm-pavel-lena",
         "",
@@ -384,9 +385,9 @@ async fn events_come_in_order_without_gaps() {
     .expect("Pavel is in the chat");
     after(5 * SECOND).await;
 
-    let (events, lost) = app.events_after(ME, 0);
-    assert!(!lost);
-    let positions: Vec<u64> = events.iter().map(|event| event.seq).collect();
+    let replay = app.events_after(ME, 0);
+    assert!(!replay.lost);
+    let positions: Vec<u64> = replay.events.iter().map(|event| event.seq).collect();
     assert_eq!(positions.first(), Some(&1));
     assert!(positions.last().is_some_and(|last| last > &position));
     assert!(positions.windows(2).all(|pair| pair[0] + 1 == pair[1]));
@@ -638,9 +639,9 @@ async fn gone(app: &App) {
 async fn a_position_too_far_back_asks_to_start_over() {
     let server = server().await;
     let pavel = sign_in_on(&server, "pavel@artek.example", MAIN).await;
-    let left_at = server.app.resync(ME);
+    let left_at = server.app.resync_required(ME);
     for _ in 0..spider_server::mock::world::EVENT_BUFFER + 1 {
-        server.app.resync(ME);
+        server.app.resync_required(ME);
     }
     let mut events = stream(&server, &pavel, left_at).await;
     let told = next(&mut events).await;
@@ -670,7 +671,7 @@ async fn typing_lives_as_long_as_the_server_says() {
         .await
         .expect("Pavel is in the chat");
 
-    let (events, _) = server.app.events_after(LENA, 0);
+    let events = server.app.events_after(LENA, 0).events;
     let typing = events
         .iter()
         .filter_map(|envelope| match &envelope.event {

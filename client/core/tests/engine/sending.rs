@@ -78,7 +78,11 @@ async fn a_message_the_server_will_not_take_is_shown_failed_and_can_be_tried_or_
     let mut signed = signed_in().await;
     // The member is taken out of the chat behind the client's back.
     signed.app.with_world(|world| {
-        for chat in world.chats.iter_mut().filter(|chat| chat.id == GENERAL) {
+        for chat in world
+            .conversations
+            .iter_mut()
+            .filter(|chat| chat.id == GENERAL)
+        {
             chat.member_ids.retain(|member| member != ME);
         }
     });
@@ -490,7 +494,11 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     // The member is taken out of the chat behind the client's back: the next
     // reply is refused.
     signed.app.with_world(|world| {
-        for chat in world.chats.iter_mut().filter(|chat| chat.id == GENERAL) {
+        for chat in world
+            .conversations
+            .iter_mut()
+            .filter(|chat| chat.id == GENERAL)
+        {
             chat.member_ids.retain(|member| member != ME);
         }
     });

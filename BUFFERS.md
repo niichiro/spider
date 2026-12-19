@@ -13,6 +13,52 @@
 - Как выглядит API библиотек — по сообщениям компилятора (`cargo check/test`): точнее и дешевле, чем перечитывание исходников крейтов. Для крейта, которого не было в проекте, — временный `client/core/tests/scratch.rs` с `println!` (после удаления файл убрать).
 - Крупные файлы, не нужные текущей задаче, после сжатия не открывать: контроллер UI (`client/src/app.rs`), `client/core/src/engine.rs`, `server/src/mock/world.rs`, `client/examples/screenshots/*`.
 
+## C. Переименование в `server/` — принято пользователем 2026-12-19 — **сделано**
+
+Статус: **сделано** — применено и проверено 2026-12-19: `cargo fmt --check`, clippy с `-D warnings`, `cargo test --workspace` (клиент 31, ядро 91 + 48 сквозных, proto 4, сервер 74), `cargo build --release --workspace`. Аудит diff: в комментариях заменены только ссылка `[`Live`]` → `[`EventStream`]` и «Chat id» → «Conversation id»; из строк — только три текста отказов. Итоговый список «было → стало» — в `MEMORY.md`, заметка о горячих путях. Сверх плана, как следствия: `require_membership`, `require_conversation`, `leave_conversation` (вместо `leave_chat` из таблицы — термин клиента), `conversation_read_seq` (вместо `chat_read_seq`), строители proto `conversation_view` и `workspace_view` (геттер `conversation(id)` занял прежнее имя строителя), `tell_conversation_updated` (прежний `tell_conversation` — одному участнику), `Failures.by_address`, `EventStream.forward_task`, `DemoAccount`, `MessagePage`, `ThreadPage` с `derive(Debug, PartialEq)` — тесты сравнивают с ними через `assert_eq!`. Ниже — план, по которому работали. Решение пользователя по трём таблицам и по пункту «`Space`/`Chat` против `Workspace`/`Conversation`»: «Берем термины из клиента, делаем вместе с переименованием, а не отдельной задачей». Берутся все три таблицы целиком; «Попутно» (doc-комментарии с многоточием) не заказано — не трогать. Поведение не меняется, кроме одного: три текста отказов сервера меняют слово `chat` на `conversation` (C3).
+
+Порядок: `mock/world.rs` → `mock/seed.rs`, `mock/mod.rs` → `app.rs`, `grpc.rs` → `auth.rs` → `server/tests/**` → `client/core/tests/engine/**`, `client/examples/screenshots/main.rs` → проверка → `README.md`, `MEMORY.md`.
+
+### C1. Термины клиента: `Space` → `Workspace`, `Chat` → `Conversation`
+
+**Столкновение с proto.** В `mock/world.rs` типы proto `Workspace`, `Conversation`, `ConversationKind` уже импортированы. Доменные типы берут чистые имена, proto в этом файле квалифицируются: `v1::Workspace`, `v1::Conversation`, `v1::ConversationKind` (как в `client/core/src/wire.rs`). В `app.rs` и `grpc.rs` доменных типов нет — proto остаётся без квалификации.
+
+**Типы и поля (`mock/world.rs`):** `Space` → `Workspace`; `Chat` → `Conversation`; `ChatKind` → `ConversationKind`; `World.spaces` → `workspaces`; `World.chats` → `conversations`; `World.chat_reads` → `conversation_reads`; `Chat.starred` → `favorited`; `Play.chat` → `conversation`.
+
+**Методы `World`:** `space(id)` → `workspace(id)`; `chat(id)` → `conversation(id)`; `conversation(chat, viewer)` (строит proto) → `conversation_view(conversation, viewer) -> v1::Conversation`; свободная `space_view(space)` → `workspace_view(workspace) -> v1::Workspace`; `in_space` → `is_member`; `require_space(context)` → `require_membership(context)`; `require_chat(id, member)` → `require_conversation(conversation_id, member)`; `tell_space` → `tell_workspace`; `tell_chat(chat_id, make)` → `tell_conversation(conversation_id, make)`; прежний `tell_conversation(chat_id, member)` (одному участнику `ConversationUpdated`) → `tell_conversation_updated(conversation_id, member)`; свободная `chat_in(chats, id)` → `conversation_in(conversations, id)`; `chat_read` → `conversation_read_seq`; `thread_read` → `thread_read_seq`; `leave` → `leave_conversation`; `chat_id` → `conversation_id`, `space_id` → `workspace_id`.
+
+**`mock/seed.rs`:** `space(id, member_ids)` → `workspace(...)`; `chats() -> Vec<Chat>` → `conversations() -> Vec<Conversation>`; `chat(chats, id)` → `conversation(conversations, id)`; `workspaces() -> Vec<Workspace>`.
+
+**Локальные переменные и параметры** в `server/src` — те же слова (`chat` → `conversation`, `chats` → `conversations`, `space` → `workspace`, `spaces` → `workspaces`). Проза в комментариях и тексты `.expect("…")` не переписываются: в клиенте «chat» тоже остаётся обычным словом (`ChatOrThread`, комментарии).
+
+### C2. Имена из таблицы 1
+
+**`auth.rs`:** `Attempts::record` → `record_failure`; `forgive` → `clear_failures`; `recent` → `recent_failures`; тип `Counted` → `Failures`, поле `Attempts.counted` → `failures`, поле `Counted.failures` → `by_address`; `require(request)` → `require_auth`; `bearer(request)` → `bearer_token`; `Passwords::uniform` → `same_password`; поле `stand_in` → `dummy_hash`; `token(prefix)` → `new_token`; `Sessions::open` → `start_session`.
+
+**`app.rs`:** `App::post` → `send_message`; `dies_in(ttl)` → `expires_at_ms(ttl)`; `perform(plays)` → `perform_follow_ups`; `play_out(play)` → `perform_follow_up`; локальные `play`/`plays` → `follow_up`/`follow_ups`.
+
+**`mock/world.rs`:** `Play` → `FollowUp`; `humanize` → `mark_as_human`; `post(author, …)` → `add_message(author, …)`; `answered_by` → `should_answer`; `mentioned_by` → `mentioned_in`; `presented(id, viewer)` → `presented_message`; `view(message, viewer)` → `present`; `state(viewer, chat)` → `conversation_state`; `get_member(context, id)` → `member_in`; `resync` → `resync_required`; `typing` → `set_typing`; `snapshot` → `ready`.
+
+**`grpc.rs`:** `Live` → `EventStream` (поле `pump: AbortHandle` → `forward_task`); `pump(app, member, …)` → `forward_events`.
+
+### C3. Кортежи вместо структур (таблица 3)
+
+В `mock/world.rs`: `MessagePage { messages, has_older }` — возврат `list_messages`; `ThreadPage { root, replies, has_older }` — возврат `list_replies`; `Replay { events, lost }` — возврат `events_after`; `SentMessage { message, follow_ups }` — возврат `send`. В `mock/seed.rs`: `DemoAccount { email, password }` — элемент `demo_accounts()`; реэкспорт в `mock/mod.rs`. Правки мест вызова: `grpc.rs`, `server/tests/**`.
+
+Тексты отказов: `Error::NotFound("chat")` → `NotFound("conversation")`; `"not a message of this chat"` → `"…of this conversation"`; `"a direct chat is not left"` → `"a direct conversation is not left"` — в `mock/world.rs` и там, где тесты сравнивают с ними (`error.rs` тест, `server/tests/world.rs`, `server/tests/messages.rs`, `server/tests/api.rs`).
+
+### C4. Файлы
+
+`server/src`: `app.rs`, `auth.rs`, `error.rs` (только тест), `grpc.rs`, `mock/mod.rs`, `mock/seed.rs`, `mock/world.rs`. `server/tests`: `api.rs`, `world.rs`, `messages.rs`, `calls.rs`, `support/mod.rs`, `support/world.rs`. `client/core/tests/engine`: `support.rs` (импорт `Chat`, `ChatKind` → псевдонимы `ServerConversation`, `ServerConversationKind`, чтобы не столкнуться с типами модели клиента), `opening.rs`, `back_and_forth.rs`, `reading.rs`, `sending.rs`, `signing.rs`, `stream.rs`, `own_thread.rs`. `client/examples/screenshots/main.rs` (`app.resync`).
+
+### C5. Не трогать
+
+Проза в комментариях и `.expect("…")`; имена тест-функций; помощники `seed.rs` (`msg`, `reacted`, `reply`, `edited`, `post`, `channel`, `direct`); doc-комментарии с многоточием (`app.rs:164`, `190`; `world.rs:685`, `849`, `870`, `1252`); словарь в `client/src` и ядре.
+
+### C6. Проверка
+
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (ожидание: клиент 31, ядро 91 + 48 сквозных, proto 4, сервер 74), `cargo build --release --workspace`. Аудит diff: в изменённых строках-комментариях не должно быть замен, кроме трёх текстов отказов.
+
 ## A. Переименование в `client/core/src` — принято пользователем 2026-12-19 («меняй всё») — **сделано**
 
 Статус: **сделано** — применено и проверено 2026-12-19: `cargo fmt --check`, clippy с `-D warnings`, `cargo test --workspace` (клиент 31, ядро 91 + 48 сквозных, proto 4, сервер 74), `cargo build --release --workspace` собрал всё, включая исполняемые файлы. Итоговый список «было → стало» — в `MEMORY.md`, заметка о горячих путях. Ниже — план, по которому работали. Источник — таблица из чата в три раздела (имя не говорит, что делает; одна вещь — разными словами; мелочь и публичный контракт); план ниже повторяет её, отступлений нет. Собраны только места употребления. Порядок работы: engine/link/view → `sync.rs` → `remote.rs`/`session.rs`/`error.rs`/`model.rs`/`core.rs` → `cache.rs` и `cache/` → UI, тесты, README, MEMORY.md; после каждого блока `cargo check -p spider-core --all-targets`. Поведение не меняется нигде. Файлы перед правкой читать узко (`offset`/`limit`), не целиком.

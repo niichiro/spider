@@ -28,10 +28,10 @@ async fn a_member_signs_in_and_is_put_into_the_workspace() {
             world
                 .members
                 .iter()
-                .filter(|member| world.in_space(MAIN, &member.id))
+                .filter(|member| world.is_member(MAIN, &member.id))
                 .count(),
             world
-                .chats
+                .conversations
                 .iter()
                 .filter(|chat| chat.member_ids.iter().any(|member| member == ME))
                 .count(),

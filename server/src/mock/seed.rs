@@ -1,6 +1,6 @@
 use spider_proto::spider::v1::{Member, Message, Presence, Reaction};
 
-use super::world::{Chat, ChatKind, Millis, Space, minutes_before};
+use super::world::{Conversation, ConversationKind, Millis, Workspace, minutes_before};
 
 use std::sync::OnceLock;
 
@@ -16,8 +16,8 @@ const LOUNGE_MEMBERS: &[&str] = &["lena", "timur", "olga", "katya"];
 
 pub(super) const PAVEL: &str = "pavel";
 
-pub(super) fn workspaces() -> Vec<Space> {
-    vec![space(MAIN, EVERYONE), space(LOUNGE, LOUNGE_MEMBERS)]
+pub(super) fn workspaces() -> Vec<Workspace> {
+    vec![workspace(MAIN, EVERYONE), workspace(LOUNGE, LOUNGE_MEMBERS)]
 }
 
 pub(super) fn members() -> Vec<Member> {
@@ -97,8 +97,8 @@ pub(super) fn members() -> Vec<Member> {
     ]
 }
 
-pub(super) fn chats() -> Vec<Chat> {
-    let mut chats = vec![
+pub(super) fn conversations() -> Vec<Conversation> {
+    let mut conversations = vec![
         channel(
             MAIN,
             "general",
@@ -144,10 +144,14 @@ pub(super) fn chats() -> Vec<Chat> {
 
     // How Pavel left things: two chats starred, announcements muted.
     for id in ["eng", "dm-pavel-lena"] {
-        chat(&mut chats, id).starred.push(PAVEL.into());
+        conversation(&mut conversations, id)
+            .favorited
+            .push(PAVEL.into());
     }
-    chat(&mut chats, "announce").muted.push(PAVEL.into());
-    chats
+    conversation(&mut conversations, "announce")
+        .muted
+        .push(PAVEL.into());
+    conversations
 }
 
 /// The chats Pavel has unread messages in, and when he last read them.
@@ -397,8 +401,8 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     log.messages
 }
 
-fn space(id: &str, member_ids: &[&str]) -> Space {
-    Space {
+fn workspace(id: &str, member_ids: &[&str]) -> Workspace {
+    Workspace {
         id: id.into(),
         name: id.into(),
         member_ids: ids(member_ids),
@@ -439,8 +443,8 @@ fn channel(
     topic: &str,
     member_ids: &[&str],
     is_private: bool,
-) -> Chat {
-    Chat {
+) -> Conversation {
+    Conversation {
         workspace_id: workspace_id.into(),
         id: id.into(),
         name: id.into(),
@@ -451,20 +455,20 @@ fn channel(
     }
 }
 
-fn direct(workspace_id: &str, id: &str, member_ids: &[&str]) -> Chat {
-    Chat {
+fn direct(workspace_id: &str, id: &str, member_ids: &[&str]) -> Conversation {
+    Conversation {
         workspace_id: workspace_id.into(),
         id: id.into(),
-        kind: ChatKind::Direct,
+        kind: ConversationKind::Direct,
         member_ids: ids(member_ids),
         ..Default::default()
     }
 }
 
-fn chat<'a>(chats: &'a mut [Chat], id: &str) -> &'a mut Chat {
-    chats
+fn conversation<'a>(conversations: &'a mut [Conversation], id: &str) -> &'a mut Conversation {
+    conversations
         .iter_mut()
-        .find(|chat| chat.id == id)
+        .find(|conversation| conversation.id == id)
         .expect("seeded chat")
 }
 
@@ -477,17 +481,17 @@ struct Seeder {
 impl Seeder {
     fn msg(
         &mut self,
-        chat: &str,
+        conversation: &str,
         author: &str,
         minutes_ago: i64,
         text: impl Into<String>,
     ) -> String {
-        self.post(chat, None, author, minutes_ago, text, &[])
+        self.post(conversation, None, author, minutes_ago, text, &[])
     }
 
     fn reacted(
         &mut self,
-        chat: &str,
+        conversation: &str,
         author: &str,
         minutes_ago: i64,
         text: impl Into<String>,
@@ -500,7 +504,7 @@ impl Seeder {
                 user_ids: ids(users),
             })
             .collect();
-        self.post(chat, None, author, minutes_ago, text, &reactions)
+        self.post(conversation, None, author, minutes_ago, text, &reactions)
     }
 
     fn reply(
@@ -510,12 +514,12 @@ impl Seeder {
         minutes_ago: i64,
         text: impl Into<String>,
     ) -> String {
-        let chat = self
+        let conversation = self
             .messages
             .iter()
             .find(|message| message.id == root)
             .map_or(String::new(), |message| message.conversation_id.clone());
-        self.post(&chat, Some(root), author, minutes_ago, text, &[])
+        self.post(&conversation, Some(root), author, minutes_ago, text, &[])
     }
 
     fn edited(&mut self, id: &str) {
@@ -526,7 +530,7 @@ impl Seeder {
 
     fn post(
         &mut self,
-        chat: &str,
+        conversation: &str,
         root: Option<&str>,
         author: &str,
         minutes_ago: i64,
@@ -536,7 +540,7 @@ impl Seeder {
         let id = format!("m{}", self.messages.len() + 1);
         self.messages.push(Message {
             id: id.clone(),
-            conversation_id: chat.into(),
+            conversation_id: conversation.into(),
             thread_root_id: root.unwrap_or_default().into(),
             author_id: author.into(),
             created_ms: minutes_before(self.now, minutes_ago),
@@ -552,10 +556,19 @@ impl Seeder {
 /// Every mock account's password; the mock keeps nothing worth protecting.
 pub const DEMO_PASSWORD: &str = "spider-demo";
 
-pub fn demo_accounts() -> Vec<(String, String)> {
+#[derive(Debug, PartialEq)]
+pub struct DemoAccount {
+    pub email: String,
+    pub password: String,
+}
+
+pub fn demo_accounts() -> Vec<DemoAccount> {
     members()
         .into_iter()
-        .map(|member| (member.email, DEMO_PASSWORD.to_owned()))
+        .map(|member| DemoAccount {
+            email: member.email,
+            password: DEMO_PASSWORD.to_owned(),
+        })
         .collect()
 }
 
@@ -563,7 +576,7 @@ pub fn demo_accounts() -> Vec<(String, String)> {
 pub fn passwords() -> &'static Passwords {
     static PASSWORDS: OnceLock<Passwords> = OnceLock::new();
     PASSWORDS.get_or_init(|| {
-        Passwords::uniform(
+        Passwords::same_password(
             members().into_iter().map(|member| member.email),
             DEMO_PASSWORD,
         )

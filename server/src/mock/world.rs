@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use jiff::{Timestamp, ToSpan};
+use spider_proto::spider::v1;
 use spider_proto::spider::v1::{
-    CaughtUpEvent, Conversation, ConversationKind, ConversationRemovedEvent, ConversationState,
-    ConversationUpdatedEvent, EventEnvelope, Member, Message, MessageDeletedEvent, MessageNewEvent,
-    MessageUpdatedEvent, Preference, Presence, PresenceChangedEvent, Reaction, ReactionSetEvent,
-    ReadReceiptEvent, ReadyEvent, ResyncRequiredEvent, TypingEvent, Workspace,
-    event_envelope::Event,
+    CaughtUpEvent, ConversationRemovedEvent, ConversationState, ConversationUpdatedEvent,
+    EventEnvelope, Member, Message, MessageDeletedEvent, MessageNewEvent, MessageUpdatedEvent,
+    Preference, Presence, PresenceChangedEvent, Reaction, ReactionSetEvent, ReadReceiptEvent,
+    ReadyEvent, ResyncRequiredEvent, TypingEvent, event_envelope::Event,
 };
 use tokio::sync::watch;
 
@@ -47,28 +47,28 @@ pub fn minutes_before(ms: Millis, minutes: i64) -> Millis {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ChatKind {
+pub enum ConversationKind {
     #[default]
     Channel,
     Direct,
 }
 
-pub struct Space {
+pub struct Workspace {
     pub id: String,
     pub name: String,
     pub member_ids: Vec<String>,
 }
 
 #[derive(Clone, Default)]
-pub struct Chat {
+pub struct Conversation {
     pub workspace_id: String,
     pub id: String,
-    pub kind: ChatKind,
+    pub kind: ConversationKind,
     pub name: String,
     pub topic: String,
     pub member_ids: Vec<String>,
     pub is_private: bool,
-    pub starred: Vec<String>,
+    pub favorited: Vec<String>,
     pub muted: Vec<String>,
 }
 
@@ -93,9 +93,9 @@ impl EventLog {
 
 /// What a member who is not at the keyboard does with a message that reached them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Play {
+pub struct FollowUp {
     pub member: String,
-    pub chat: String,
+    pub conversation: String,
     /// The thread the message is in; empty for the chat itself.
     pub thread_root_id: String,
     pub up_to_seq: u64,
@@ -118,10 +118,37 @@ pub struct Answer {
     pub text: String,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct MessagePage {
+    pub messages: Vec<Message>,
+    /// Whether there are more before them.
+    pub has_older: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ThreadPage {
+    pub root: Message,
+    pub replies: Vec<Message>,
+    /// Whether there are more before them.
+    pub has_older: bool,
+}
+
+/// What comes after a position; `lost` when some of it did, so that the member has to start over.
+pub struct Replay {
+    pub events: Vec<Arc<EventEnvelope>>,
+    pub lost: bool,
+}
+
+/// A message the world took, with what the members who are not at the keyboard will do with it.
+pub struct SentMessage {
+    pub message: Message,
+    pub follow_ups: Vec<FollowUp>,
+}
+
 pub struct World {
-    pub spaces: Vec<Space>,
+    pub workspaces: Vec<Workspace>,
     pub members: Vec<Member>,
-    pub chats: Vec<Chat>,
+    pub conversations: Vec<Conversation>,
     /// In the order they arrived; only ever appended to.
     pub messages: Vec<Message>,
     /// Message id → who it is for, its author left out.
@@ -130,10 +157,10 @@ pub struct World {
     participants: HashMap<String, Vec<String>>,
     /// Thread root id → who replied in it, in the order of their first reply.
     repliers: HashMap<String, Vec<String>>,
-    /// Chat id → the position of its newest message.
+    /// Conversation id → the position of its newest message.
     last_seq: HashMap<String, u64>,
     /// (chat, member) → the newest message of the chat the member has read.
-    chat_reads: HashMap<(String, String), u64>,
+    conversation_reads: HashMap<(String, String), u64>,
     /// (thread root, member) → the newest reply of the thread the member has read.
     thread_reads: HashMap<(String, String), u64>,
     logs: HashMap<String, EventLog>,
@@ -150,7 +177,7 @@ impl World {
     /// The world as the seed lays it down.
     pub fn seeded(now: Millis) -> Self {
         let mut messages = seed::history(now);
-        let chats = seed::chats();
+        let conversations = seed::conversations();
         let members = seed::members();
 
         // In the order they were written.
@@ -162,20 +189,20 @@ impl World {
         let mut participants: HashMap<String, Vec<String>> = HashMap::new();
         for index in &order {
             let message = &mut messages[*index];
-            let chat = chat_in(&chats, &message.conversation_id)
+            let conversation = conversation_in(&conversations, &message.conversation_id)
                 .expect("a seeded chat for every seeded message");
-            let names: Vec<&Member> = chat
+            let names: Vec<&Member> = conversation
                 .member_ids
                 .iter()
                 .filter_map(|id| members.iter().find(|member| &member.id == id))
                 .collect();
-            message.mention_user_ids = mentioned_by(&message.text, &names);
-            let seq = last_seq.entry(chat.id.clone()).or_default();
+            message.mention_user_ids = mentioned_in(&message.text, &names);
+            let seq = last_seq.entry(conversation.id.clone()).or_default();
             *seq += 1;
             message.seq = *seq;
 
             let (root, mut others) = if message.thread_root_id.is_empty() {
-                (message.id.clone(), chat.member_ids.clone())
+                (message.id.clone(), conversation.member_ids.clone())
             } else {
                 let root = message.thread_root_id.clone();
                 let authors = participants
@@ -210,15 +237,15 @@ impl World {
         }
 
         let mut world = Self {
-            spaces: seed::workspaces(),
+            workspaces: seed::workspaces(),
             members,
-            chats,
+            conversations,
             messages,
             recipients,
             participants,
             repliers,
             last_seq,
-            chat_reads: HashMap::new(),
+            conversation_reads: HashMap::new(),
             thread_reads: HashMap::new(),
             logs: HashMap::new(),
             humans: HashSet::new(),
@@ -234,28 +261,28 @@ impl World {
 
     /// Everybody has read everything, except for the chats Pavel left unread.
     fn seed_reads(&mut self, now: Millis) {
-        for chat in &self.chats {
-            let up_to = self.newest_seq(&chat.id, "");
-            for member in &chat.member_ids {
-                self.chat_reads
-                    .insert((chat.id.clone(), member.clone()), up_to);
+        for conversation in &self.conversations {
+            let up_to = self.newest_seq(&conversation.id, "");
+            for member in &conversation.member_ids {
+                self.conversation_reads
+                    .insert((conversation.id.clone(), member.clone()), up_to);
             }
         }
-        for (chat, minutes_ago) in seed::PAVEL_LAST_READ_MINUTES_AGO {
+        for (conversation, minutes_ago) in seed::PAVEL_LAST_READ_MINUTES_AGO {
             let left_at = minutes_before(now, minutes_ago);
             let up_to = self
                 .messages
                 .iter()
                 .filter(|message| {
-                    message.conversation_id == chat
+                    message.conversation_id == conversation
                         && message.thread_root_id.is_empty()
                         && message.created_ms <= left_at
                 })
                 .map(|message| message.seq)
                 .max()
                 .unwrap_or(0);
-            self.chat_reads
-                .insert((chat.into(), seed::PAVEL.into()), up_to);
+            self.conversation_reads
+                .insert((conversation.into(), seed::PAVEL.into()), up_to);
         }
         // Whoever takes part in a thread read it whole.
         let threads: Vec<(String, Vec<String>)> = self
@@ -275,16 +302,18 @@ impl World {
         self.members.iter().find(|member| member.id == id)
     }
 
-    pub fn chat(&self, id: &str) -> Option<&Chat> {
-        self.chats.iter().find(|chat| chat.id == id)
+    pub fn conversation(&self, id: &str) -> Option<&Conversation> {
+        self.conversations
+            .iter()
+            .find(|conversation| conversation.id == id)
     }
 
     pub fn message(&self, id: &str) -> Option<&Message> {
         self.messages.iter().find(|message| message.id == id)
     }
 
-    pub fn get_member(&self, context: &AuthContext, id: &str) -> Result<Member, Error> {
-        self.require_space(context)?;
+    pub fn member_in(&self, context: &AuthContext, id: &str) -> Result<Member, Error> {
+        self.require_membership(context)?;
         self.members_of(&context.workspace_id)
             .into_iter()
             .find(|member| member.id == id)
@@ -292,25 +321,25 @@ impl World {
             .ok_or(Error::NotFound("member"))
     }
 
-    pub fn space(&self, id: &str) -> Option<&Space> {
-        self.spaces.iter().find(|space| space.id == id)
+    pub fn workspace(&self, id: &str) -> Option<&Workspace> {
+        self.workspaces.iter().find(|workspace| workspace.id == id)
     }
 
     pub fn member_by_email(&self, email: &str) -> Option<&Member> {
         self.members.iter().find(|member| member.email == email)
     }
 
-    pub fn in_space(&self, space_id: &str, member: &str) -> bool {
-        self.members_of(space_id)
+    pub fn is_member(&self, workspace_id: &str, member: &str) -> bool {
+        self.members_of(workspace_id)
             .iter()
             .any(|known| known.id == member)
     }
 
-    fn require_space(&self, context: &AuthContext) -> Result<(), Error> {
+    fn require_membership(&self, context: &AuthContext) -> Result<(), Error> {
         let within = self
-            .spaces
+            .workspaces
             .iter()
-            .any(|space| space.id == context.workspace_id)
+            .any(|workspace| workspace.id == context.workspace_id)
             && self
                 .members_of(&context.workspace_id)
                 .iter()
@@ -322,44 +351,48 @@ impl World {
     }
 
     /// The chat, provided `member` takes part in it.
-    fn require_chat(&self, id: &str, member: &str) -> Result<&Chat, Error> {
-        let chat = self.chat(id).ok_or(Error::NotFound("chat"))?;
-        if chat.member_ids.iter().any(|id| id == member) {
-            Ok(chat)
+    fn require_conversation(&self, id: &str, member: &str) -> Result<&Conversation, Error> {
+        let conversation = self
+            .conversation(id)
+            .ok_or(Error::NotFound("conversation"))?;
+        if conversation.member_ids.iter().any(|id| id == member) {
+            Ok(conversation)
         } else {
             Err(Error::Forbidden)
         }
     }
 
     /// The message a reply hangs on has to start a thread of this chat.
-    fn check_thread(&self, chat_id: &str, thread_root_id: &str) -> Result<(), Error> {
+    fn check_thread(&self, conversation_id: &str, thread_root_id: &str) -> Result<(), Error> {
         if thread_root_id.is_empty() {
             return Ok(());
         }
         let root = self
             .message(thread_root_id)
             .ok_or(Error::NotFound("message"))?;
-        match root.conversation_id == chat_id && root.thread_root_id.is_empty() {
+        match root.conversation_id == conversation_id && root.thread_root_id.is_empty() {
             true => Ok(()),
-            false => Err(Error::InvalidArgument("not a message of this chat")),
+            false => Err(Error::InvalidArgument("not a message of this conversation")),
         }
     }
 
-    fn members_of(&self, space_id: &str) -> Vec<&Member> {
-        self.spaces
+    fn members_of(&self, workspace_id: &str) -> Vec<&Member> {
+        self.workspaces
             .iter()
-            .filter(|space| space.id == space_id)
-            .flat_map(|space| space.member_ids.iter())
+            .filter(|workspace| workspace.id == workspace_id)
+            .flat_map(|workspace| workspace.member_ids.iter())
             .filter_map(|id| self.members.iter().find(|member| &member.id == id))
             .collect()
     }
 
     /// Zero when there is none.
-    fn newest_seq(&self, chat: &str, root: &str) -> u64 {
+    fn newest_seq(&self, conversation: &str, root: &str) -> u64 {
         self.messages
             .iter()
             .filter(|message| match root.is_empty() {
-                true => message.conversation_id == chat && message.thread_root_id.is_empty(),
+                true => {
+                    message.conversation_id == conversation && message.thread_root_id.is_empty()
+                }
                 false => message.id == root || message.thread_root_id == root,
             })
             .map(|message| message.seq)
@@ -367,14 +400,14 @@ impl World {
             .unwrap_or(0)
     }
 
-    fn chat_read(&self, chat: &str, member: &str) -> u64 {
-        self.chat_reads
-            .get(&(chat.into(), member.into()))
+    fn conversation_read_seq(&self, conversation: &str, member: &str) -> u64 {
+        self.conversation_reads
+            .get(&(conversation.into(), member.into()))
             .copied()
             .unwrap_or(0)
     }
 
-    fn thread_read(&self, root: &str, member: &str) -> u64 {
+    fn thread_read_seq(&self, root: &str, member: &str) -> u64 {
         self.thread_reads
             .get(&(root.into(), member.into()))
             .copied()
@@ -390,7 +423,7 @@ impl World {
         if !takes_part {
             return 0;
         }
-        let read = self.thread_read(root, viewer);
+        let read = self.thread_read_seq(root, viewer);
         let unread = self
             .messages
             .iter()
@@ -402,12 +435,12 @@ impl World {
         u32::try_from(unread).unwrap_or(u32::MAX)
     }
 
-    fn state(&self, viewer: &str, chat: &Chat) -> ConversationState {
-        let read = self.chat_read(&chat.id, viewer);
+    fn conversation_state(&self, viewer: &str, conversation: &Conversation) -> ConversationState {
+        let read = self.conversation_read_seq(&conversation.id, viewer);
         let mut unread = 0;
         let mut mentions = 0;
         for message in &self.messages {
-            if message.conversation_id != chat.id || message.author_id == viewer {
+            if message.conversation_id != conversation.id || message.author_id == viewer {
                 continue;
             }
             // A reply in a thread does not count towards the chat; what it
@@ -415,7 +448,7 @@ impl World {
             let reply = !message.thread_root_id.is_empty();
             let read_up_to = match reply {
                 false => read,
-                true => self.thread_read(&message.thread_root_id, viewer),
+                true => self.thread_read_seq(&message.thread_root_id, viewer),
             };
             if !reply && message.seq > read {
                 unread += 1;
@@ -430,57 +463,63 @@ impl World {
             }
         }
         ConversationState {
-            favorite: chat.starred.iter().any(|id| id == viewer),
-            muted: chat.muted.iter().any(|id| id == viewer),
+            favorite: conversation.favorited.iter().any(|id| id == viewer),
+            muted: conversation.muted.iter().any(|id| id == viewer),
             last_read_seq: read,
             unread_count: unread,
             mention_count: mentions,
         }
     }
 
-    pub fn conversation(&self, chat: &Chat, viewer: &str) -> Conversation {
+    pub fn conversation_view(&self, conversation: &Conversation, viewer: &str) -> v1::Conversation {
         // A direct chat is named after the other person and described by what
         // they do: whoever that is, for whoever is looking.
-        let partner = match chat.kind {
-            ChatKind::Direct => chat
+        let partner = match conversation.kind {
+            ConversationKind::Direct => conversation
                 .member_ids
                 .iter()
                 .find(|id| id.as_str() != viewer)
                 .and_then(|id| self.member(id)),
-            ChatKind::Channel => None,
+            ConversationKind::Channel => None,
         };
-        Conversation {
-            id: chat.id.clone(),
-            kind: match chat.kind {
-                ChatKind::Channel => i32::from(ConversationKind::Channel),
-                ChatKind::Direct => i32::from(ConversationKind::Direct),
+        v1::Conversation {
+            id: conversation.id.clone(),
+            kind: match conversation.kind {
+                ConversationKind::Channel => i32::from(v1::ConversationKind::Channel),
+                ConversationKind::Direct => i32::from(v1::ConversationKind::Direct),
             },
-            name: partner.map_or_else(|| chat.name.clone(), |partner| partner.full_name.clone()),
-            topic: partner.map_or_else(|| chat.topic.clone(), |partner| partner.title.clone()),
+            name: partner.map_or_else(
+                || conversation.name.clone(),
+                |partner| partner.full_name.clone(),
+            ),
+            topic: partner.map_or_else(
+                || conversation.topic.clone(),
+                |partner| partner.title.clone(),
+            ),
             partner_id: partner.map_or_else(String::new, |partner| partner.id.clone()),
-            member_ids: chat.member_ids.clone(),
-            is_private: chat.is_private,
-            last_seq: self.newest_seq(&chat.id, ""),
+            member_ids: conversation.member_ids.clone(),
+            is_private: conversation.is_private,
+            last_seq: self.newest_seq(&conversation.id, ""),
             last_message_at_ms: self
                 .messages
                 .iter()
                 .filter(|message| {
-                    message.conversation_id == chat.id && message.thread_root_id.is_empty()
+                    message.conversation_id == conversation.id && message.thread_root_id.is_empty()
                 })
                 .map(|message| message.created_ms)
                 .max()
                 .unwrap_or(0),
-            state: Some(self.state(viewer, chat)),
+            state: Some(self.conversation_state(viewer, conversation)),
         }
     }
 
-    fn view(&self, message: &Message, viewer: &str) -> Message {
-        let mut view = message.clone();
+    fn present(&self, message: &Message, viewer: &str) -> Message {
+        let mut presented = message.clone();
         if message.thread_root_id.is_empty() {
-            view.unread_replies = self.unread_replies(viewer, &message.id);
-            view.thread_last_read_seq = self.thread_read(&message.id, viewer);
+            presented.unread_replies = self.unread_replies(viewer, &message.id);
+            presented.thread_last_read_seq = self.thread_read_seq(&message.id, viewer);
         }
-        view.recipient_ids = match message.author_id == viewer {
+        presented.recipient_ids = match message.author_id == viewer {
             true => self
                 .recipients
                 .get(&message.id)
@@ -489,21 +528,22 @@ impl World {
             false => Vec::new(),
         };
         if message.author_id != viewer {
-            view.client_message_id.clear();
+            presented.client_message_id.clear();
         }
-        view
+        presented
     }
 
-    pub fn presented(&self, id: &str, viewer: &str) -> Option<Message> {
-        self.message(id).map(|message| self.view(message, viewer))
+    pub fn presented_message(&self, id: &str, viewer: &str) -> Option<Message> {
+        self.message(id)
+            .map(|message| self.present(message, viewer))
     }
 
-    pub fn list_workspaces(&self) -> Vec<Workspace> {
-        self.spaces.iter().map(space_view).collect()
+    pub fn list_workspaces(&self) -> Vec<v1::Workspace> {
+        self.workspaces.iter().map(workspace_view).collect()
     }
 
     pub fn list_members(&self, context: &AuthContext) -> Result<Vec<Member>, Error> {
-        self.require_space(context)?;
+        self.require_membership(context)?;
         Ok(self
             .members_of(&context.workspace_id)
             .into_iter()
@@ -511,18 +551,22 @@ impl World {
             .collect())
     }
 
-    pub fn list_conversations(&self, context: &AuthContext) -> Result<Vec<Conversation>, Error> {
-        self.require_space(context)?;
+    pub fn list_conversations(
+        &self,
+        context: &AuthContext,
+    ) -> Result<Vec<v1::Conversation>, Error> {
+        self.require_membership(context)?;
         Ok(self
-            .chats
+            .conversations
             .iter()
-            .filter(|chat| Self::takes_part_in(chat, context))
-            .map(|chat| self.conversation(chat, &context.user_id))
+            .filter(|conversation| Self::takes_part_in(conversation, context))
+            .map(|conversation| self.conversation_view(conversation, &context.user_id))
             .collect())
     }
 
-    pub(super) fn takes_part_in(chat: &Chat, context: &AuthContext) -> bool {
-        chat.workspace_id == context.workspace_id && chat.member_ids.contains(&context.user_id)
+    pub(super) fn takes_part_in(conversation: &Conversation, context: &AuthContext) -> bool {
+        conversation.workspace_id == context.workspace_id
+            && conversation.member_ids.contains(&context.user_id)
     }
 
     /// Created on first use.
@@ -530,8 +574,8 @@ impl World {
         &mut self,
         context: &AuthContext,
         partner: &str,
-    ) -> Result<Conversation, Error> {
-        self.require_space(context)?;
+    ) -> Result<v1::Conversation, Error> {
+        self.require_membership(context)?;
         let me = context.user_id.as_str();
         let partner_known = self
             .members_of(&context.workspace_id)
@@ -540,54 +584,54 @@ impl World {
         if !partner_known || partner == me {
             return Err(Error::NotFound("member"));
         }
-        let existing = self.chats.iter().position(|chat| {
-            chat.workspace_id == context.workspace_id
-                && chat.kind == ChatKind::Direct
-                && chat.member_ids.len() == 2
-                && chat.member_ids.iter().any(|id| id == me)
-                && chat.member_ids.iter().any(|id| id == partner)
+        let existing = self.conversations.iter().position(|conversation| {
+            conversation.workspace_id == context.workspace_id
+                && conversation.kind == ConversationKind::Direct
+                && conversation.member_ids.len() == 2
+                && conversation.member_ids.iter().any(|id| id == me)
+                && conversation.member_ids.iter().any(|id| id == partner)
         });
-        let chat_id = match existing {
-            Some(index) => self.chats[index].id.clone(),
+        let conversation_id = match existing {
+            Some(index) => self.conversations[index].id.clone(),
             None => {
                 let mut pair = [me.to_owned(), partner.to_owned()];
                 pair.sort();
                 let id = format!("dm-{}-{}", pair[0], pair[1]);
-                self.chats.push(Chat {
+                self.conversations.push(Conversation {
                     workspace_id: context.workspace_id.clone(),
                     id: id.clone(),
-                    kind: ChatKind::Direct,
+                    kind: ConversationKind::Direct,
                     member_ids: pair.to_vec(),
-                    ..Chat::default()
+                    ..Conversation::default()
                 });
                 for member in pair {
-                    self.tell_conversation(&id, &member);
+                    self.tell_conversation_updated(&id, &member);
                 }
                 id
             }
         };
-        let chat = self
-            .chat(&chat_id)
+        let conversation = self
+            .conversation(&conversation_id)
             .expect("a chat that was just found or made");
-        Ok(self.conversation(chat, me))
+        Ok(self.conversation_view(conversation, me))
     }
 
     pub fn set_preference(
         &mut self,
         context: &AuthContext,
-        chat_id: &str,
+        conversation_id: &str,
         preference: Preference,
         value: bool,
-    ) -> Result<Conversation, Error> {
-        self.require_chat(chat_id, &context.user_id)?;
-        let chat = self
-            .chats
+    ) -> Result<v1::Conversation, Error> {
+        self.require_conversation(conversation_id, &context.user_id)?;
+        let conversation = self
+            .conversations
             .iter_mut()
-            .find(|chat| chat.id == chat_id)
+            .find(|conversation| conversation.id == conversation_id)
             .expect("a chat that was just checked");
         let list = match preference {
-            Preference::Favorite => &mut chat.starred,
-            Preference::Muted => &mut chat.muted,
+            Preference::Favorite => &mut conversation.favorited,
+            Preference::Muted => &mut conversation.muted,
             Preference::Unspecified => return Err(Error::InvalidArgument("unknown preference")),
         };
         let me = &context.user_id;
@@ -599,32 +643,38 @@ impl World {
             }
             false => list.retain(|id| id != me),
         }
-        self.tell_conversation(chat_id, me);
-        let chat = self.chat(chat_id).expect("a chat that was just changed");
-        Ok(self.conversation(chat, me))
+        self.tell_conversation_updated(conversation_id, me);
+        let conversation = self
+            .conversation(conversation_id)
+            .expect("a chat that was just changed");
+        Ok(self.conversation_view(conversation, me))
     }
 
     /// A chat of two is not left: left, it would be nobody's.
-    pub fn leave(&mut self, context: &AuthContext, chat_id: &str) -> Result<(), Error> {
+    pub fn leave_conversation(
+        &mut self,
+        context: &AuthContext,
+        conversation_id: &str,
+    ) -> Result<(), Error> {
         let me = context.user_id.as_str();
-        self.require_chat(chat_id, me)?;
-        let chat = self
-            .chats
+        self.require_conversation(conversation_id, me)?;
+        let conversation = self
+            .conversations
             .iter_mut()
-            .find(|chat| chat.id == chat_id)
+            .find(|conversation| conversation.id == conversation_id)
             .expect("a chat that was just checked");
-        if chat.kind != ChatKind::Channel {
-            return Err(Error::InvalidArgument("a direct chat is not left"));
+        if conversation.kind != ConversationKind::Channel {
+            return Err(Error::InvalidArgument("a direct conversation is not left"));
         }
-        chat.member_ids.retain(|id| id != me);
-        let staying = chat.member_ids.clone();
+        conversation.member_ids.retain(|id| id != me);
+        let staying = conversation.member_ids.clone();
         for other in staying {
-            self.tell_conversation(chat_id, &other);
+            self.tell_conversation_updated(conversation_id, &other);
         }
         self.publish(
             me,
             Event::ConversationRemoved(ConversationRemovedEvent {
-                conversation_id: chat_id.to_owned(),
+                conversation_id: conversation_id.to_owned(),
             }),
         );
         Ok(())
@@ -634,22 +684,22 @@ impl World {
     pub fn mark_read(
         &mut self,
         member: &str,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         up_to: u64,
     ) -> Result<(), Error> {
-        self.require_chat(chat_id, member)?;
+        self.require_conversation(conversation_id, member)?;
         let in_thread = !thread_root_id.is_empty();
         if in_thread {
-            self.check_thread(chat_id, thread_root_id)?;
+            self.check_thread(conversation_id, thread_root_id)?;
         }
         let place = match in_thread {
             false => "",
             true => thread_root_id,
         };
-        let up_to = up_to.min(self.newest_seq(chat_id, place));
+        let up_to = up_to.min(self.newest_seq(conversation_id, place));
         let (reads, key) = match in_thread {
-            false => (&mut self.chat_reads, chat_id),
+            false => (&mut self.conversation_reads, conversation_id),
             true => (&mut self.thread_reads, thread_root_id),
         };
         let cursor = reads
@@ -661,15 +711,15 @@ impl World {
         *cursor = up_to;
 
         let receipt = Event::ReadReceipt(ReadReceiptEvent {
-            conversation_id: chat_id.to_owned(),
+            conversation_id: conversation_id.to_owned(),
             thread_root_id: thread_root_id.to_owned(),
             member_id: member.to_owned(),
             up_to_seq: up_to,
         });
-        self.tell_chat(chat_id, |_, _| Some(receipt.clone()));
-        self.tell_conversation(chat_id, member);
+        self.tell_conversation(conversation_id, |_, _| Some(receipt.clone()));
+        self.tell_conversation_updated(conversation_id, member);
         if in_thread {
-            let message = self.presented(thread_root_id, member);
+            let message = self.presented_message(thread_root_id, member);
             if let Some(message) = message {
                 self.publish(
                     member,
@@ -686,14 +736,14 @@ impl World {
     pub fn send(
         &mut self,
         context: &AuthContext,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         client_message_id: &str,
         text: String,
-    ) -> Result<(Message, Vec<Play>), Error> {
+    ) -> Result<SentMessage, Error> {
         let author = context.user_id.as_str();
-        self.require_chat(chat_id, author)?;
-        self.check_thread(chat_id, thread_root_id)?;
+        self.require_conversation(conversation_id, author)?;
+        self.check_thread(conversation_id, thread_root_id)?;
         if text.trim().is_empty() {
             return Err(Error::InvalidArgument("the text is empty"));
         }
@@ -705,43 +755,57 @@ impl World {
                 .map(|message| message.id.clone());
             if let Some(id) = existing {
                 let message = self.message(&id).expect("a message that was just found");
-                return Ok((self.view(message, author), Vec::new()));
+                return Ok(SentMessage {
+                    message: self.present(message, author),
+                    follow_ups: Vec::new(),
+                });
             }
         }
-        let (id, plays) = self.post(author, chat_id, thread_root_id, client_message_id, text);
+        let (id, follow_ups) = self.add_message(
+            author,
+            conversation_id,
+            thread_root_id,
+            client_message_id,
+            text,
+        );
         let message = self.message(&id).expect("a message that was just posted");
-        Ok((self.view(message, author), plays))
+        Ok(SentMessage {
+            message: self.present(message, author),
+            follow_ups,
+        })
     }
 
     pub fn answer(
         &mut self,
         member: &str,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         text: String,
-    ) -> Result<Vec<Play>, Error> {
-        self.require_chat(chat_id, member)?;
-        self.check_thread(chat_id, thread_root_id)?;
-        Ok(self.post(member, chat_id, thread_root_id, "", text).1)
+    ) -> Result<Vec<FollowUp>, Error> {
+        self.require_conversation(conversation_id, member)?;
+        self.check_thread(conversation_id, thread_root_id)?;
+        Ok(self
+            .add_message(member, conversation_id, thread_root_id, "", text)
+            .1)
     }
 
-    fn post(
+    fn add_message(
         &mut self,
         author: &str,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         client_message_id: &str,
         text: String,
-    ) -> (String, Vec<Play>) {
-        let seq = self.last_seq.get(chat_id).copied().unwrap_or(0) + 1;
-        self.last_seq.insert(chat_id.to_owned(), seq);
+    ) -> (String, Vec<FollowUp>) {
+        let seq = self.last_seq.get(conversation_id).copied().unwrap_or(0) + 1;
+        self.last_seq.insert(conversation_id.to_owned(), seq);
         self.next_message_number += 1;
         let id = format!("m{}", self.next_message_number);
-        let chat = self
-            .chat(chat_id)
+        let conversation = self
+            .conversation(conversation_id)
             .cloned()
             .expect("a chat the author was checked against");
-        let names: Vec<&Member> = chat
+        let names: Vec<&Member> = conversation
             .member_ids
             .iter()
             .filter_map(|member| self.member(member))
@@ -752,16 +816,16 @@ impl World {
             true => thread_root_id.to_owned(),
         };
         let mut recipients = match reply {
-            false => chat.member_ids.clone(),
+            false => conversation.member_ids.clone(),
             true => self.participants.get(&root).cloned().unwrap_or_default(),
         };
         recipients.retain(|member| member != author);
         recipients.sort();
-        let mentions = mentioned_by(&text, &names);
+        let mentions = mentioned_in(&text, &names);
         let created_ms = now();
         self.messages.push(Message {
             id: id.clone(),
-            conversation_id: chat_id.to_owned(),
+            conversation_id: conversation_id.to_owned(),
             thread_root_id: thread_root_id.to_owned(),
             author_id: author.to_owned(),
             seq,
@@ -784,22 +848,22 @@ impl World {
         }
 
         let new_id = id.clone();
-        self.tell_chat(chat_id, move |world, viewer| {
+        self.tell_conversation(conversation_id, move |world, viewer| {
             Some(Event::MessageNew(MessageNewEvent {
-                message: world.presented(&new_id, viewer),
+                message: world.presented_message(&new_id, viewer),
             }))
         });
         if reply {
             let root_id = root.clone();
-            self.tell_chat(chat_id, move |world, viewer| {
+            self.tell_conversation(conversation_id, move |world, viewer| {
                 Some(Event::MessageUpdated(MessageUpdatedEvent {
-                    message: world.presented(&root_id, viewer),
+                    message: world.presented_message(&root_id, viewer),
                 }))
             });
         }
-        let members = chat.member_ids.clone();
+        let members = conversation.member_ids.clone();
         for member in members.into_iter().filter(|member| member != author) {
-            self.tell_conversation(chat_id, &member);
+            self.tell_conversation_updated(conversation_id, &member);
         }
 
         let message = self
@@ -807,42 +871,42 @@ impl World {
             .last()
             .cloned()
             .expect("a message that was just posted");
-        let mut plays = Vec::new();
+        let mut follow_ups = Vec::new();
         for member in recipients
             .iter()
             .filter(|member| !self.humans.contains(*member))
         {
-            let answer = match self.answered_by(&chat, &message, member) {
+            let answer = match self.should_answer(&conversation, &message, member) {
                 false => None,
                 true => {
                     let text = ANSWERS[self.answers_given % ANSWERS.len()].to_owned();
                     self.answers_given += 1;
                     Some(Answer {
-                        thread_root_id: answer_thread(&chat, &message),
+                        thread_root_id: answer_thread(&conversation, &message),
                         text,
                     })
                 }
             };
-            plays.push(Play {
+            follow_ups.push(FollowUp {
                 member: member.clone(),
-                chat: chat_id.to_owned(),
+                conversation: conversation_id.to_owned(),
                 thread_root_id: thread_root_id.to_owned(),
                 up_to_seq: seq,
                 answer,
             });
         }
-        (id, plays)
+        (id, follow_ups)
     }
 
     /// A direct chat is answered by the partner of whoever wrote;
     /// a channel is answered, in the thread of the message, by whoever the message addresses.
-    fn answered_by(&self, chat: &Chat, message: &Message, member: &str) -> bool {
+    fn should_answer(&self, conversation: &Conversation, message: &Message, member: &str) -> bool {
         if member == message.author_id {
             return false;
         }
-        match chat.kind {
-            ChatKind::Direct => chat.member_ids.iter().any(|other| other == member),
-            ChatKind::Channel => message.mention_user_ids.iter().any(|id| id == member),
+        match conversation.kind {
+            ConversationKind::Direct => conversation.member_ids.iter().any(|other| other == member),
+            ConversationKind::Channel => message.mention_user_ids.iter().any(|id| id == member),
         }
     }
 
@@ -850,21 +914,25 @@ impl World {
     pub fn list_messages(
         &self,
         viewer: &str,
-        chat_id: &str,
+        conversation_id: &str,
         before_seq: u64,
         limit: usize,
-    ) -> Result<(Vec<Message>, bool), Error> {
-        self.require_chat(chat_id, viewer)?;
+    ) -> Result<MessagePage, Error> {
+        self.require_conversation(conversation_id, viewer)?;
         let matching: Vec<&Message> = self
             .messages
             .iter()
             .filter(|message| {
-                message.conversation_id == chat_id
+                message.conversation_id == conversation_id
                     && message.thread_root_id.is_empty()
                     && (before_seq == 0 || message.seq < before_seq)
             })
             .collect();
-        Ok(self.page(viewer, matching, limit))
+        let (messages, has_older) = self.page(viewer, matching, limit);
+        Ok(MessagePage {
+            messages,
+            has_older,
+        })
     }
 
     /// …and whether there are more before them.
@@ -874,13 +942,13 @@ impl World {
         root_id: &str,
         before_seq: u64,
         limit: usize,
-    ) -> Result<(Message, Vec<Message>, bool), Error> {
+    ) -> Result<ThreadPage, Error> {
         let root = self.message(root_id).ok_or(Error::NotFound("message"))?;
         if !root.thread_root_id.is_empty() {
             return Err(Error::InvalidArgument("a reply starts no thread"));
         }
-        self.require_chat(&root.conversation_id, viewer)?;
-        let root = self.view(root, viewer);
+        self.require_conversation(&root.conversation_id, viewer)?;
+        let root = self.present(root, viewer);
         let matching: Vec<&Message> = self
             .messages
             .iter()
@@ -888,8 +956,12 @@ impl World {
                 message.thread_root_id == root_id && (before_seq == 0 || message.seq < before_seq)
             })
             .collect();
-        let (replies, has_more) = self.page(viewer, matching, limit);
-        Ok((root, replies, has_more))
+        let (replies, has_older) = self.page(viewer, matching, limit);
+        Ok(ThreadPage {
+            root,
+            replies,
+            has_older,
+        })
     }
 
     fn page(&self, viewer: &str, matching: Vec<&Message>, limit: usize) -> (Vec<Message>, bool) {
@@ -901,7 +973,7 @@ impl World {
         let page = &matching[matching.len().saturating_sub(limit)..];
         let messages = page
             .iter()
-            .map(|message| self.view(message, viewer))
+            .map(|message| self.present(message, viewer))
             .collect();
         (messages, has_more)
     }
@@ -916,12 +988,12 @@ impl World {
             return Err(Error::InvalidArgument("the text is empty"));
         }
         let message = self.message(message_id).ok_or(Error::NotFound("message"))?;
-        let chat_id = message.conversation_id.clone();
+        let conversation_id = message.conversation_id.clone();
         if message.author_id != context.user_id {
             return Err(Error::Forbidden);
         }
         let member_ids: Vec<String> = self
-            .chat(&chat_id)
+            .conversation(&conversation_id)
             .expect("the chat of a message that exists")
             .member_ids
             .clone();
@@ -929,7 +1001,7 @@ impl World {
             .iter()
             .filter_map(|member| self.member(member))
             .collect();
-        let mentions = mentioned_by(&text, &names);
+        let mentions = mentioned_in(&text, &names);
         let message = self
             .messages
             .iter_mut()
@@ -939,13 +1011,13 @@ impl World {
         message.text = text;
         message.edited_ms = now();
         let id = message_id.to_owned();
-        self.tell_chat(&chat_id, move |world, viewer| {
+        self.tell_conversation(&conversation_id, move |world, viewer| {
             Some(Event::MessageUpdated(MessageUpdatedEvent {
-                message: world.presented(&id, viewer),
+                message: world.presented_message(&id, viewer),
             }))
         });
         Ok(self
-            .presented(message_id, &context.user_id)
+            .presented_message(message_id, &context.user_id)
             .expect("a message that was just edited"))
     }
 
@@ -970,8 +1042,8 @@ impl World {
         message.text.clear();
         message.mention_user_ids.clear();
         message.reactions.clear();
-        let chat_id = deleted.conversation_id.clone();
-        self.tell_chat(&chat_id, move |_, _| {
+        let conversation_id = deleted.conversation_id.clone();
+        self.tell_conversation(&conversation_id, move |_, _| {
             Some(Event::MessageDeleted(deleted.clone()))
         });
         Ok(())
@@ -988,12 +1060,12 @@ impl World {
         if emoji.is_empty() {
             return Err(Error::InvalidArgument("the emoji is empty"));
         }
-        let chat_id = self
+        let conversation_id = self
             .message(message_id)
             .ok_or(Error::NotFound("message"))?
             .conversation_id
             .clone();
-        self.require_chat(&chat_id, viewer)?;
+        self.require_conversation(&conversation_id, viewer)?;
         let message = self
             .messages
             .iter_mut()
@@ -1023,32 +1095,32 @@ impl World {
         }
         let event = Event::ReactionSet(ReactionSetEvent {
             message_id: message_id.to_owned(),
-            conversation_id: chat_id.clone(),
+            conversation_id: conversation_id.clone(),
             emoji: emoji.to_owned(),
             member_id: viewer.to_owned(),
             active,
         });
-        self.tell_chat(&chat_id, move |_, _| Some(event.clone()));
+        self.tell_conversation(&conversation_id, move |_, _| Some(event.clone()));
         Ok(())
     }
 
     /// Nothing is stored.
-    pub fn typing(
+    pub fn set_typing(
         &mut self,
         member: &str,
-        chat_id: &str,
+        conversation_id: &str,
         thread_root_id: &str,
         until: Millis,
     ) -> Result<(), Error> {
-        self.require_chat(chat_id, member)?;
-        self.check_thread(chat_id, thread_root_id)?;
+        self.require_conversation(conversation_id, member)?;
+        self.check_thread(conversation_id, thread_root_id)?;
         let event = Event::Typing(TypingEvent {
-            conversation_id: chat_id.to_owned(),
+            conversation_id: conversation_id.to_owned(),
             thread_root_id: thread_root_id.to_owned(),
             member_id: member.to_owned(),
             until_ms: until,
         });
-        self.tell_chat(chat_id, move |_, viewer| {
+        self.tell_conversation(conversation_id, move |_, viewer| {
             (viewer != member).then(|| event.clone())
         });
         Ok(())
@@ -1073,11 +1145,15 @@ impl World {
     }
 
     /// Tells everybody in the chat what `make` gives for them, or nothing.
-    pub(super) fn tell_chat(&mut self, chat_id: &str, make: impl Fn(&Self, &str) -> Option<Event>) {
-        let Some(chat) = self.chat(chat_id) else {
+    pub(super) fn tell_conversation(
+        &mut self,
+        conversation_id: &str,
+        make: impl Fn(&Self, &str) -> Option<Event>,
+    ) {
+        let Some(conversation) = self.conversation(conversation_id) else {
             return;
         };
-        let members = chat.member_ids.clone();
+        let members = conversation.member_ids.clone();
         for member in members {
             if let Some(event) = make(self, &member) {
                 self.publish(&member, event);
@@ -1085,22 +1161,26 @@ impl World {
         }
     }
 
-    fn tell_space(&mut self, space_id: &str, event: Event) {
-        let Some(space) = self.spaces.iter().find(|space| space.id == space_id) else {
+    fn tell_workspace(&mut self, workspace_id: &str, event: Event) {
+        let Some(workspace) = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == workspace_id)
+        else {
             return;
         };
-        let members = space.member_ids.clone();
+        let members = workspace.member_ids.clone();
         for member in members {
             self.publish(&member, event.clone());
         }
     }
 
     /// Tells `member` how the chat stands for them, in their stream.
-    pub(super) fn tell_conversation(&mut self, chat_id: &str, member: &str) {
-        let Some(chat) = self.chat(chat_id).cloned() else {
+    pub(super) fn tell_conversation_updated(&mut self, conversation_id: &str, member: &str) {
+        let Some(conversation) = self.conversation(conversation_id).cloned() else {
             return;
         };
-        let conversation = self.conversation(&chat, member);
+        let conversation = self.conversation_view(&conversation, member);
         self.publish(
             member,
             Event::ConversationUpdated(ConversationUpdatedEvent {
@@ -1110,7 +1190,7 @@ impl World {
     }
 
     /// A real client acts as `member` from now on.
-    pub fn humanize(&mut self, member: &str) {
+    pub fn mark_as_human(&mut self, member: &str) {
         self.humans.insert(member.to_owned());
     }
 
@@ -1142,24 +1222,24 @@ impl World {
             return Ok(());
         }
         self.members[index].presence = presence;
-        let spaces: Vec<String> = self
-            .spaces
+        let workspaces: Vec<String> = self
+            .workspaces
             .iter()
-            .filter(|space| space.member_ids.iter().any(|id| id == member))
-            .map(|space| space.id.clone())
+            .filter(|workspace| workspace.member_ids.iter().any(|id| id == member))
+            .map(|workspace| workspace.id.clone())
             .collect();
         let event = Event::PresenceChanged(PresenceChangedEvent {
             member_id: member.to_owned(),
             presence,
         });
-        for space_id in spaces {
-            self.tell_space(&space_id, event.clone());
+        for workspace_id in workspaces {
+            self.tell_workspace(&workspace_id, event.clone());
         }
         Ok(())
     }
 
     /// Of the workspace the caller is in and of no other.
-    pub fn snapshot(&self, context: &AuthContext) -> ReadyEvent {
+    pub fn ready(&self, context: &AuthContext) -> ReadyEvent {
         ReadyEvent {
             me: self.member(&context.user_id).cloned(),
             workspaces: self.list_workspaces(),
@@ -1176,18 +1256,18 @@ impl World {
     /// Only of the chats the snapshot lists — the two have to agree.
     fn receipts(&self, context: &AuthContext) -> Vec<ReadReceiptEvent> {
         let member = context.user_id.as_str();
-        let chats: Vec<&Chat> = self
-            .chats
+        let conversations: Vec<&Conversation> = self
+            .conversations
             .iter()
-            .filter(|chat| Self::takes_part_in(chat, context))
+            .filter(|conversation| Self::takes_part_in(conversation, context))
             .collect();
         let mut receipts = Vec::new();
-        for chat in &chats {
-            for other in &chat.member_ids {
-                let up_to_seq = self.chat_read(&chat.id, other);
+        for conversation in &conversations {
+            for other in &conversation.member_ids {
+                let up_to_seq = self.conversation_read_seq(&conversation.id, other);
                 if other != member && up_to_seq > 0 {
                     receipts.push(ReadReceiptEvent {
-                        conversation_id: chat.id.clone(),
+                        conversation_id: conversation.id.clone(),
                         thread_root_id: String::new(),
                         member_id: other.clone(),
                         up_to_seq,
@@ -1196,9 +1276,11 @@ impl World {
             }
         }
         for ((root, other), up_to_seq) in &self.thread_reads {
-            let in_chat = self
-                .message(root)
-                .is_some_and(|root| chats.iter().any(|chat| chat.id == root.conversation_id));
+            let in_chat = self.message(root).is_some_and(|root| {
+                conversations
+                    .iter()
+                    .any(|conversation| conversation.id == root.conversation_id)
+            });
             if other != member && *up_to_seq > 0 && in_chat {
                 receipts.push(ReadReceiptEvent {
                     conversation_id: self
@@ -1224,7 +1306,7 @@ impl World {
         let last_seq = log.last_seq;
         let too_far_back = after_seq > last_seq || after_seq + (EVENT_BUFFER as u64) < last_seq;
         let (start, from_snapshot) = if after_seq == 0 {
-            let ready = self.snapshot(context);
+            let ready = self.ready(context);
             (self.publish(member, Event::Ready(ready)) - 1, true)
         } else if too_far_back {
             let told = self.publish(member, Event::ResyncRequired(ResyncRequiredEvent {}));
@@ -1245,14 +1327,17 @@ impl World {
         self.publish(member, Event::CaughtUp(CaughtUpEvent {}))
     }
 
-    pub fn resync(&mut self, member: &str) -> u64 {
+    pub fn resync_required(&mut self, member: &str) -> u64 {
         self.publish(member, Event::ResyncRequired(ResyncRequiredEvent {}))
     }
 
     /// …and whether some were lost, so that the member has to start over.
-    pub fn events_after(&self, member: &str, position: u64) -> (Vec<Arc<EventEnvelope>>, bool) {
+    pub fn events_after(&self, member: &str, position: u64) -> Replay {
         let Some(log) = self.logs.get(member) else {
-            return (Vec::new(), false);
+            return Replay {
+                events: Vec::new(),
+                lost: false,
+            };
         };
         let lost = log
             .ring
@@ -1264,7 +1349,7 @@ impl World {
             .filter(|envelope| envelope.seq > position)
             .cloned()
             .collect();
-        (events, lost)
+        Replay { events, lost }
     }
 }
 
@@ -1276,31 +1361,33 @@ fn join(participants: &mut HashMap<String, Vec<String>>, root: &str, author: &st
 }
 
 /// A direct chat answers where the message is, a channel in the thread hanging on it.
-fn answer_thread(chat: &Chat, message: &Message) -> Option<String> {
+fn answer_thread(conversation: &Conversation, message: &Message) -> Option<String> {
     let same_place = (!message.thread_root_id.is_empty()).then(|| message.thread_root_id.clone());
-    match chat.kind {
-        ChatKind::Direct => same_place,
-        ChatKind::Channel => Some(match same_place {
+    match conversation.kind {
+        ConversationKind::Direct => same_place,
+        ConversationKind::Channel => Some(match same_place {
             Some(root) => root,
             None => message.id.clone(),
         }),
     }
 }
 
-fn chat_in<'a>(chats: &'a [Chat], id: &str) -> Option<&'a Chat> {
-    chats.iter().find(|chat| chat.id == id)
+fn conversation_in<'a>(conversations: &'a [Conversation], id: &str) -> Option<&'a Conversation> {
+    conversations
+        .iter()
+        .find(|conversation| conversation.id == id)
 }
 
-pub fn space_view(space: &Space) -> Workspace {
-    Workspace {
-        id: space.id.clone(),
-        name: space.name.clone(),
-        member_count: u32::try_from(space.member_ids.len()).unwrap_or(u32::MAX),
+pub fn workspace_view(workspace: &Workspace) -> v1::Workspace {
+    v1::Workspace {
+        id: workspace.id.clone(),
+        name: workspace.name.clone(),
+        member_count: u32::try_from(workspace.member_ids.len()).unwrap_or(u32::MAX),
     }
 }
 
 /// By the `<@id>` token, or by their short name after an `@` that starts a word.
-fn mentioned_by(text: &str, members: &[&Member]) -> Vec<String> {
+fn mentioned_in(text: &str, members: &[&Member]) -> Vec<String> {
     members
         .iter()
         .filter(|member| {

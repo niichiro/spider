@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use spider_server::mock::DemoAccount;
 use spider_server::{Config, DEFAULT_ADDR, serve};
 
 #[tokio::main]
@@ -17,7 +18,7 @@ async fn main() -> anyhow::Result<()> {
     };
     // The server keeps nothing worth protecting: its accounts are for trying
     // the client out, and it says here how to get in.
-    for (email, password) in spider_server::mock::demo_accounts() {
+    for DemoAccount { email, password } in spider_server::mock::demo_accounts() {
         println!("Demo account: {email} / {password}");
     }
     tracing::info!("Spider server listening on {addr}");

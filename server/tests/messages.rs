@@ -22,10 +22,10 @@ fn a_reply_joins_the_thread_of_its_root() {
     assert_eq!(after.thread_last_reply_at_ms, reply.created_ms);
 
     // The reply waits in its thread: the chat itself is without it.
-    let (chat, _) = world
+    let page = world
         .list_messages(ME, "general", 0, 100)
         .expect("a member");
-    assert!(chat.iter().all(|message| message.id != reply.id));
+    assert!(page.messages.iter().all(|message| message.id != reply.id));
 }
 #[test]
 fn only_the_author_edits_or_deletes() {
@@ -68,10 +68,10 @@ fn a_deleted_message_keeps_its_place() {
     let mut world = World::seeded(now());
     let mine = post(&mut world, "general", "", "Written too soon.");
     world.delete_message(&me(), &mine.id).expect("the author");
-    let (after, _) = world
+    let page = world
         .list_messages(LENA, "general", 0, 100)
         .expect("a member");
-    let last = after.last().expect("the message is still there");
+    let last = page.messages.last().expect("the message is still there");
     assert_eq!(last.id, mine.id);
     assert_eq!(last.seq, mine.seq);
     assert!(last.deleted);
@@ -94,7 +94,7 @@ fn a_reaction_is_set_not_toggled() {
     react(&mut world, true);
     let reactions = |world: &World| {
         world
-            .presented(&mine.id, ME)
+            .presented_message(&mine.id, ME)
             .expect("the message")
             .reactions
     };
@@ -137,7 +137,7 @@ fn repeating_a_send_with_the_same_key_makes_one_message() {
                 "Pressed Enter twice.".to_owned(),
             )
             .expect("the message is posted")
-            .0
+            .message
     };
     let first = send(&mut world);
     let again = send(&mut world);
@@ -147,36 +147,41 @@ fn repeating_a_send_with_the_same_key_makes_one_message() {
 #[test]
 fn pages_of_history_go_oldest_first_and_say_whether_more_wait() {
     let world = World::seeded(now());
-    let (newest, has_more) = world.list_messages(ME, "general", 0, 2).expect("a member");
-    assert!(has_more);
-    assert_eq!(newest.len(), 2);
-    assert!(newest[0].seq < newest[1].seq);
-    let (older, has_more) = world
-        .list_messages(ME, "general", newest[0].seq, 100)
+    let newest = world.list_messages(ME, "general", 0, 2).expect("a member");
+    assert!(newest.has_older);
+    assert_eq!(newest.messages.len(), 2);
+    assert!(newest.messages[0].seq < newest.messages[1].seq);
+    let older = world
+        .list_messages(ME, "general", newest.messages[0].seq, 100)
         .expect("a member");
-    assert!(!has_more);
-    assert!(older.last().expect("the page before").seq < newest[0].seq);
+    assert!(!older.has_older);
+    assert!(older.messages.last().expect("the page before").seq < newest.messages[0].seq);
     // Only the chat itself: replies wait in their threads.
     assert!(
         older
+            .messages
             .iter()
             .all(|message| message.thread_root_id.is_empty())
     );
     // No page is larger than the caller asked for.
-    let (whole, _) = world.list_messages(ME, "general", 0, 3).expect("a member");
-    assert_eq!(whole.len(), 3);
+    let whole = world.list_messages(ME, "general", 0, 3).expect("a member");
+    assert_eq!(whole.messages.len(), 3);
 }
 #[test]
 fn replies_are_listed_under_their_root() {
     let world = World::seeded(now());
     let root = root_of(&world, "general", "Moving the client");
-    let (shown, replies, has_more) = world.list_replies(ME, &root.id, 0, 30).expect("a member");
-    assert_eq!(shown.id, root.id);
-    assert!(!has_more);
-    assert_eq!(replies.len(), 2);
-    assert!(replies.iter().all(|reply| reply.thread_root_id == root.id));
+    let page = world.list_replies(ME, &root.id, 0, 30).expect("a member");
+    assert_eq!(page.root.id, root.id);
+    assert!(!page.has_older);
+    assert_eq!(page.replies.len(), 2);
+    assert!(
+        page.replies
+            .iter()
+            .all(|reply| reply.thread_root_id == root.id)
+    );
     assert_eq!(
-        world.list_replies(ME, &replies[0].id, 0, 30),
+        world.list_replies(ME, &page.replies[0].id, 0, 30),
         Err(Error::InvalidArgument("a reply starts no thread"))
     );
 }
@@ -213,12 +218,15 @@ fn a_reply_hangs_only_on_a_message_of_its_chat_that_starts_a_thread() {
     };
     assert_eq!(
         reply(&mut world, &other.id),
-        Err(Error::InvalidArgument("not a message of this chat"))
+        Err(Error::InvalidArgument("not a message of this conversation"))
     );
-    let (_, replies, _) = world.list_replies(ME, &root.id, 0, 30).expect("a member");
+    let replies = world
+        .list_replies(ME, &root.id, 0, 30)
+        .expect("a member")
+        .replies;
     assert_eq!(
         reply(&mut world, &replies[0].id),
-        Err(Error::InvalidArgument("not a message of this chat"))
+        Err(Error::InvalidArgument("not a message of this conversation"))
     );
     assert_eq!(
         reply(&mut world, "nowhere"),
@@ -229,13 +237,13 @@ fn a_reply_hangs_only_on_a_message_of_its_chat_that_starts_a_thread() {
 fn a_thread_says_when_its_last_reply_was_and_who_replied() {
     let mut world = World::seeded(now());
     let root = root_of(&world, "general", "Moving the client");
-    let (before, replies, _) = world.list_replies(ME, &root.id, 0, 30).expect("a member");
-    assert!(!replies.is_empty());
+    let before = world.list_replies(ME, &root.id, 0, 30).expect("a member");
+    assert!(!before.replies.is_empty());
     post(&mut world, "general", &root.id, "Mine too");
-    let (after, more, _) = world.list_replies(ME, &root.id, 0, 30).expect("a member");
-    assert_eq!(more.len(), replies.len() + 1);
-    assert_eq!(after.reply_count, before.reply_count + 1);
-    assert!(after.thread_last_reply_at_ms > before.thread_last_reply_at_ms);
+    let after = world.list_replies(ME, &root.id, 0, 30).expect("a member");
+    assert_eq!(after.replies.len(), before.replies.len() + 1);
+    assert_eq!(after.root.reply_count, before.root.reply_count + 1);
+    assert!(after.root.thread_last_reply_at_ms > before.root.thread_last_reply_at_ms);
     // Whoever replied already is listed once, however often they reply.
     let mine = |root: &Message| {
         root.reply_author_ids
@@ -243,7 +251,7 @@ fn a_thread_says_when_its_last_reply_was_and_who_replied() {
             .filter(|id| id.as_str() == ME)
             .count()
     };
-    assert_eq!(mine(&after), mine(&before).max(1));
+    assert_eq!(mine(&after.root), mine(&before.root).max(1));
 }
 #[test]
 fn a_reaction_gathers_whoever_leaves_it_and_goes_with_the_last_of_them() {
@@ -288,10 +296,14 @@ fn a_reaction_gathers_whoever_leaves_it_and_goes_with_the_last_of_them() {
 #[test]
 fn a_page_asked_for_with_no_size_is_of_the_usual_size() {
     let world = World::seeded(now());
-    let (usual, _) = world.list_messages(ME, "general", 0, 0).expect("a member");
-    let (all, _) = world
+    let usual = world
+        .list_messages(ME, "general", 0, 0)
+        .expect("a member")
+        .messages;
+    let all = world
         .list_messages(ME, "general", 0, 100)
-        .expect("a member");
+        .expect("a member")
+        .messages;
     assert_eq!(usual.len(), 30.min(all.len()));
     assert_eq!(usual[..], all[all.len() - usual.len()..]);
 }

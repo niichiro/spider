@@ -8,6 +8,7 @@ use spider_proto::spider::v1::{
     conversations_client::ConversationsClient, event_envelope::Event,
     messages_client::MessagesClient, users_client::UsersClient,
 };
+use spider_server::mock::DemoAccount;
 use spider_server::{App, Config};
 use tonic::{Code, Status};
 
@@ -22,7 +23,10 @@ fn the_demo_accounts_are_listed_with_what_they_sign_in_with() {
     let accounts = App::new(&Config::default()).demo_accounts();
     assert_eq!(accounts.len(), 9);
     assert!(
-        accounts.contains(&(MY_EMAIL.to_owned(), PASSWORD.to_owned())),
+        accounts.contains(&DemoAccount {
+            email: MY_EMAIL.to_owned(),
+            password: PASSWORD.to_owned(),
+        }),
         "{accounts:?}"
     );
 }

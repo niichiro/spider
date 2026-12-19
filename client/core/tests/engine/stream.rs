@@ -95,7 +95,7 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
         root_id: root.clone(),
     });
     let thread = thread_opened(&mut signed.core).await;
-    signed.app.resync(ME);
+    signed.app.resync_required(ME);
     // From a snapshot: everybody and every chat again, and the open chat's
     // log anew.
     assert_eq!(members(&mut signed.core).await.len(), signed.members.len());

@@ -22,41 +22,43 @@ pub const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub const ATTEMPT_LIMIT: usize = 5;
 
 #[derive(Default)]
-struct Counted {
-    failures: HashMap<String, Vec<Instant>>,
+struct Failures {
+    by_address: HashMap<String, Vec<Instant>>,
 }
 
 #[derive(Default)]
 pub struct Attempts {
-    counted: Mutex<Counted>,
+    failures: Mutex<Failures>,
 }
 
 impl Attempts {
     pub fn blocked(&self, address: &str) -> bool {
-        self.recent(address).len() >= ATTEMPT_LIMIT
+        self.recent_failures(address).len() >= ATTEMPT_LIMIT
     }
 
-    pub fn record(&self, address: &str) {
-        let mut counted = self.lock();
-        let failures = counted.failures.entry(address.to_owned()).or_default();
-        failures.push(Instant::now());
+    pub fn record_failure(&self, address: &str) {
+        self.lock()
+            .by_address
+            .entry(address.to_owned())
+            .or_default()
+            .push(Instant::now());
     }
 
-    pub fn forgive(&self, address: &str) {
-        self.lock().failures.remove(address);
+    pub fn clear_failures(&self, address: &str) {
+        self.lock().by_address.remove(address);
     }
 
-    fn recent(&self, address: &str) -> Vec<Instant> {
+    fn recent_failures(&self, address: &str) -> Vec<Instant> {
         let since = Instant::now() - ATTEMPT_WINDOW;
         self.lock()
-            .failures
+            .by_address
             .get(address)
             .map(|failures| failures.iter().copied().filter(|at| *at > since).collect())
             .unwrap_or_default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Counted> {
-        self.counted.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Failures> {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -101,7 +103,8 @@ where
     }
 
     fn call(&mut self, mut request: Request<B>) -> Self::Future {
-        if let Some(context) = bearer(&request).and_then(|token| self.sessions.authenticate(token))
+        if let Some(context) =
+            bearer_token(&request).and_then(|token| self.sessions.authenticate(token))
         {
             request.extensions_mut().insert(context);
         }
@@ -109,14 +112,14 @@ where
     }
 }
 
-pub fn require<T>(request: &tonic::Request<T>) -> Result<&AuthContext, Error> {
+pub fn require_auth<T>(request: &tonic::Request<T>) -> Result<&AuthContext, Error> {
     request
         .extensions()
         .get::<AuthContext>()
         .ok_or(Error::Unauthenticated)
 }
 
-fn bearer<B>(request: &Request<B>) -> Option<&str> {
+fn bearer_token<B>(request: &Request<B>) -> Option<&str> {
     request
         .headers()
         .get(AUTHORIZATION)?
@@ -151,19 +154,19 @@ impl PasswordHash {
 pub struct Passwords {
     hashes: Vec<(String, PasswordHash)>,
     /// What an unknown address is checked against.
-    stand_in: Option<PasswordHash>,
+    dummy_hash: Option<PasswordHash>,
 }
 
 impl Passwords {
     /// Gives `password` to every address.
-    pub fn uniform(addresses: impl IntoIterator<Item = String>, password: &str) -> Self {
+    pub fn same_password(addresses: impl IntoIterator<Item = String>, password: &str) -> Self {
         let hash = PasswordHash::new(password).expect("argon2id with a random salt never fails");
         Self {
             hashes: addresses
                 .into_iter()
                 .map(|address| (address, hash.clone()))
                 .collect(),
-            stand_in: Some(hash),
+            dummy_hash: Some(hash),
         }
     }
 
@@ -171,12 +174,12 @@ impl Passwords {
         match self.hashes.iter().find(|(known, _)| known == address) {
             Some((_, hash)) => hash.verify(password),
             None => {
-                let stand_in = self
-                    .stand_in
+                let dummy = self
+                    .dummy_hash
                     .as_ref()
-                    .expect("the stand-in is set beside the hashes");
+                    .expect("the dummy hash is set beside the hashes");
                 // Verified for the time it takes, and for nothing else.
-                let _ = stand_in.verify(password);
+                let _ = dummy.verify(password);
                 false
             }
         }
@@ -247,8 +250,8 @@ impl Sessions {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn open(&self, user_id: &str, workspace_id: &str) -> Tokens {
-        let session_id = token(SESSION_PREFIX);
+    pub fn start_session(&self, user_id: &str, workspace_id: &str) -> Tokens {
+        let session_id = new_token(SESSION_PREFIX);
         let session = Session {
             user_id: user_id.to_owned(),
             workspace_id: workspace_id.to_owned(),
@@ -310,7 +313,7 @@ impl Sessions {
         refresh_ttl: Duration,
     ) -> Tokens {
         let now = Instant::now();
-        let (access_token, refresh_token) = (token(ACCESS_PREFIX), token(REFRESH_PREFIX));
+        let (access_token, refresh_token) = (new_token(ACCESS_PREFIX), new_token(REFRESH_PREFIX));
         let access_expires_at = now + access_ttl;
         store.access.insert(
             access_token.clone(),
@@ -344,7 +347,7 @@ fn revoke(store: &mut Store, session_id: &str) {
         .retain(|_, access| access.session != session_id);
 }
 
-fn token(prefix: &str) -> String {
+fn new_token(prefix: &str) -> String {
     let mut bytes = [0u8; TOKEN_BYTES];
     rand::fill(&mut bytes);
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -357,7 +360,7 @@ mod tests {
 
     use axum::http::{HeaderValue, Request};
 
-    use super::{Passwords, RefreshError, Sessions, bearer};
+    use super::{Passwords, RefreshError, Sessions, bearer_token};
     fn request(value: Option<&[u8]>) -> Request<()> {
         let mut request = Request::builder();
         if let Some(value) = value {
@@ -371,34 +374,34 @@ mod tests {
 
     #[test]
     fn only_what_says_bearer_is_a_token() {
-        assert_eq!(bearer(&request(Some(b"Bearer sat_1"))), Some("sat_1"));
-        assert_eq!(bearer(&request(Some(b"bearer sat_1"))), None);
-        assert_eq!(bearer(&request(Some(b"Basic sat_1"))), None);
-        assert_eq!(bearer(&request(None)), None);
+        assert_eq!(bearer_token(&request(Some(b"Bearer sat_1"))), Some("sat_1"));
+        assert_eq!(bearer_token(&request(Some(b"bearer sat_1"))), None);
+        assert_eq!(bearer_token(&request(Some(b"Basic sat_1"))), None);
+        assert_eq!(bearer_token(&request(None)), None);
     }
 
     #[test]
     fn a_header_that_is_no_text_is_no_token() {
-        assert_eq!(bearer(&request(Some(b"Bearer \xff"))), None);
+        assert_eq!(bearer_token(&request(Some(b"Bearer \xff"))), None);
     }
 
     #[test]
     fn only_the_right_password_passes() {
-        let passwords = Passwords::uniform(["lena@artek.example".to_owned()], "hunter2");
+        let passwords = Passwords::same_password(["lena@artek.example".to_owned()], "hunter2");
         assert!(passwords.check("lena@artek.example", "hunter2"));
         assert!(!passwords.check("lena@artek.example", "hunter3"));
     }
 
     #[test]
     fn an_unknown_address_is_refused() {
-        let passwords = Passwords::uniform(["lena@artek.example".to_owned()], "hunter2");
+        let passwords = Passwords::same_password(["lena@artek.example".to_owned()], "hunter2");
         assert!(!passwords.check("nobody@artek.example", "hunter2"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_refresh_token_that_died_takes_its_session_with_it() {
         let sessions = Sessions::new(Duration::from_secs(10), Duration::from_secs(100));
-        let first = sessions.open("pavel", "artek-2026");
+        let first = sessions.start_session("pavel", "artek-2026");
         let renewed = sessions.refresh(&first.refresh_token).expect("renewed");
 
         // Long after everything of the session died.

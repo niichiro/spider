@@ -265,6 +265,34 @@ pub(super) async fn thread_where(
     }
 }
 
+/// The reply the server took: its key is let go of in the thread, and the root is told of as `heard`
+/// in the log and in the thread. The answer and what the server tells are two ways: which comes
+/// first is not fixed. Gives what went with the key.
+pub(super) async fn reply_taken(
+    core: &mut Running,
+    key: &str,
+    heard: impl Fn(&Message) -> bool,
+) -> (Vec<Message>, Vec<String>) {
+    let mut taken: Option<(Vec<Message>, Vec<String>)> = None;
+    let mut in_log = false;
+    let mut in_thread = false;
+    core.until(|change| {
+        match change {
+            Change::LogChanged { upserted, .. } => in_log |= upserted.iter().any(&heard),
+            Change::ThreadChanged { upserted, removed } => {
+                in_thread |= upserted.iter().any(&heard);
+                if removed.iter().any(|id| id == key) {
+                    taken = Some((upserted.clone(), removed.clone()));
+                }
+            }
+            _ => {}
+        }
+        taken.is_some() && in_log && in_thread
+    })
+    .await;
+    taken.expect("the reply is taken and the root hears of it")
+}
+
 pub(super) async fn thread_opened(core: &mut Running) -> Thread {
     match core
         .next_that(|change| matches!(change, Change::ThreadOpened(_)))

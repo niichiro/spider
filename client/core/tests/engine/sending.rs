@@ -1,7 +1,8 @@
 use super::support::{
     ANSWER_AFTER, EARLY, GENERAL, HEARTBEAT, IDLE, LATE, LENA, LENA_EMAIL, MAIN, ME, PASSWORD,
-    READ_AFTER, TYPING_AFTER, WHILE, WITH_LENA, got, log_where, mine_got, nowhere, offline, online,
-    opened, said_in, signed_in, the_one, thread_opened, thread_where, typing_where,
+    RANDOM, READ_AFTER, SignedIn, TYPING_AFTER, WHILE, WITH_LENA, got, log_where, mine_got,
+    nowhere, offline, online, opened, reply_taken, said_in, signed_in, the_one, thread_opened,
+    thread_where, typing_where,
 };
 use jiff::Timestamp;
 use spider_core::{
@@ -9,8 +10,9 @@ use spider_core::{
     model::{Delivery, Message},
 };
 use spider_proto::spider::v1::{EventEnvelope, TypingEvent, event_envelope::Event};
+use spider_server::Held;
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_stream::StreamExt;
 use tonic::codec::Streaming;
 
@@ -480,17 +482,18 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     .await
     .0;
     let on_its_way = the_one(sending, Delivery::Sending).id;
-    let (went, removed) =
-        thread_where(&mut signed.core, |_, removed| removed.contains(&on_its_way)).await;
-    assert_eq!(removed, [on_its_way]);
-    let taken = the_one(went, Delivery::Read);
-    assert_eq!(taken.text, "Goes.");
-    let taken = taken.id;
     // What the stream says of the reply is waited for, so that nothing of
     // it is taken for what the dropping does.
     let heard = |row: &Message| row.id == root && row.reply_count >= 1;
-    log_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
-    thread_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
+    let (went, removed) = reply_taken(&mut signed.core, &on_its_way, heard).await;
+    assert_eq!(removed, [on_its_way]);
+    // What else was told of in the same breath is not the reply's: it is found by what it says.
+    let taken = went
+        .iter()
+        .find(|row| row.text == "Goes.")
+        .expect("the reply the server took");
+    assert_eq!(taken.delivery(ME), Some(Delivery::Read));
+    let taken = taken.id.clone();
     // The member is taken out of the chat behind the client's back: the next
     // reply is refused.
     signed.app.with_world(|world| {
@@ -541,4 +544,82 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     let again = thread_opened(&mut signed.core).await;
     let texts: Vec<_> = again.replies.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(texts, ["Goes."]);
+}
+
+/// The answer to the member's own message is held by the server meanwhile.
+async fn send_held(signed: &mut SignedIn) -> Message {
+    signed.app.hold(Held::Message);
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: "On its way".into(),
+    });
+    let sending = mine_got(&mut signed.core, Delivery::Sending).await;
+    assert_eq!(sending.text, "On its way");
+    sending
+}
+
+#[tokio::test]
+async fn a_message_that_comes_while_another_is_on_its_way_is_shown_without_waiting_for_it() {
+    let mut signed = signed_in().await;
+    let own = send_held(&mut signed).await;
+    // Lena writes meanwhile: the member sees it at once, their own message still on its way.
+    signed.app.with_world(|world| {
+        world
+            .answer(LENA, GENERAL, "", "Meanwhile".into())
+            .expect("posted");
+    });
+    let (shown, removed) = timeout(
+        LATE,
+        log_where(&mut signed.core, |rows, _| {
+            rows.iter().any(|row| row.text == "Meanwhile")
+        }),
+    )
+    .await
+    .expect("shown while the answer is held");
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.author_id == LENA && row.text == "Meanwhile"),
+        "{shown:?}"
+    );
+    assert!(removed.is_empty(), "{removed:?}");
+    // Let go, the answer comes: the server took the member's message.
+    signed.app.release(Held::Message);
+    let (_, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&own.id)).await;
+    assert_eq!(removed, [own.id]);
+    signed.core.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_is_opened_while_a_message_is_on_its_way() {
+    let mut signed = signed_in().await;
+    let own = send_held(&mut signed).await;
+    // Opening a chat does not wait behind the message.
+    signed
+        .core
+        .ask(Command::OpenConversation { id: RANDOM.into() });
+    let shown = timeout(LATE, opened(&mut signed.core))
+        .await
+        .expect("opened while the answer is held");
+    assert_eq!(shown.conversation_id, RANDOM);
+    // Back in the chat, the message is the server's by then or as the answer comes.
+    signed.app.release(Held::Message);
+    signed
+        .core
+        .ask(Command::OpenConversation { id: GENERAL.into() });
+    signed
+        .core
+        .until(|change| match change {
+            Change::LogOpened(log) => log
+                .messages
+                .iter()
+                .any(|row| row.text == "On its way" && row.id != own.id),
+            Change::LogChanged { upserted, removed } => {
+                removed.contains(&own.id) && upserted.iter().any(|row| row.text == "On its way")
+            }
+            _ => false,
+        })
+        .await;
+    signed.core.stop().await;
 }

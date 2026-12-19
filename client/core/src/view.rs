@@ -267,9 +267,9 @@ impl View {
         told
     }
 
-    /// The others could not be told: the next beat tells them, or the stream coming back.
-    pub fn typing_not_told(&mut self) {
-        if let Some(mine) = &mut self.my_typing {
+    /// The others could not be told of typing there: the next beat tells them, or the stream coming back.
+    pub fn typing_not_told_at(&mut self, place: &ChatOrThread) {
+        if let Some(mine) = self.my_typing.as_mut().filter(|mine| mine.place == *place) {
             mine.told_server = false;
         }
     }
@@ -531,10 +531,10 @@ mod tests {
         let mut view = View::default();
         let place = general().chat();
         view.keystroke(place.clone(), now);
-        view.typing_not_told();
+        view.typing_not_told_at(&place);
         assert_eq!(view.typing_due(now), Some(TypingDue::Still(place.clone())));
 
-        view.typing_not_told();
+        view.typing_not_told_at(&place);
         // Never told, never taken back: it just ends.
         assert_eq!(view.typing_due(now + 2 * TYPING_HEARTBEAT), None);
     }
@@ -549,11 +549,11 @@ mod tests {
 
         // The server was not reached: the core is not woken at once to try
         // again, but a beat after the try.
-        view.typing_not_told();
+        view.typing_not_told_at(&place);
         assert_eq!(view.next_keystroke_check(), Some(now + TYPING_HEARTBEAT));
         let again = now + Duration::from_millis(500);
         view.typing_due(again);
-        view.typing_not_told();
+        view.typing_not_told_at(&place);
         assert_eq!(view.next_keystroke_check(), Some(again + TYPING_HEARTBEAT));
         // The typing ends two beats after the last key, tried or not.
         assert_eq!(view.typing_due(now + 2 * TYPING_HEARTBEAT), None);

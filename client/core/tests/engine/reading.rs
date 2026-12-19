@@ -1,7 +1,7 @@
 use super::support::{
     GENERAL, LATE, LENA, ME, RANDOM, WITH_LENA, conversation_of, fill, got, ids, log_where,
-    nowhere, offline, online, opened, prepended, said_ids, said_in, signed_in, the_one,
-    thread_opened, thread_prepended, thread_where, typing_where,
+    nowhere, offline, online, opened, prepended, reply_taken, said_ids, said_in, signed_in,
+    the_one, thread_opened, thread_prepended, thread_where, typing_where,
 };
 use spider_core::{
     Change, Command, PAGE,
@@ -167,18 +167,17 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     .await
     .0;
     let key = the_one(sending, Delivery::Sending).id;
-    let (sent, removed) = thread_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
-    assert_eq!(removed, [key]);
-    assert_eq!(the_one(sent, Delivery::Sent).text, "On it.");
-    let replies = signed.app.with_world(|world| {
-        world
-            .presented_message(&root, ME)
-            .expect("the root")
-            .reply_count
-    });
+    // The root hears of the reply: one more than the server listed before it.
+    let replies = theirs.len() as u32 + 1;
     let heard = |row: &Message| row.id == root && row.reply_count >= replies;
-    log_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
-    thread_where(&mut signed.core, |upserted, _| upserted.iter().any(heard)).await;
+    let (sent, removed) = reply_taken(&mut signed.core, &key, heard).await;
+    assert_eq!(removed, [key]);
+    // What else was told of in the same breath is not the reply's: it is found by what it says.
+    let sent_as = sent
+        .iter()
+        .find(|row| row.text == "On it.")
+        .expect("the reply the server took");
+    assert_eq!(sent_as.delivery(ME), Some(Delivery::Sent));
     signed.app.with_world(|world| {
         world
             .set_typing(LENA, GENERAL, &root, server_now() + 6000)

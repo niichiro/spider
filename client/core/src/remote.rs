@@ -85,19 +85,19 @@ pub(crate) struct FetchedPage {
 }
 
 pub(crate) trait Remote: Send + Sync + 'static {
-    async fn workspaces(&self) -> Result<Vec<Workspace>, Failure>;
+    fn workspaces(&self) -> impl Future<Output = Result<Vec<Workspace>, Failure>> + Send;
 
-    async fn sign_in(
+    fn sign_in(
         &self,
         workspace_id: &str,
         email: &str,
         password: &str,
-    ) -> Result<Access, Failure>;
+    ) -> impl Future<Output = Result<Access, Failure>> + Send;
 
     /// One use only: the old pair is dead from then on.
-    async fn refresh(&self, refresh_token: &str) -> Result<Tokens, Failure>;
+    fn refresh(&self, refresh_token: &str) -> impl Future<Output = Result<Tokens, Failure>> + Send;
 
-    async fn sign_out(&self, token: &str) -> Result<(), Failure>;
+    fn sign_out(&self, token: &str) -> impl Future<Output = Result<(), Failure>> + Send;
 
     /// From `after_seq` on, in order, until the server ends it.
     fn event_stream(
@@ -109,62 +109,70 @@ pub(crate) trait Remote: Send + Sync + 'static {
     > + Send;
 
     /// Goes under `message.id`, so that a repeat makes no duplicate; gives what the server made of it.
-    async fn send(&self, token: &str, message: &Message) -> Result<Message, Failure>;
+    fn send(
+        &self,
+        token: &str,
+        message: &Message,
+    ) -> impl Future<Output = Result<Message, Failure>> + Send;
 
     /// Up to `limit` messages before `before` (0: from the newest), oldest first.
-    async fn log(
+    fn log(
         &self,
         token: &str,
         conversation_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<FetchedPage, Failure>;
+    ) -> impl Future<Output = Result<FetchedPage, Failure>> + Send;
 
     /// Up to `limit` replies before `before` (0: from the newest), oldest first.
-    async fn replies(
+    fn replies(
         &self,
         token: &str,
         root_id: &str,
         before: u64,
         limit: u32,
-    ) -> Result<FetchedPage, Failure>;
+    ) -> impl Future<Output = Result<FetchedPage, Failure>> + Send;
 
     /// Sets, not toggles: whether the member reacts with the emoji.
-    async fn set_reaction(
+    fn set_reaction(
         &self,
         token: &str,
         on: &str,
         emoji: &str,
         active: bool,
-    ) -> Result<(), Failure>;
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
 
-    async fn set_typing(
+    fn set_typing(
         &self,
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         typing: bool,
-    ) -> Result<(), Failure>;
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
 
-    async fn set_preference(
+    fn set_preference(
         &self,
         token: &str,
         conversation_id: &str,
         preference: Preference,
         value: bool,
-    ) -> Result<Conversation, Failure>;
+    ) -> impl Future<Output = Result<Conversation, Failure>> + Send;
 
     /// Made on first use.
-    async fn open_direct(&self, token: &str, partner_id: &str) -> Result<Conversation, Failure>;
+    fn open_direct(
+        &self,
+        token: &str,
+        partner_id: &str,
+    ) -> impl Future<Output = Result<Conversation, Failure>> + Send;
 
     /// Moves the member's read mark forward; it never moves back.
-    async fn mark_read(
+    fn mark_read(
         &self,
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
         up_to_seq: u64,
-    ) -> Result<(), Failure>;
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
 /// A call's limit; the event stream is no one answer and outlives it.

@@ -568,6 +568,30 @@ fn a_chat_the_cache_does_not_know_holds_no_log_yet() {
 }
 
 #[test]
+fn clearing_a_log_keeps_what_came_after_the_page() {
+    let mut store = store();
+    loaded(&mut store, "general");
+    store
+        .write(|db| {
+            message::put(db, &said("m1", "general", 1, "lena"))?;
+            message::put(db, &said("m2", "general", 2, "lena"))
+        })
+        .expect("messages are put");
+    // The page covers up to the first one: the second came later, and stays.
+    store
+        .write(|db| message::clear_log(db, "general", 1))
+        .expect("cleared");
+    let ids: Vec<String> = store
+        .read(|db| message::log(db, "general"))
+        .expect("the log")
+        .0
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    assert_eq!(ids, ["m2"]);
+}
+
+#[test]
 fn clearing_a_log_keeps_what_is_on_its_way() {
     let mut store = store();
     loaded(&mut store, "general");
@@ -579,7 +603,7 @@ fn clearing_a_log_keeps_what_is_on_its_way() {
         })
         .expect("messages are put");
     store
-        .write(|db| message::clear_log(db, "general"))
+        .write(|db| message::clear_log(db, "general", u64::MAX))
         .expect("cleared");
     assert_eq!(
         store

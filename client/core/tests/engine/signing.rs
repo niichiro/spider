@@ -1,14 +1,14 @@
 use super::support::{
     Door, GENERAL, LATE, LENA, MAIN, ME, MY_EMAIL, PASSWORD, Running, WITH_LENA, ids, kept_session,
-    mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in, signed_in_on,
-    still_open,
+    log_where, mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in,
+    signed_in_on, still_open,
 };
 use jiff::{SignedDuration, Timestamp};
 use spider_core::{
     Api, Change, Command, ConnectivityStatus, Password,
     model::{Delivery, Preference, SignInError},
 };
-use spider_server::Config;
+use spider_server::{Config, Held};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -67,6 +67,48 @@ async fn a_sign_in_that_is_turned_away_says_why_and_keeps_no_session() {
 }
 
 #[tokio::test]
+async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_session_alone() {
+    let (server, app) = spider_server::start_in_background(Config::default())
+        .await
+        .expect("the server starts");
+    let door = Door::to(server).await;
+    let data = tempfile::tempdir().expect("a folder of its own");
+    // The server is looked for as the core starts; its answer waits until the member is in.
+    app.hold(Held::Workspaces);
+    let mut core = Running::at(door.at, data.path()).await;
+    assert_eq!(core.next().await, Change::SignedOut);
+    assert_eq!(
+        core.next().await,
+        Change::Connectivity(ConnectivityStatus::Connecting)
+    );
+    // Held: neither the list nor the word that the server is there.
+    core.hears_nothing_of(|_| true, Duration::from_millis(300))
+        .await;
+    core.ask(sign_in());
+    online(&mut core).await;
+    let log = opened(&mut core).await;
+    assert_eq!(log.conversation_id, GENERAL);
+    // The lookup answers now: it was asked before the session there is, and nothing of it is heard in it.
+    app.release(Held::Workspaces);
+    let of_the_lookup =
+        |change: &Change| matches!(change, Change::Workspaces(_) | Change::Connectivity(_));
+    core.hears_nothing_of(of_the_lookup, LATE).await;
+    // The stream goes on as it was.
+    app.with_world(|world| {
+        world
+            .answer(LENA, GENERAL, "", "After the lookup answered".to_owned())
+            .expect("posted");
+    });
+    let (upserted, _) = log_where(&mut core, |upserted, _| {
+        upserted
+            .iter()
+            .any(|row| row.text == "After the lookup answered")
+    })
+    .await;
+    assert_eq!(upserted.len(), 1);
+}
+
+#[tokio::test]
 async fn a_sign_in_that_cannot_reach_the_server_says_so() {
     let (server, _app) = spider_server::start_in_background(Config::default())
         .await
@@ -85,8 +127,10 @@ async fn a_sign_in_that_cannot_reach_the_server_says_so() {
         Change::Connectivity(ConnectivityStatus::Offline)
     );
     core.ask(sign_in());
+    // The server is looked for on its own meanwhile: whether it answers is not what the sign-in says.
     assert_eq!(
-        core.next().await,
+        core.next_that(|change| matches!(change, Change::SignInFailed(_)))
+            .await,
         Change::SignInFailed(SignInError::Offline)
     );
     assert!(!data.path().join("session.json").exists());

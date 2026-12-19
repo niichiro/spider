@@ -180,7 +180,7 @@ fn a_message_older_than_what_the_log_or_the_thread_keeps_is_not_kept() {
     // The log keeps a page that starts at `m2`.
     store
         .write(|db| {
-            message::clear_log(db, "general")?;
+            message::clear_log(db, "general", u64::MAX)?;
             message::put(db, &wire::message(&said("m2", "general", 2, LENA)))
         })
         .expect("a page of the log");

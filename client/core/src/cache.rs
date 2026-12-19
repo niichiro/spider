@@ -131,10 +131,10 @@ pub(crate) trait Cache {
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error>;
 
-    /// What is still on its way stays.
-    fn clear_log(&self, conversation_id: &str) -> Result<(), Error>;
+    /// What the page covers goes, up to `up_to_seq`; what is still on its way and what came later stays.
+    fn clear_log(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error>;
 
-    fn clear_replies(&self, root_id: &str) -> Result<(), Error>;
+    fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error>;
 
     fn replies_loaded(&self, root_id: &str) -> Result<bool, Error>;
 
@@ -391,12 +391,12 @@ impl Cache for Store {
         )?)
     }
 
-    fn clear_log(&self, conversation_id: &str) -> Result<(), Error> {
-        Ok(message::clear_log(&self.conn, conversation_id)?)
+    fn clear_log(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error> {
+        Ok(message::clear_log(&self.conn, conversation_id, up_to_seq)?)
     }
 
-    fn clear_replies(&self, root_id: &str) -> Result<(), Error> {
-        Ok(message::clear_replies(&self.conn, root_id)?)
+    fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error> {
+        Ok(message::clear_replies(&self.conn, root_id, up_to_seq)?)
     }
 
     fn replies_loaded(&self, root_id: &str) -> Result<bool, Error> {

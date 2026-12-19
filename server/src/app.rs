@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use spider_proto::spider::v1::{
     Message, RefreshResponse, SignInRequest, SignInResponse, Workspace,
 };
+use tokio::sync::watch;
 use tokio::time::sleep;
 use tonic_reflection::server::Builder as Reflection;
 
@@ -55,10 +56,19 @@ pub enum StartError {
     Serve(#[from] io::Error),
 }
 
+/// An answer the server can be told to hold back: so a slow way is made for a client that is to go on meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Message,
+    Workspaces,
+}
+
 pub struct State {
     world: Mutex<World>,
     sessions: Arc<Sessions>,
     attempts: Attempts,
+    /// The kinds of answer that wait before they go.
+    answers_held: watch::Sender<Vec<Held>>,
 }
 
 impl State {
@@ -81,6 +91,7 @@ impl App {
                 world: Mutex::new(World::seeded(now())),
                 sessions: Arc::new(Sessions::new(config.access_ttl, config.refresh_ttl)),
                 attempts: Attempts::default(),
+                answers_held: watch::channel(Vec::new()).0,
             }),
         }
     }
@@ -95,6 +106,35 @@ impl App {
 
     pub fn with_world<T>(&self, call: impl FnOnce(&mut World) -> T) -> T {
         self.state.with_world(call)
+    }
+
+    /// From now on this kind of answer waits until it is let go. The world is
+    /// not held meanwhile: what others do goes on.
+    pub fn hold(&self, answer: Held) {
+        self.state.answers_held.send_if_modified(|held| {
+            if held.contains(&answer) {
+                return false;
+            }
+            held.push(answer);
+            true
+        });
+    }
+
+    pub fn release(&self, answer: Held) {
+        self.state.answers_held.send_if_modified(|held| {
+            let was = held.contains(&answer);
+            held.retain(|one| *one != answer);
+            was
+        });
+    }
+
+    pub(crate) async fn until_released(&self, answer: Held) {
+        let mut held = self.state.answers_held.subscribe();
+        while held.borrow_and_update().contains(&answer) {
+            if held.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     pub fn sign_in(&self, request: &SignInRequest) -> Result<SignInResponse, Error> {

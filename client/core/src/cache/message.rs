@@ -214,30 +214,47 @@ pub(crate) fn newest_seq(
     edge_seq(conn, "MAX(seq)", conversation_id, thread_root_id)
 }
 
-pub(crate) fn clear_log(conn: &Connection, conversation_id: &str) -> rusqlite::Result<()> {
+/// SQLite counts to `i64`: what lies beyond is as good as everything.
+fn in_sql(seq: u64) -> i64 {
+    seq.min(i64::MAX as u64) as i64
+}
+
+/// Up to `up_to_seq`: what came later than the page stays.
+pub(crate) fn clear_log(
+    conn: &Connection,
+    conversation_id: &str,
+    up_to_seq: u64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM message
-         WHERE conversation_id = ?1 AND thread_root_id IS NULL AND seq IS NOT NULL",
-        [conversation_id],
+         WHERE conversation_id = ?1 AND thread_root_id IS NULL AND seq IS NOT NULL AND seq <= ?2",
+        params![conversation_id, in_sql(up_to_seq)],
     )?;
     Ok(())
 }
 
-pub(crate) fn clear_replies(conn: &Connection, root_id: &str) -> rusqlite::Result<()> {
+/// Up to `up_to_seq`: what came later than the page stays.
+pub(crate) fn clear_replies(
+    conn: &Connection,
+    root_id: &str,
+    up_to_seq: u64,
+) -> rusqlite::Result<()> {
     conn.execute(
-        "DELETE FROM message WHERE thread_root_id = ?1 AND seq IS NOT NULL",
-        [root_id],
+        "DELETE FROM message WHERE thread_root_id = ?1 AND seq IS NOT NULL AND seq <= ?2",
+        params![root_id, in_sql(up_to_seq)],
     )?;
     Ok(())
 }
 
+/// Of a root the cache does not hold, nothing is.
 pub(crate) fn replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::Result<bool> {
     int_column(
         conn,
         root_id,
         "SELECT replies_loaded FROM message WHERE id = ?1",
     )
-    .map(to_bool)
+    .optional()
+    .map(|kept| kept.is_some_and(to_bool))
 }
 
 pub(crate) fn set_replies_loaded(conn: &Connection, root_id: &str) -> rusqlite::Result<()> {

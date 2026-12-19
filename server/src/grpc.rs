@@ -24,10 +24,10 @@ use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::service::RoutesBuilder;
 use tonic::{Request, Response, Status};
 
-use crate::App;
 use crate::auth::{AuthContext, require_auth};
 use crate::error::Error;
 use crate::mock::world::{Subscription, TYPING_WINDOW, now};
+use crate::{App, Held};
 
 pub fn services(app: &App) -> RoutesBuilder {
     let mut routes = RoutesBuilder::default();
@@ -56,9 +56,11 @@ impl Auth for AuthApi {
         &self,
         _request: Request<ListWorkspacesRequest>,
     ) -> Result<Response<ListWorkspacesResponse>, Status> {
-        Ok(Response::new(ListWorkspacesResponse {
+        let answer = ListWorkspacesResponse {
             workspaces: self.app.list_workspaces(),
-        }))
+        };
+        self.app.until_released(Held::Workspaces).await;
+        Ok(Response::new(answer))
     }
 
     async fn sign_in(
@@ -224,16 +226,15 @@ impl Messages for MessagesApi {
     ) -> Result<Response<Message>, Status> {
         let caller = caller(&request)?;
         let request = request.into_inner();
-        self.app
-            .send_message(
-                &caller,
-                &request.conversation_id,
-                &request.thread_root_id,
-                &request.client_message_id,
-                request.text,
-            )
-            .map(Response::new)
-            .map_err(Status::from)
+        let answer = self.app.send_message(
+            &caller,
+            &request.conversation_id,
+            &request.thread_root_id,
+            &request.client_message_id,
+            request.text,
+        );
+        self.app.until_released(Held::Message).await;
+        answer.map(Response::new).map_err(Status::from)
     }
 
     async fn list_messages(

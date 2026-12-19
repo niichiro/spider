@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package spider.v1;
+
+import "spider/v1/common.proto";
+
+service Conversations {
+  // The chats the caller takes part in, with their own state filled in.
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
+  // The direct chat of the caller and `user_id`, created on first use.
+  rpc OpenDirect(OpenDirectRequest) returns (Conversation);
+  rpc SetPreference(SetPreferenceRequest) returns (Conversation);
+  // Moves a read cursor forward; it never moves back.
+  rpc MarkRead(MarkReadRequest) returns (MarkReadResponse);
+  // Takes the caller out of the chat: they are told it is gone from their
+  // chats, whoever stays is told how the chat stands now. A direct chat is
+  // not left.
+  rpc LeaveConversation(LeaveConversationRequest) returns (LeaveConversationResponse);
+}
+
+message ListConversationsRequest {}
+
+message ListConversationsResponse {
+  repeated Conversation conversations = 1;
+}
+
+message OpenDirectRequest {
+  string user_id = 1;
+}
+
+message SetPreferenceRequest {
+  string conversation_id = 1;
+  Preference preference = 2;
+  bool value = 3;
+}
+
+message MarkReadRequest {
+  string conversation_id = 1;
+  // Set to mark the replies of that thread instead of the chat itself.
+  string thread_root_id = 2;
+  // Everything at or before this position counts as read.
+  uint64 up_to_seq = 3;
+}
+
+message MarkReadResponse {}
+
+message LeaveConversationRequest {
+  string conversation_id = 1;
+}
+
+message LeaveConversationResponse {}

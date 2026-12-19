@@ -245,6 +245,10 @@ slint::init_translations!(std::env::current_exe().unwrap().parent().unwrap().joi
 | enumeration | `enum` того же имени | Значения → CamelCase |
 | structure | `struct` того же имени | |
 
+**Колбэк, возвращающий значение** (проверено на 1.19.1 в spider): `callback ask(text: string) -> [Member];` даёт в Rust `on_ask(|text| ModelRc<Member>)`, а в `.slint` результат — обычное выражение: `root.items = Actions.ask(input.text);`. Вызов синхронный, поэтому поле ввода получает список без глобального состояния и без записи в модель. То же с struct: `-> MentionCompletion` ↔ Rust-структура `MentionCompletion { text, caret }`; массивы остаются моделями и в возвращаемой позиции. Число байт строки `.slint` так не узнать (только `character-count`), поэтому байтовые смещения для `set-selection-offsets` считает Rust.
+
+**`Color` в строку:** `to_string()` (`Display`) даёт `argb(255, 18, 100, 163)`, а не hex. Для разметки — явный `format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())`.
+
 Пользовательские структуры: для
 ```slint,ignore
 export struct MyStruct {
@@ -453,6 +457,8 @@ app.on_do_something({
 | `quit_event_loop` | `pub fn quit_event_loop() -> Result<(), EventLoopError>` | Планирует завершение цикла; можно из любого потока; возвращает управление сразу, `run_event_loop` вернётся после передачи управления циклу. Очередь событий может быть или не быть обработана до завершения (platform-dependent) |
 | `invoke_from_event_loop` | `pub fn invoke_from_event_loop(func: impl FnOnce() + Send + 'static) -> Result<(), EventLoopError>` | Thread-safe, из любого потока; функции исполняются в потоке event loop. Канал worker → UI. Для не-Send типов — `spawn_local` |
 | `spawn_local` | `#[cfg(target_has_atomic = "ptr")] pub fn spawn_local<F: core::future::Future + 'static>(fut: F) -> Result<JoinHandle<F::Output>, EventLoopError>` | Запускает Future в Slint event loop. Только из main Slint-потока (обычно из UI-callback). Для Send-future из другого потока — обернуть в closure `invoke_from_event_loop()` |
+
+**Практика: канал «фоновый поток → UI» (проект Spider, проверено на 1.19.1, winit, 2026-12-12).** Одно сообщение — один `invoke_from_event_loop(move || применить(сообщение))`: очередь цикла событий и есть канал, между сообщениями цикл успевает обработать ввод. Замыкание обязано быть `Send`, поэтому состояние UI (`Rc`, `AppWindow`) в него не захватить — его находят уже на потоке UI через `thread_local!` со слабой ссылкой на контроллер. **Не** делать на потоке UI «слушателя» вида `while let Ok(x) = rx.try_recv() { … }`: когда канал закрывается (фоновый поток умер), такой цикл не имеет конца, и окно перестаёт отвечать («not responding»). Смерть фонового потока — одно последнее сообщение, а не флаг, который опрашивают.
 
 ```rust
 slint::spawn_local(async move {

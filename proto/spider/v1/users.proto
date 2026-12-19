@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package spider.v1;
+
+import "spider/v1/common.proto";
+
+service Users {
+  rpc GetUser(GetUserRequest) returns (Member);
+  // Everybody the caller shares the workspace with.
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  rpc SetPresence(SetPresenceRequest) returns (SetPresenceResponse);
+}
+
+message GetUserRequest {
+  string user_id = 1;
+}
+
+message ListMembersRequest {}
+
+message ListMembersResponse {
+  repeated Member members = 1;
+}
+
+message SetPresenceRequest {
+  Presence presence = 1;
+}
+
+message SetPresenceResponse {}

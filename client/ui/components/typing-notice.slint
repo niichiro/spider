@@ -1,0 +1,20 @@
+import { Theme } from "../theme.slint";
+
+// Who is typing in this chat, as one line at the bottom of its messages. The
+// line keeps its height while nobody is, so that the log above it does not
+// jump when somebody starts.
+export component TypingNotice inherits Rectangle {
+    in property <string> typing;
+
+    height: 22px;
+
+    Text {
+        x: Theme.padding;
+        text: root.typing;
+        color: Theme.accent;
+        font-size: Theme.font-small;
+        font-italic: true;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

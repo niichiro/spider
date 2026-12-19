@@ -1,0 +1,7 @@
+# Slint debug builds overflow the default 1 MiB stack of the MSVC main thread
+# with STATUS_STACK_OVERFLOW; match Linux's default instead.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8000000"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8000000"]

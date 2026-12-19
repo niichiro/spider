@@ -1,0 +1,77 @@
+import { ScrollView } from "std-widgets.slint";
+
+// A vertical ScrollView that keeps its end in view while new content arrives,
+// until the user scrolls away from it.
+export component StickyScroll inherits Rectangle {
+    // False once the user scrolled away from the end; the view then stops following new rows.
+    in-out property <bool> follow-tail: true;
+
+    // Coming back this close to the end resumes following.
+    private property <length> tail-slack: 8px;
+
+    // Content waits before what is shown: "Earlier messages".
+    in property <bool> has-older: false;
+    callback load-older();
+    // Asked for it, and nothing came yet.
+    out property <bool> asking: false;
+    // How close to the top asks for it.
+    private property <length> top-within: 160px;
+
+    // The host sets it as it puts older content on top: the view keeps what is
+    // on screen where it is, and clears it once the content grew.
+    in-out property <bool> anchoring: false;
+    // The height of the content as it was last looked at.
+    private property <length> seen-height;
+
+    clip: true;
+
+    function scroll-to-end() {
+        scroll.content-y = min(0px, scroll.height - scroll.content-height);
+    }
+
+    public function resume-following() {
+        root.follow-tail = true;
+        root.scroll-to-end();
+    }
+
+    // Near the top with something older waiting: ask for it, once until it comes.
+    function reach-top() {
+        if (!root.asking && root.has-older && scroll.content-y > -root.top-within) {
+            root.asking = true;
+            root.load-older();
+        }
+    }
+
+    scroll := ScrollView {
+        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-width: self.visible-width;
+
+        changed content-height => {
+            if (root.anchoring) {
+                // What was on screen stays there: the older content went in above it.
+                scroll.content-y = scroll.content-y + scroll.content-height - root.seen-height;
+                root.anchoring = false;
+                root.asking = false;
+            }
+            root.seen-height = scroll.content-height;
+            if (root.follow-tail) { root.scroll-to-end(); }
+        }
+        changed height => {
+            if (root.follow-tail) { root.scroll-to-end(); }
+        }
+        scrolled => {
+            root.follow-tail = scroll.content-y >= min(0px, scroll.height - scroll.content-height) - root.tail-slack;
+            root.reach-top();
+        }
+
+        @children
+    }
+
+    // A request nothing came of is forgotten, so that asking is possible again.
+    Timer {
+        interval: 3s;
+        running: root.asking;
+        triggered => { root.asking = false; }
+    }
+}

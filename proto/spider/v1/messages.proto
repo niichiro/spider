@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package spider.v1;
+
+import "spider/v1/common.proto";
+
+service Messages {
+  // Repeating a call with the same `client_message_id` returns the message
+  // the first call created.
+  rpc SendMessage(SendMessageRequest) returns (Message);
+  // Up to `limit` top-level messages before `before_seq`, oldest first; an
+  // empty `before_seq` starts from the newest.
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+  // Up to `limit` replies before `before_seq`, oldest first, with the root.
+  rpc ListReplies(ListRepliesRequest) returns (ListRepliesResponse);
+  rpc EditMessage(EditMessageRequest) returns (Message);
+  rpc DeleteMessage(DeleteMessageRequest) returns (DeleteMessageResponse);
+  // Sets, not toggles: whether the caller reacts with `emoji`.
+  rpc SetReaction(SetReactionRequest) returns (SetReactionResponse);
+  // Tells the others that the caller is typing there; nothing is stored.
+  rpc SetTyping(SetTypingRequest) returns (SetTypingResponse);
+}
+
+message SendMessageRequest {
+  string conversation_id = 1;
+  string thread_root_id = 2;
+  string client_message_id = 3;
+  string text = 4;
+}
+
+message ListMessagesRequest {
+  string conversation_id = 1;
+  uint64 before_seq = 2;
+  uint32 limit = 3;
+}
+
+message ListMessagesResponse {
+  repeated Message messages = 1;
+  // There are messages before the first one returned.
+  bool has_more = 2;
+}
+
+message ListRepliesRequest {
+  string root_id = 1;
+  uint64 before_seq = 2;
+  uint32 limit = 3;
+}
+
+message ListRepliesResponse {
+  Message root = 1;
+  repeated Message replies = 2;
+  bool has_more = 3;
+}
+
+message EditMessageRequest {
+  string message_id = 1;
+  string text = 2;
+}
+
+message DeleteMessageRequest {
+  string message_id = 1;
+}
+
+message DeleteMessageResponse {}
+
+message SetReactionRequest {
+  string message_id = 1;
+  string emoji = 2;
+  bool active = 3;
+}
+
+message SetReactionResponse {}
+
+message SetTypingRequest {
+  string conversation_id = 1;
+  string thread_root_id = 2;
+  bool typing = 3;
+}
+
+message SetTypingResponse {}

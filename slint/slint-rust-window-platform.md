@@ -218,6 +218,8 @@ fn send_tab_pressed(window: &slint::Window) {
 
 `pub enum WindowEventDispatchResult { Accepted, Rejected }` — `Rejected`, например, при отказе `close-requested`; `PointerExited`/`ScaleFactorChanged`/`Resized`/`WindowActiveChanged` — всегда Accepted.
 
+**Активность окна (проект Spider, Slint 1.19.1, 2026-12-12).** В языке `.slint` свойства «окно активно» нет — проверено поиском по языку. `WindowActiveChanged` — событие на границе `platform` (бэкенд шлёт его ядру); как узнать активность из Rust-кода обычного приложения на winit — не исследовалось. Решение в Spider без активности окна: «читаю» = конец журнала на экране (`follow-tail` обёртки прокрутки, `Actions.set-reading` при смене чата и при уходе от конца) — см. «Практика: журнал сообщений» в [slint-builtins](slint-builtins.md).
+
 `#[doc(hidden)] pub enum InternalEvent` (не публичный API): `Mouse(BackendMouseEvent)`, `Key(InternalKeyEvent)`, `Touch { id: i32, position: LogicalPoint, phase: TouchPhase, event_time: Option<Instant>, history: TouchHistory }`; обёртка `WindowEvent::internal(event)`, ящик — `InternalEventBox` (repr(transparent)).
 
 Источник: internal/core/platform.rs
@@ -651,6 +653,29 @@ pub enum Error {  // derive(Debug, Display)
 
 Источник: internal/core/items/system_tray.rs
 rustdoc: https://docs.slint.dev/latest/docs/rust/slint/
+
+
+## Синтетический ввод и снимки окна на практике (1.19.1, winit)
+
+Проверено в `examples/screenshots/` проекта spider — без настоящей мыши и клавиатуры.
+
+- `window.dispatch_event(WindowEvent::PointerMoved { position })`, `PointerPressed { position, button: PointerEventButton::Left }`, `PointerReleased { .. }`. Координаты логические: `LogicalPosition::new(x, y)`, тип не дженерик. Клик — `Moved`, `Pressed`, `Released` в одной точке: доходит до `TouchArea`, `clicked` срабатывает. `dispatch_event_with_result` возвращает `Ok(Accepted | Rejected)`.
+- Клавиши: `KeyPressed` / `KeyReleased { text }`; Enter — `Key::Return`, синонима `Enter` нет.
+- Hover с `animate` виден только после длительности анимации: снимок делайте тиком позже либо повторите `PointerMoved` прямо перед снимком.
+- Только что показанный `PopupWindow.show()` нельзя кликнуть в том же тике — нужна рамка; клик в следующем тике работает.
+- `Window::take_snapshot()` рендерит окно вне экрана и **включает попапы**. Вызывать из `Timer`, а не из `set_rendering_notifier` (там паника «RefCell already borrowed»). У `SharedPixelBuffer<Rgba8Pixel>` есть `as_slice()`, поля пикселя — `r`, `g`, `b`, `a` (тип `rgb::Rgba<u8>`).
+- `slint::quit_event_loop()` из `Timer` закрывает окно сам: `run()` возвращается через миллисекунды, ввод не нужен. При провале проверки внутри цикла событий — `std::process::exit(1)`, а не `panic!`.
+- Настоящий `CursorMoved` бэкенд буферизует и досылает в `about_to_wait` (`buffer_mouse_move` / `flush_pending_mouse_move` в `i-slint-backend-winit`); `dispatch_event` идёт напрямую.
+- Колесо: `WindowEvent::PointerScrolled { position, delta_x, delta_y }` (логические пиксели; бэкенд winit переводит `LineDelta` по 60 px за строку). Событие обходит только элементы, геометрия которых содержит точку: до журнала за оверлеем оно доходит, лишь когда тот лежит под этой точкой. Положительный `delta_y` прокручивает к началу (`new_pos = content_pos + delta`). Проверено сценой `13-wheel-stays-in-profile` в spider: снимок до колеса берётся в действии сцены, снимок после — тиком позже, сравнивается хеш области журнала (`region_hash`). Про проваливание событий сквозь оверлей — в [slint-window-layouts](slint-window-layouts.md).
+- Состояние, которое меняется само (сообщение принято сервером, прочитано, пришёл ответ), проверяется выжиданием: движок инструмента держит сцену `wait` миллисекунд (`waiting(scene, millis)` в spider) и делает снимок на первом тике после срока. Таймер инструмента (250 мс) и опрос бэкенда приложением (500 мс) не синхронизированы, поэтому срок ставится с запасом не меньше периода каждого. В spider: «отправлено, печатает» смотрят на 2,25 с после отправки (окно 0,5–2,5 с), «прочитано» — на 3,25 с, «пришёл ответ» — на 4,75 с.
+- Тонкий окрашенный значок (`Image` с `colorize`, SVG с ходом 2 из 24 при размере 14 px) не даёт ни одного пикселя точного цвета — весь растушёван, и `pixels_of` с допуском 3 видит ноль. Значок 18 px даёт достаточно точных пикселей; иначе считайте чернила (`dark_pixels`), а не цвет.
+- `expect` внутри `check`-замыкания сцены — та же паника в цикле событий: окно остаётся на экране, процесс не выходит. В spider тик инструмента обёрнут в `catch_unwind` с выходом через `process::exit(1)`, а проверки, которым есть чем упасть, возвращают `Result`.
+- `--from <сцена>` начинает набор с середины, чтобы не гонять всё окно ради одной сцены; годится только для сцен, которые сами готовят себе состояние (в spider — с 39-й).
+- Снимки разных прогонов нельзя сравнивать целиком: часы у сообщений, «N minutes ago» и локальное время профиля зависят от минуты запуска. В spider сравнение идёт с фильтром колонок (`target/tools/unexplained.ps1`: сайдбар, правый край, метки времени в шапках строк), остаток изучается вручную.
+
+Порядок обхода элементов при hit-testing — в [slint-window-layouts](slint-window-layouts.md).
+
+Источник: `i-slint-core-1.19.1/api.rs`, `window.rs`, `items/input_items.rs`; `i-slint-backend-winit-1.19.1/lib.rs`, `event_loop.rs`; прогоны в проекте spider.
 
 ## Источники
 

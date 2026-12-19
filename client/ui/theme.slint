@@ -1,0 +1,80 @@
+// Colors and the metrics that recur across the UI. A number that means
+// something in one component only lives next to it, named.
+export global Theme {
+    // Sidebar
+    out property <color> sidebar-bg: #3f0e40;
+    out property <color> sidebar-hover: #350d36;
+    out property <color> sidebar-active: #1164a3;
+    out property <color> sidebar-text: #cfc3cf;
+    out property <color> sidebar-text-dim: #a08caa;
+    out property <color> sidebar-text-bright: #ffffff;
+    out property <color> sidebar-border: #2b0a2c;
+
+    // Surfaces
+    out property <color> bg: #ffffff;
+    out property <color> bg-subtle: #f8f8f8;
+    out property <color> bg-sunken: #f0f0f0;
+    out property <color> border: #dddddd;
+
+    // Text
+    out property <color> text: #1d1c1d;
+    out property <color> text-secondary: #616061;
+    out property <color> text-muted: #a0a0a0;
+    out property <color> text-inverse: #ffffff;
+    out property <color> icon: #616061;
+    out property <color> icon-hover: #1d1c1d;
+
+    // Accents
+    out property <color> accent: #1264a3;
+    out property <color> accent-strong: #0b4c8c;
+    out property <color> accent-soft: #e8f5fa;
+    // Behind selected text, wherever text can be selected.
+    out property <color> selection: accent.with-alpha(0.3);
+    out property <color> primary: #007a5a;
+    out property <color> primary-hover: #00654a;
+    out property <color> primary-disabled: #9cb3ab;
+    out property <color> danger: #e01e5a;
+    out property <color> danger-soft: #fdf2f5;
+    out property <color> success: #2bac76;
+    out property <color> away: #ecb22e;
+    out property <color> offline: #b9bbbd;
+
+    // Shadows of what floats above the content, the higher the further it lifts.
+    out property <color> shadow-raised: #1e000000;
+    out property <color> shadow-popup: #22000000;
+    out property <color> shadow-panel: #33000000;
+
+    // Columns
+    out property <length> sidebar-width: 240px;
+    out property <length> side-panel-width: 360px;
+    out property <length> profile-width: 320px;
+    out property <length> header-height: 49px;
+    // The narrowest the chat stays readable with the profile docked next to it.
+    out property <length> chat-min-width: 520px;
+
+    // Controls and glyphs
+    out property <length> control-size: 28px;
+    out property <length> avatar-size: 36px;
+    out property <length> avatar-size-small: 20px;
+    out property <length> avatar-size-medium: 24px;
+    out property <length> avatar-size-large: 32px;
+    out property <length> icon-size: 16px;
+    out property <length> icon-size-small: 14px;
+    out property <length> icon-size-large: 18px;
+
+    // The inset shared by panels and by the rows of the log.
+    out property <length> padding: 16px;
+
+    out property <length> radius: 4px;
+    out property <length> radius-lg: 8px;
+
+    // Hover effects fade in and out this fast.
+    out property <duration> hover-duration: 100ms;
+
+    // Type scale
+    out property <length> font-body: 15px;
+    out property <length> font-label: 13px;
+    out property <length> font-small: 12px;
+    out property <length> font-header: 18px;
+    out property <length> font-title: 26px;
+}

@@ -1,0 +1,146 @@
+syntax = "proto3";
+
+package spider.v1;
+
+// Whether a member is at the keyboard.
+enum Presence {
+  PRESENCE_UNSPECIFIED = 0;
+  PRESENCE_ACTIVE = 1;
+  PRESENCE_AWAY = 2;
+  PRESENCE_OFFLINE = 3;
+}
+
+// What a chat is: a channel many members share, or a chat of two.
+enum ConversationKind {
+  CONVERSATION_KIND_UNSPECIFIED = 0;
+  CONVERSATION_KIND_CHANNEL = 1;
+  CONVERSATION_KIND_DIRECT = 2;
+}
+
+// What a member can switch on or off for a chat.
+enum Preference {
+  PREFERENCE_UNSPECIFIED = 0;
+  PREFERENCE_FAVORITE = 1;
+  PREFERENCE_MUTED = 2;
+}
+
+// Why a call did not go through. The client tells these apart, so they are a
+// part of the contract, and they travel typed — in an ErrorDetail, never as
+// text to read back.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  // There is no live session behind the call.
+  REASON_UNAUTHENTICATED = 1;
+  // The address may be unknown or the password wrong; the server does not
+  // say which, so that nobody can probe for addresses.
+  REASON_INVALID_CREDENTIALS = 2;
+  REASON_INVALID_REFRESH_TOKEN = 3;
+  // The password was right, but the address is of no member of the workspace.
+  REASON_NOT_MEMBER = 4;
+  REASON_UNKNOWN_WORKSPACE = 5;
+  REASON_INVALID_EMAIL = 6;
+  // Too many wrong attempts were made for the address.
+  REASON_TOO_MANY_ATTEMPTS = 7;
+  REASON_NOT_FOUND = 8;
+  // What was asked is not the caller's to do.
+  REASON_FORBIDDEN = 9;
+  REASON_INVALID_ARGUMENT = 10;
+}
+
+// A communication space. Who may enter it is decided by the server alone.
+message Workspace {
+  string id = 1;
+  string name = 2;
+  uint32 member_count = 3;
+}
+
+message Member {
+  string id = 1;
+  // Short name used in bylines and the sidebar.
+  string name = 2;
+  string full_name = 3;
+  string title = 4;
+  string email = 5;
+  Presence presence = 6;
+  // Avatar tint, 0xRRGGBB.
+  uint32 color = 7;
+  // Hours ahead of UTC.
+  int32 utc_offset = 8;
+}
+
+// What one member sees of a chat: their own flags, cursors and counters.
+message ConversationState {
+  bool favorite = 1;
+  bool muted = 2;
+  // The newest message of the chat the member has read.
+  uint64 last_read_seq = 3;
+  uint32 unread_count = 4;
+  uint32 mention_count = 5;
+}
+
+message Conversation {
+  string id = 1;
+  ConversationKind kind = 2;
+  string name = 3;
+  // Channel topic, or the job title of the other person in a direct chat.
+  string topic = 4;
+  // The other participant of a direct chat.
+  string partner_id = 5;
+  repeated string member_ids = 6;
+  bool is_private = 7;
+  // Position of the newest message in the chat's log; replies to threads
+  // wait in their threads and are not counted.
+  uint64 last_seq = 8;
+  // When the newest message was created, in milliseconds since the Unix epoch;
+  // zero for a chat without messages.
+  int64 last_message_at_ms = 9;
+  // As seen by the caller.
+  ConversationState state = 10;
+}
+
+message Reaction {
+  string emoji = 1;
+  repeated string user_ids = 2;
+}
+
+message Message {
+  string id = 1;
+  string conversation_id = 2;
+  // The message a reply hangs on; empty for a top-level message.
+  string thread_root_id = 3;
+  string author_id = 4;
+  // Position in the chat, from 1, never reused: what read cursors count.
+  uint64 seq = 5;
+  // When the server took the message, in milliseconds since the Unix epoch.
+  int64 created_ms = 6;
+  // When the author last edited it; zero if never.
+  int64 edited_ms = 7;
+  // The text is gone; the message keeps its place.
+  bool deleted = 8;
+  // Markdown; a mention is the token `<@user_id>`.
+  string text = 9;
+  repeated string mention_user_ids = 10;
+  repeated Reaction reactions = 11;
+  // Of the thread hanging on a top-level message.
+  uint32 reply_count = 12;
+  // Who replied in the thread, in the order of their first reply; the
+  // author of the root only if they replied too.
+  repeated string reply_author_ids = 13;
+  // As seen by the caller.
+  uint32 unread_replies = 14;
+  // The newest reply of the thread the caller has read.
+  uint64 thread_last_read_seq = 15;
+  // The key the author sent the message under, so that the echo finds it.
+  string client_message_id = 16;
+  // Who the message is for; filled in for its author only.
+  repeated string recipient_ids = 17;
+  // When the newest reply of the thread was created, in milliseconds since
+  // the Unix epoch; zero without replies.
+  int64 thread_last_reply_at_ms = 18;
+}
+
+// Why a call did not go through, as its status carries it: among the details
+// of the `google.rpc.Status`, for whoever branches on the reason.
+message ErrorDetail {
+  Reason reason = 1;
+}

@@ -179,6 +179,8 @@ Text {
 
 Callbacks: `link-clicked(link: string)` — клик по ссылке, параметр — ссылка.
 
+**Выделение изнутри** (`items/text.rs`, `StyledTextItem`; проверено на 1.19.1 по исходникам и сценами spider): `selectable` по умолчанию `false`. Для выделения нужна раскладка parley — при рендерере femtovg она есть (`renderer.text_has_parley_layout`), программный рендерер выделения не даёт. Ведёт себя как `TextInput`: drag — от символа к символу, двойной клик — слово, тройной — абзац; **нажатие забирает фокус** (`FocusReason::PointerClick`), поэтому у другого выделения он уходит; клик без протяжки всё равно идёт по ссылке; Ctrl+C копирует выделенное и Ctrl+A выделяет всё, когда элемент в фокусе; `FocusOut` снимает выделение, кроме причин `WindowActivation` и `PopupActivation`; смена `text` сохраняет смещения выделения с клампом. Курсор над таким текстом — I-beam, над ссылкой — pointer. Цвета выделения задаются явно (`selection-background-color`, `selection-foreground-color`), иначе они от стиля. Для полей «только прочитать» используют не `Text`, а `TextInput { read-only: true; }`: рисуется там же, где рисовал `Text` (проверено попиксельно), а мыши и клавиатурой выделяется. Сцены: `32-text-selected`, `38-profile-text-selects`.
+
 Функции:
 - `set-selection-offsets(anchor: int, focus: int)` — выделение между двумя UTF-8 byte offset'ами; anchor неподвижен, focus подвижен (может быть раньше); одинаковые значения снимают выделение.
 - `select-all()`, `clear-selection()`, `copy()` (в clipboard).
@@ -552,6 +554,8 @@ Rectangle {
 }
 ```
 
+**Присвоение `text` извне** (`items/text.rs`, `TextInput::align_to_text`): когда `text` меняют не самим полем (из кода `.slint` или из Rust), курсор и якорь **остаются на прежнем байтовом смещении** с клампом к границе графемы нового текста, а не переходят в конец; стек undo при этом очищается. Выравнивание выполняется отложенно, поэтому курсор ставят сразу после присваивания: `input.text = value; input.set-selection-offsets(n, n);`. `edited` вызывается только при изменении текста пользователем, программное присваивание его не вызывает. Позицию курсора в тексте узнать нельзя (`cursor-position-changed` даёт только пиксели), так что дополнение по `@` в spider работает для `@` в конце набранного текста.
+
 Источник: https://docs.slint.dev/latest/docs/slint/reference/keyboard-input/textinput.md (первоисточник: internal/compiler/builtin_elements.rs).
 
 ---
@@ -605,6 +609,40 @@ timer := Timer {
 ```
 
 Источник: https://docs.slint.dev/latest/docs/slint/reference/timer.md (первоисточник: internal/compiler/builtin_elements.rs).
+
+---
+
+## Практика: ввод и Markdown (проверено на 1.19.1, femtovg, Windows)
+
+**`StyledText` перехватывает мышь.** В сборке с фичей `shared-parley` (есть при femtovg) `StyledText` принимает события `Moved`, `Pressed` и `Released` по всей своей площади — меняет курсор над ссылками и ловит клик по ссылке (`EventAccepted`). Принявший элемент прекращает обход, поэтому `TouchArea`, объявлённый **под** текстом (раньше по дереву), не получает hover, пока указатель над текстом. Обычный `Text` события не принимает.
+
+Решение — сделать `TouchArea` **родителем** текста: его `input_event_filter_before_children` ставит `has-hover` до того, как событие уйдёт детям, и возвращает `ForwardAndInterceptGrab`, так что ссылки остаются кликабельными:
+
+```slint
+area := TouchArea {
+    StyledText { text: @markdown("…"); }
+}
+```
+
+**Markdown в `@markdown`:** блоки кода в тройных кавычках не поддерживаются (ошибка компиляции «Markdown code blocks are not supported»); нумерованный список рендерится с «1.» отдельной строкой; строковые литералы рядом склеиваются без `+`. Динамический текст приходит из Rust: `slint::StyledText::from_markdown(str)` / `from_plain_text(str)`.
+
+**Эмодзи:** цветные эмодзи в `Text` и `StyledText` рисуются системным шрифтом (на Windows — Segoe UI Emoji); базовый шрифт выглядит как Segoe UI.
+
+Источник: `i-slint-core-1.19.1/items/text.rs` (`impl Item for StyledTextItem`, `items/input_items.rs`) и прогоны в проекте spider (зонд со `StyledText` в строке сообщения, `examples/screenshots.rs`).
+
+---
+
+## Практика: журнал сообщений — следование за концом, подгрузка и якорение (1.19.1, femtovg; `client/ui/components/sticky-scroll.slint`)
+
+Обёртка над `ScrollView` (`StickyScroll inherits Rectangle`, `@children` внутри `ScrollView`) для журнала чата:
+
+- **Следование за концом** — `in-out property <bool> follow-tail: true;`. В `scrolled` оно пересчитывается: `content-y >= min(0px, height - content-height) - tail-slack`. `changed content-height` и `changed height` при `follow-tail` вызывают `scroll-to-end()` (`content-y = min(0px, height - content-height)`). Публичная `resume-following()` ставит `follow-tail = true` и прокручивает вниз — её зовут при открытии другого чата.
+- **«Виден конец» для хоста.** `follow-tail` — свойство обёртки, поэтому хост (чат, тред) держит `private property <bool> end-on-screen: log.follow-tail;` и `changed end-on-screen => { Actions.set-reading(…, root.end-on-screen); }`: «читать, пока виден конец» решается в UI.
+- **Подгрузка старых.** В `scrolled`: `content-y > -top-within` и есть `has-older` и не `asking` → `asking = true; load-older();`. `asking` снимается, когда контент вырос (`changed content-height` при `anchoring`), а `Timer { interval: 3s; running: root.asking; }` снимает его, если ответа нет, — иначе запрос у верха застрянет навсегда.
+- **Якорение при вставке страницы сверху.** Хост ставит `anchoring = true`; `changed content-height` сдвигает `content-y` на прирост высоты (`content-y += content-height - seen-height`, где `seen-height` — высота при прошлом изменении) и сбрасывает `anchoring`. Без сдвига видимое уезжает вниз вместе с добавленными строками.
+- `changed` вешается только на свойство того же элемента, поэтому отслеживается собственный `anchoring` обёртки, а хост связывает его двусторонне с глобалом (`anchoring <=> AppData.anchoring`).
+
+Проверка: на 2026-12-12 сцены скриншотов это не покрывают (нет сцены с «Earlier messages») — проверено компиляцией и прогонами сцен с журналом короче окна.
 
 ---
 

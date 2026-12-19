@@ -1,0 +1,94 @@
+// Data shapes the host builds (`src/presenter.rs`) and pushes through the globals in `state.slint`.
+
+export enum Presence { active, away, offline }
+
+export enum ConversationKind { channel, direct }
+
+// How far a message of mine got. `failed`: the server would not take it.
+export enum Delivery { none, sending, sent, read, failed }
+
+export struct AvatarData {
+    initials: string,
+    tint: color,
+}
+
+export struct Workspace {
+    id: string,
+    name: string,
+    member-count: int,
+}
+
+export struct Member {
+    id: string,
+    name: string,
+    full-name: string,
+    title: string,
+    email: string,
+    local-time: string,
+    presence: Presence,
+    is-me: bool,
+    avatar: AvatarData,
+}
+
+export struct Conversation {
+    id: string,
+    kind: ConversationKind,
+    name: string,
+    // Channel topic, or the job title of the person on the other end of a DM.
+    topic: string,
+    partner-id: string,
+    member-count: int,
+    // Something came here that I have not read: the name is set in bold.
+    unread: bool,
+    // What the badge on the chat shows, if anything: the mentions of a channel, or the unread messages of a direct chat.
+    badge: string,
+    muted: bool,
+    favorite: bool,
+    is-private: bool,
+    presence: Presence,
+    avatar: AvatarData,
+}
+
+export struct Reaction {
+    emoji: string,
+    label: string,
+    count: int,
+    mine: bool,
+}
+
+export struct Emoji {
+    glyph: string,
+    label: string,
+}
+
+// What the composer holds after a `@` was completed: the whole text, and
+// where in it the cursor belongs, in bytes.
+export struct MentionCompletion {
+    text: string,
+    caret: int,
+}
+
+export struct Message {
+    id: string,
+    author-id: string,
+    author-name: string,
+    author: AvatarData,
+    time: string,
+    // Day label the separators are placed by, e.g. "March 8".
+    date: string,
+    text: styled-text,
+    edited: bool,
+    // The text is gone; only the fact that the message was there is shown.
+    deleted: bool,
+    // The message continues the previous one of the same author: its avatar
+    // and byline are folded away.
+    compact: bool,
+    reply-count: int,
+    reply-authors: [AvatarData],
+    reply-preview: string,
+    // Replies in the thread that I have not read yet.
+    unread-replies: int,
+    reactions: [Reaction],
+    // For a message of mine: how far it got. `none` for everybody else's.
+    delivery: Delivery,
+}

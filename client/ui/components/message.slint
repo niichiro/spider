@@ -1,0 +1,392 @@
+import { Theme } from "../theme.slint";
+import { Delivery, Message } from "../model.slint";
+import { Avatar } from "avatar.slint";
+import { IconButton } from "icon-button.slint";
+import { ReactionChip, ReactionPicker } from "reaction.slint";
+import { Rule } from "rule.slint";
+import { Icons } from "../icons.slint";
+
+// Day label between two rules, shown whenever the day changes.
+export component DateDivider inherits HorizontalLayout {
+    in property <string> date;
+
+    padding-top: 18px;
+    padding-bottom: 12px;
+    padding-left: Theme.padding;
+    padding-right: Theme.padding;
+    spacing: 12px;
+    cross-axis-alignment: center;
+
+    Rule { horizontal-stretch: 1; }
+    Text {
+        text: root.date;
+        color: Theme.text-muted;
+        font-size: Theme.font-small;
+        font-weight: 600;
+        accessible-role: none;
+    }
+    Rule { horizontal-stretch: 1; }
+}
+
+// "2 replies · Last reply 5 minutes ago · View thread" under a message that
+// has a thread attached.
+component ThreadFooter inherits Rectangle {
+    in property <Message> message;
+    callback open();
+
+    // Each further avatar sits this far from the one before it.
+    private property <length> avatar-step: 13px;
+
+    height: 26px;
+    border-radius: Theme.radius;
+    background: tap.has-hover ? Theme.bg-sunken : transparent;
+    animate background { duration: Theme.hover-duration; }
+
+    accessible-role: button;
+    accessible-label: "Open thread, \{root.message.reply-count} replies";
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            // Room for the first avatar and the visible slice of the second.
+            width: root.avatar-step + Theme.avatar-size-small;
+            height: Theme.avatar-size-small;
+            for a[index] in root.message.reply-authors: Avatar {
+                x: index * root.avatar-step;
+                y: 0;
+                width: Theme.avatar-size-small;
+                height: Theme.avatar-size-small;
+                data: a;
+                border-width: 2px;
+                border-color: Theme.bg;
+            }
+        }
+        Text {
+            text: root.message.reply-count == 1 ? "1 reply" : "\{root.message.reply-count} replies";
+            color: Theme.text;
+            font-size: Theme.font-label;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Text {
+            text: root.message.reply-preview;
+            color: Theme.text-secondary;
+            font-size: Theme.font-label;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.message.unread-replies > 0: Rectangle {
+            width: unread.preferred-width + 12px;
+            height: 18px;
+            border-radius: 9px;
+            background: Theme.accent-soft;
+
+            unread := Text {
+                text: root.message.unread-replies == 1 ? "1 unread reply" : "\{root.message.unread-replies} unread replies";
+                color: Theme.accent;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                accessible-role: none;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: "View thread";
+            color: Theme.accent;
+            font-size: Theme.font-label;
+            accessible-role: none;
+        }
+    }
+}
+
+// A small labelled button, for the way out under a message that was not sent.
+component WayOut inherits Rectangle {
+    in property <string> caption;
+    callback clicked();
+
+    width: caption-text.preferred-width + 14px;
+    height: caption-text.preferred-height + 4px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: tap.has-hover ? Theme.bg-sunken : Theme.bg;
+    animate background { duration: Theme.hover-duration; }
+
+    accessible-role: button;
+    accessible-label: root.caption;
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    caption-text := Text {
+        x: 7px;
+        text: root.caption;
+        color: Theme.accent;
+        font-size: Theme.font-small;
+        accessible-role: none;
+    }
+}
+
+// The one message component, used in the log, as the root of a thread and for
+// every thread reply.
+export component MessageItem inherits Rectangle {
+    in property <Message> message;
+    // Inside the thread panel: no thread footer and no reply button.
+    in property <bool> in-thread: false;
+    // Threads only exist in channels; direct chats turn this off.
+    in property <bool> threads-enabled: true;
+    // The thread root is always drawn in full, even when the channel folded it.
+    in property <bool> force-expanded: false;
+
+    callback toggle-reaction(message-id: string, emoji: string);
+    // Of a message the server would not take: it goes again, or goes away.
+    callback retry(message-id: string);
+    callback discard(message-id: string);
+    callback open-thread(message-id: string);
+    callback show-profile(member-id: string);
+
+    private property <bool> compact: !root.force-expanded && root.message.compact;
+    // Room above the content where the hover toolbar shows up. It belongs to
+    // the row on purpose: a toolbar hanging over the previous row could not be
+    // clicked where it hangs.
+    private property <length> headroom: root.compact ? 7px : 12px;
+    // Between the avatar and the text.
+    private property <length> gutter-gap: 8px;
+    // How far the hover toolbar stays from the right edge of the row.
+    private property <length> toolbar-gap: 56px;
+    // Room kept clear at the right of my own messages for their status.
+    private property <bool> not-sent: root.message.delivery == Delivery.failed;
+    private property <length> status-gap: root.message.delivery == Delivery.none || root.not-sent ? 0px : Theme.icon-size-large + 6px;
+
+    // Hugs the content: left to the layout, a row would grow into spare space
+    // and scatter a short log over the whole height of the window.
+    height: body.preferred-height + root.headroom;
+
+    background: area.has-hover ? Theme.bg-subtle : transparent;
+    animate background { duration: Theme.hover-duration; }
+
+    // The hover area is the parent of everything in the row, not a layer under
+    // it: a StyledText keeps pointer events to itself, because it changes the
+    // cursor over links.
+    area := TouchArea {
+        body := HorizontalLayout {
+            y: root.headroom;
+            height: body.preferred-height;
+            padding-left: Theme.padding;
+            padding-right: Theme.padding;
+            // No room above the content, that is the headroom, and none below:
+            // the next row brings its own.
+            padding-top: 0px;
+            padding-bottom: root.compact ? 1px : 0px;
+            spacing: 0px;
+
+            Rectangle {
+                width: Theme.avatar-size + root.gutter-gap;
+
+                // `y` is spelled out: an element with a size but no position is
+                // centered, and the avatar belongs to the first line.
+                if !root.compact: Rectangle {
+                    y: 0px;
+                    width: Theme.avatar-size;
+                    height: Theme.avatar-size;
+                    accessible-role: button;
+                    accessible-label: "View profile of \{root.message.author-name}";
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-profile(root.message.author-id); }
+                    }
+                    Avatar {
+                        width: 100%;
+                        height: 100%;
+                        data: root.message.author;
+                    }
+                }
+
+                // The time is wider than the gutter: it reaches into the margin on the left.
+                if root.compact && area.has-hover: Text {
+                    x: -Theme.padding;
+                    y: 1px;
+                    width: parent.width + Theme.padding;
+                    text: root.message.time;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    horizontal-alignment: right;
+                    accessible-role: none;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+
+                if !root.compact: HorizontalLayout {
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    // The name leads to the profile. Its touch area is inside a
+                    // rectangle sized to the name: as a cell of the row of its
+                    // own it would take space and push the name to the right.
+                    Rectangle {
+                        width: name.preferred-width;
+                        height: name.preferred-height;
+
+                        accessible-role: button;
+                        accessible-label: "View profile of \{root.message.author-name}";
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-profile(root.message.author-id); }
+                        }
+                        name := Text {
+                            text: root.message.author-name;
+                            color: root.message.author.tint.darker(15%);
+                            font-size: Theme.font-body;
+                            font-weight: 700;
+                            accessible-role: none;
+                        }
+                    }
+                    Text {
+                        text: root.message.time;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        accessible-role: none;
+                    }
+                    if root.message.edited: Text {
+                        text: "(edited)";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        accessible-role: none;
+                    }
+                    // Keeps the column uncapped: a box layout is only as wide as its narrowest child.
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                // The text stays clear of the status of my own messages; the
+                // rows below it reach the edge as they always did.
+                HorizontalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+
+                    // Selectable with the mouse, as text in a chat is: press and
+                    // drag, double click for a word. The press takes the focus.
+                    StyledText {
+                        text: root.message.text;
+                        // What is left of a deleted message is said quietly.
+                        default-color: root.message.deleted ? Theme.text-muted : Theme.text;
+                        default-font-size: Theme.font-body;
+                        link-color: Theme.accent;
+                        selectable: true;
+                        selection-background-color: Theme.selection;
+                        selection-foreground-color: Theme.text;
+                        link-clicked(link) => { Platform.open-url(link); }
+                    }
+                    Rectangle { width: root.status-gap; }
+                }
+
+                if root.not-sent: HorizontalLayout {
+                    spacing: 8px;
+                    padding-top: 2px;
+                    alignment: start;
+
+                    Text {
+                        text: "Couldn’t send.";
+                        color: Theme.danger;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    WayOut { caption: "Retry"; clicked => { root.retry(root.message.id); } }
+                    WayOut { caption: "Discard"; clicked => { root.discard(root.message.id); } }
+                }
+
+                if root.message.reactions.length > 0: HorizontalLayout {
+                    spacing: 4px;
+                    padding-top: 3px;
+
+                    for r in root.message.reactions: ReactionChip {
+                        reaction: r;
+                        clicked => { root.toggle-reaction(root.message.id, r.emoji); }
+                    }
+                    // Same as above: keeps the column uncapped.
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if root.threads-enabled && !root.in-thread && root.message.reply-count > 0: ThreadFooter {
+                    message: root.message;
+                    open => { root.open-thread(root.message.id); }
+                }
+            }
+        }
+
+        // Hover toolbar, always instantiated so that an open reaction picker
+        // can keep it on screen. It sits in the headroom of the row.
+        toolbar := Rectangle {
+            visible: area.has-hover || tool-area.has-hover || picker.is-open;
+            x: max(Theme.padding, parent.width - self.width - root.toolbar-gap);
+            y: 0px;
+            width: tools.preferred-width;
+            height: Theme.control-size;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.bg;
+            drop-shadow-blur: 6px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: Theme.shadow-raised;
+
+            tool-area := TouchArea { }
+
+            tools := HorizontalLayout {
+                padding-left: 2px;
+                padding-right: 2px;
+                spacing: 0px;
+
+                IconButton {
+                    icon: Icons.smile;
+                    label: "Add reaction";
+                    clicked => { picker.show(); }
+                }
+                if !root.in-thread && root.threads-enabled: IconButton {
+                    icon: Icons.reply;
+                    label: "Reply in thread";
+                    clicked => { root.open-thread(root.message.id); }
+                }
+            }
+
+            picker := ReactionPicker {
+                x: 0px;
+                y: toolbar.height + 4px;
+                picked(emoji) => {
+                    picker.close();
+                    root.toggle-reaction(root.message.id, emoji);
+                }
+            }
+        }
+
+        // How far my own message got: a clock while it is on its way, one
+        // check once the server has it, two once everybody read it. It sits
+        // by the byline, under the toolbar when that is up.
+        if root.message.delivery != Delivery.none && !root.not-sent: Image {
+            source: root.message.delivery == Delivery.sending ? Icons.clock
+                : root.message.delivery == Delivery.sent ? Icons.check : Icons.check-all;
+            x: parent.width - self.width - Theme.padding;
+            y: root.headroom + 1px;
+            width: Theme.icon-size-large;
+            height: Theme.icon-size-large;
+            colorize: root.message.delivery == Delivery.sending ? Theme.text-muted : Theme.accent;
+            accessible-role: text;
+            accessible-label: root.message.delivery == Delivery.sending ? "Sending"
+                : root.message.delivery == Delivery.sent ? "Sent" : "Read";
+        }
+    }
+}

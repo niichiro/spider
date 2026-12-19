@@ -161,6 +161,8 @@ Python: `requires-python` wheel `slint` следует за свежими CPyth
 | **Градиенты** | `@linear-gradient(angle, color stop%, …)`; `@radial-gradient(circle [radius] [at x y], color stop%, …)` (всегда круговой; radius/center `(1.17+)`); `@conic-gradient([from angle] [at x y], color deg, …)`. |
 | **Анимации** | На *свойствах*, внутри элемента, чьё свойство меняется: `animate width { duration: 200ms; }`. |
 | **Биндить только при переопределении дефолта** | Небайнденые `visible`, `opacity`, `x`, … — константы компилятора; в layout явный `x: 0` перекрывает вычисленную позицию. |
+| **Элемент за `if` создаётся заново при каждом появлении** (без диагностики — просто «не срабатывает»; проект Spider, 1.19.1) | `changed <свойство>` не вызывается на стартовое значение. То, что должно случиться «при появлении» (панель открыта → читать с конца), — в `init => { … }`. Колбэк глобала из `init` работает только для динамических элементов (за `if`), не для статических. |
+| **`changed` на свойстве глобала** (`changed AppData.x => { … }`) | Не разрешён: `changed` — только на свойстве того же элемента. Зеркалировать: `private property <T> x-mirror: AppData.x; changed x-mirror => { … }`. |
 
 Источник: `ai-plugins/mcp/guidance/reference/gotchas.md`
 
@@ -174,7 +176,7 @@ Python: `requires-python` wheel `slint` следует за свежими CPyth
 ### Оверлеи, поповеры, контекстные меню
 
 - Контекстные меню — builtin `ContextMenuArea` (без import): правый клик *и* клавишная menu-клавиша, пункты в accessibility — рукописный overlay не даёт ни того, ни другого. `MenuBar` — прямо на `Window`. `PopupWindow` — generic авто-закрывающиеся попапы.
-- Точное позиционирование неменю-поповера (панель у кнопки) — ручной overlay: ребёнок top-level `Window`, гейт `if open : …`; `absolute-position` локален окну — под другим корнем вычесть `absolute-position` родителя overlay; полнооконный backdrop `TouchArea` позади — закрытие по клику; анкор `widget.absolute-position.x/.y` (+ height) с клампом: `x.clamp(8px, root.width - panel.width - 8px)`.
+- Точное позиционирование неменю-поповера (панель у кнопки) — ручной overlay: ребёнок top-level `Window`, гейт `if open : …`; `absolute-position` локален окну — под другим корнем вычесть `absolute-position` родителя overlay; полнооконный backdrop `TouchArea` позади — закрытие по клику (панель поверх должна принимать ввод сама, иначе клики по её неинтерактивным местам проваливаются в backdrop — проверено на 1.19.1, см. [slint-window-layouts](slint-window-layouts.md)); анкор `widget.absolute-position.x/.y` (+ height) с клампом: `x.clamp(8px, root.width - panel.width - 8px)`.
 - Панель прямо под `Window` по умолчанию *заполняет* окно — `height: layout.preferred-height;` для размера по контенту.
 
 Источник: `ai-plugins/mcp/guidance/reference/events-and-overlays.md`

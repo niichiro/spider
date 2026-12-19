@@ -1,0 +1,38 @@
+import { Theme } from "../theme.slint";
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <color> tint: Theme.icon;
+    in property <color> hover-tint: Theme.icon-hover;
+    in property <bool> enabled: true;
+    in property <length> size: Theme.control-size;
+    in property <length> glyph: Theme.icon-size;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius;
+    background: area.has-hover ? Theme.bg-sunken : transparent;
+    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: Theme.hover-duration; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Image {
+        source: root.icon;
+        width: root.glyph;
+        height: root.glyph;
+        colorize: area.has-hover ? root.hover-tint : root.tint;
+        animate colorize { duration: Theme.hover-duration; }
+        accessible-role: none;
+    }
+}

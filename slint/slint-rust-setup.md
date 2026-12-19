@@ -265,6 +265,29 @@ Slint предоставляет first-class интеграции для реа�
 
 Источник: docs/astro/src/content/docs/guide/development/third-party-libraries.mdx — https://docs.slint.dev/latest/docs/slint/guide/development/third-party-libraries.md
 
+
+## Сборка только с femtovg (проверено на 1.19.1)
+
+```toml
+[dependencies]
+slint = { version = "1.19.1", default-features = false, features = [
+    "std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2",
+] }
+
+[build-dependencies]
+slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
+```
+
+- Набор фич по умолчанию у `slint` и у `slint-build` включает программный рендерер; `backend-default` — то же, что `backend-winit`. Проверка: `cargo tree -e normal | grep -i "slint-renderer\|slint-backend"` — в графе только `i-slint-renderer-femtovg`, `i-slint-backend-winit` и `i-slint-backend-selector`.
+- Фича `slint/mcp` тянет за собой `renderer-software` — с отказом от него несовместима.
+- MSRV 1.95. На Windows в debug нужен стек 8 МиБ — см. [slint-platforms](slint-platforms.md), «Rust: Stack Overflows».
+- Чтобы глобальные объекты и типы были видны из Rust (`crate::AppData`, `crate::Actions`, сгенерированные struct и enum), их нужно **реэкспортировать из корневого `.slint`-файла**: `export { AppData, Actions } from "state.slint";`. Иначе — «unresolved import» или предупреждение «deprecated type alias … not part of the public API».
+- `pure function` не может стоять на верхнем уровне файла — только внутри компонента или global.
+- Внешне перестилить `LineEdit` / `TextEdit` из std-widgets нельзя: свой компонент собирается из `TextInput` и `ScrollView`.
+- В макросе `slint! { }`: edition задаётся атрибутом `#[edition = "1.19"]` внутри блока; при edition 1.19 строка не приводится к `styled-text` — нужно `@markdown("…")`. Интерполяцию `"\{x}"` в обычном Rust-строковом литерале так не написать (ошибка escape, а raw-строки — не синтаксис Slint): наружу выдают числовые свойства или struct. Сгенерированный struct называется по имени компонента (`Probe`, а не `ProbeWindow`).
+
+Источник: `Cargo.toml` крейтов `slint` и `slint-build` версии 1.19.1, `cargo tree`, сборка проекта spider.
+
 ## Источники
 
 - docs/astro/src/content/docs/guide/getting-started.mdx — https://docs.slint.dev/latest/docs/slint/guide/getting-started.md

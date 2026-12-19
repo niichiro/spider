@@ -1,0 +1,251 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Workspace } from "../model.slint";
+import { AppData, Actions, ConnectivityStatus } from "../state.slint";
+import { PrimaryButton } from "button.slint";
+import { CheckIcon, SpiderMark } from "../icons.slint";
+
+component WorkspaceRow inherits Rectangle {
+    in property <Workspace> workspace;
+    in property <bool> selected;
+    callback choose();
+
+    height: 54px;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: root.selected ? Theme.accent-soft : tap.has-hover ? Theme.bg-subtle : Theme.bg;
+    animate background { duration: Theme.hover-duration; }
+
+    accessible-role: button;
+    accessible-label: "Workspace \{root.workspace.name}";
+
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.choose(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: Theme.radius;
+            background: Theme.accent;
+
+            SpiderMark {
+                tint: Theme.text-inverse;
+                width: Theme.icon-size-large;
+                height: Theme.icon-size-large;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+
+            Text {
+                text: root.workspace.name;
+                color: Theme.text;
+                font-weight: 700;
+                accessible-role: none;
+            }
+            Text {
+                text: "\{root.workspace.member-count} members";
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                accessible-role: none;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if root.selected: CheckIcon {
+            tint: Theme.accent;
+            width: Theme.icon-size-large;
+            height: Theme.icon-size-large;
+        }
+    }
+}
+
+component FormLabel inherits VerticalLayout {
+    in property <string> text;
+
+    padding-top: 20px;
+    padding-bottom: 8px;
+
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.font-label;
+        font-weight: 700;
+    }
+}
+
+// Sign-in by email and password. The access scope of a workspace lives on
+// the server: an address it does not know, or a wrong password, is turned
+// away with an error that says no more than that.
+export component SignInScreen inherits Rectangle {
+    background: Theme.bg;
+
+    in-out property <string> selected-workspace: "";
+    in-out property <string> email: "";
+    in-out property <string> password: "";
+
+    // The password is not kept across attempts. (Nor past a sign-in: the
+    // screen itself goes away then, and comes back empty.)
+    private property <string> turned-away: AppData.sign-in-error;
+    changed turned-away => { root.password = ""; }
+
+    init => {
+        if (root.selected-workspace == "" && AppData.workspaces.length > 0) {
+            root.selected-workspace = AppData.workspaces[0].id;
+        }
+    }
+
+    function submit() {
+        if (root.email == "" || root.password == "" || AppData.signing-in || AppData.workspaces.length == 0) {
+            return;
+        }
+        Actions.sign-in(root.email, root.selected-workspace != "" ? root.selected-workspace : AppData.workspaces[0].id, root.password);
+    }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                alignment: center;
+
+                VerticalLayout {
+                    width: min(480px, parent.width - 48px);
+                    alignment: center;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        padding-bottom: 20px;
+                        alignment: center;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+
+                        SpiderMark {
+                            tint: Theme.sidebar-bg;
+                            width: 30px;
+                            height: 30px;
+                        }
+                        Text {
+                            text: "spider";
+                            color: Theme.sidebar-bg;
+                            font-size: Theme.font-title;
+                            font-weight: 700;
+                        }
+                    }
+
+                    Text {
+                        text: "Sign in to Spider";
+                        color: Theme.text;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 4px;
+
+                        Text {
+                            text: "We suggest using the email address you use at work.";
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    FormLabel { text: "Choose a workspace"; }
+
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        for w in AppData.workspaces: WorkspaceRow {
+                            workspace: w;
+                            selected: w.id == root.selected-workspace;
+                            choose => {
+                                root.selected-workspace = w.id;
+                                AppData.sign-in-error = "";
+                            }
+                        }
+                    }
+
+                    FormLabel { text: "Email"; }
+
+                    email-input := LineEdit {
+                        text <=> root.email;
+                        placeholder-text: "name@work-email.com";
+                        edited => { AppData.sign-in-error = ""; }
+                        accepted => { password-input.focus(); }
+                    }
+
+                    FormLabel { text: "Password"; }
+
+                    password-input := LineEdit {
+                        text <=> root.password;
+                        input-type: InputType.password;
+                        placeholder-text: "Your password";
+                        edited => { AppData.sign-in-error = ""; }
+                        accepted => { root.submit(); }
+                    }
+
+                    if AppData.sign-in-error != "": VerticalLayout {
+                        padding-top: 14px;
+
+                        Rectangle {
+                            border-radius: Theme.radius;
+                            border-width: 1px;
+                            border-color: Theme.danger;
+                            background: Theme.danger-soft;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: AppData.sign-in-error;
+                                    color: Theme.danger;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding-top: 20px;
+
+                        PrimaryButton {
+                            text: AppData.signing-in ? "Signing in…" : "Sign in";
+                            enabled: !AppData.signing-in && root.email != "" && root.password != "";
+                            clicked => { root.submit(); }
+                        }
+                    }
+
+                    // How it stands with the server, while there is no workspace to choose from.
+                    if AppData.workspaces.length == 0: Text {
+                        text: AppData.connectivity-status == ConnectivityStatus.offline
+                            ? "Can’t reach the server. Trying again…"
+                            : "Connecting…";
+                        color: AppData.connectivity-status == ConnectivityStatus.offline ? Theme.danger : Theme.text-secondary;
+                        font-size: Theme.font-small;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

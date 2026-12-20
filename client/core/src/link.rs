@@ -4,7 +4,6 @@ use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::core::Tell;
 use crate::{Change, ConnectivityStatus};
 
 enum Standing {
@@ -41,8 +40,8 @@ impl Standing {
     }
 }
 
-/// How the core stands with the server's stream. The UI is told of a change in what it was
-/// told, not of every change in what goes on.
+/// How the core stands with the server's stream. Every change of it gives back what the UI has
+/// not heard of the link yet: a change only in what the UI was told, not in all that goes on.
 pub(crate) struct ServerLink {
     standing: Standing,
     /// What the UI heard last.
@@ -73,32 +72,29 @@ impl Drop for ServerLink {
 }
 
 impl ServerLink {
-    /// Says how long the wait is.
-    pub(crate) fn went_offline(&mut self, emit: Tell<'_>) -> Duration {
+    /// Says how long the wait is, and what the UI has not heard of the link yet.
+    pub(crate) fn went_offline(&mut self) -> (Duration, Option<Change>) {
         let wait = self.backoff.next();
-        self.transition_to(
-            Standing::Offline {
-                retry_at: Instant::now() + wait,
-            },
-            emit,
-        );
-        wait
+        let told = self.transition_to(Standing::Offline {
+            retry_at: Instant::now() + wait,
+        });
+        (wait, told)
     }
 
-    pub(crate) fn checking(&mut self, emit: Tell<'_>) {
-        self.transition_to(Standing::Checking, emit);
+    pub(crate) fn checking(&mut self) -> Option<Change> {
+        self.transition_to(Standing::Checking)
     }
 
-    pub(crate) fn signed_in(&mut self, emit: Tell<'_>) {
+    pub(crate) fn signed_in(&mut self) -> Option<Change> {
         self.backoff.reset();
-        self.transition_to(Standing::SignedIn, emit);
+        self.transition_to(Standing::SignedIn)
     }
 
-    pub(crate) fn opening_stream(&mut self, task: AbortHandle, emit: Tell<'_>) {
-        self.transition_to(Standing::OpeningStream { task }, emit);
+    pub(crate) fn opening_stream(&mut self, task: AbortHandle) -> Option<Change> {
+        self.transition_to(Standing::OpeningStream { task })
     }
 
-    pub(crate) fn stream_opened(&mut self, emit: Tell<'_>) {
+    pub(crate) fn stream_opened(&mut self) -> Option<Change> {
         self.backoff.reset();
         // The task goes on reading: it is not stopped, only handed over.
         if let Standing::OpeningStream { task } = &self.standing {
@@ -107,7 +103,7 @@ impl ServerLink {
                 in_step: false,
             };
         }
-        self.tell_connectivity(ConnectivityStatus::Online, emit);
+        self.tell_connectivity(ConnectivityStatus::Online)
     }
 
     pub(crate) fn brought_in_step(&mut self) {
@@ -159,18 +155,22 @@ impl ServerLink {
         matches!(self.standing, Standing::Streaming { in_step: true, .. })
     }
 
-    fn transition_to(&mut self, next: Standing, emit: Tell<'_>) {
+    fn transition_to(&mut self, next: Standing) -> Option<Change> {
         if let Some(task) = self.standing.task() {
             task.abort();
         }
-        self.tell_connectivity(next.connectivity(), emit);
+        let told = self.tell_connectivity(next.connectivity());
         self.standing = next;
+        told
     }
 
-    fn tell_connectivity(&mut self, status: ConnectivityStatus, emit: Tell<'_>) {
+    /// The change of what the UI heard of the link, when it would hear differently now.
+    fn tell_connectivity(&mut self, status: ConnectivityStatus) -> Option<Change> {
         if self.last_told != status {
             self.last_told = status;
-            emit(Change::Connectivity(status));
+            Some(Change::Connectivity(status))
+        } else {
+            None
         }
     }
 }
@@ -211,13 +211,12 @@ mod tests {
     use std::time::Duration;
 
     use super::{Backoff, ServerLink};
-    use crate::Change;
 
     #[tokio::test]
     async fn a_link_that_is_gone_stops_the_task_of_its_stream() {
         let task = tokio::spawn(std::future::pending::<()>());
         let mut link = ServerLink::default();
-        link.opening_stream(task.abort_handle(), &|_: Change| {});
+        link.opening_stream(task.abort_handle());
         drop(link);
         let ended = tokio::time::timeout(Duration::from_secs(2), task).await;
         let cancelled = matches!(ended, Ok(Err(error)) if error.is_cancelled());

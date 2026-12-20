@@ -177,6 +177,11 @@ async fn signing_out_ends_the_session_on_the_server_and_the_cache_stays_on_the_d
         .core
         .until(|change| *change == Change::SignedOut)
         .await;
+    // The sign-in screen is where the member stands: the server is looked for again, as at the start.
+    assert_eq!(
+        signed.core.next().await,
+        Change::Connectivity(ConnectivityStatus::Connecting)
+    );
     online(&mut signed.core).await;
     only_the_cache_is_left(signed.data.path());
     let refused = spider_harness::stream_of(signed.server, &token, 0)

@@ -4,7 +4,6 @@ use std::time::Duration;
 use jiff::Timestamp;
 use tokio::time::Instant;
 
-use crate::core::Tell;
 use crate::model::{Conversation, ConversationKind, Member, Message, Preference, Presence};
 use crate::presenter::{ConversationRow, MemberRow, MessageRow, Presenter};
 use crate::{Change, RowOp};
@@ -260,12 +259,13 @@ impl Screen {
     }
 
     /// The member's own row, when it stands differently from what was told of.
-    fn me_told(&mut self, emit: Tell<'_>) {
+    fn me_told(&mut self) -> Option<Change> {
         let row = self.looking().member(&self.me);
         if self.me_row.as_ref() != Some(&row) {
             self.me_row = Some(row.clone());
-            emit(Change::Me(row));
+            return Some(Change::Me(row));
         }
+        None
     }
 
     /// Nobody is in: nothing of the workspace is shown.
@@ -285,7 +285,7 @@ impl Screen {
     }
 
     /// The whole list: it takes the place of whoever was known.
-    pub fn members_listed(&mut self, listed: &[Member], emit: Tell<'_>) {
+    pub fn members_listed(&mut self, listed: &[Member]) -> Vec<Change> {
         self.members = listed
             .iter()
             .map(|member| (member.id.clone(), member.clone()))
@@ -294,13 +294,14 @@ impl Screen {
         if let Some(me) = listed.iter().find(|member| member.id == me) {
             self.me = me.clone();
         }
-        self.me_told(emit);
+        let mut changes = Vec::new();
+        changes.extend(self.me_told());
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
         let ops = self
             .member_rows
             .show(listed, |_| true, |at| view.member(&listed[at]));
         if !ops.is_empty() {
-            emit(Change::Members(ops));
+            changes.push(Change::Members(ops));
         }
         // A direct chat is named after its partner.
         let named: Vec<String> = self
@@ -314,37 +315,38 @@ impl Screen {
             })
             .map(|conversation| conversation.id.clone())
             .collect();
-        self.conversations_told(emit, |conversation| named.contains(&conversation.id));
-        self.mentions_told(emit);
+        changes.extend(self.conversations_told(|conversation| named.contains(&conversation.id)));
+        changes.extend(self.mentions_told());
+        changes
     }
 
     /// One told of again is shown as they are now.
-    pub fn member_updated(&mut self, member: Member, emit: Tell<'_>) {
+    pub fn member_updated(&mut self, member: Member) -> Vec<Change> {
         let id = member.id.clone();
         self.members.insert(id.clone(), member.clone());
         if id == self.me.id {
             self.me = member;
         }
-        self.member_told(&id, emit);
+        self.member_told(&id)
     }
 
     /// One is where they are now, and is shown so — of whom the directory knows.
-    pub fn presence_changed(&mut self, member_id: &str, presence: Presence, emit: Tell<'_>) {
+    pub fn presence_changed(&mut self, member_id: &str, presence: Presence) -> Vec<Change> {
         let Some(member) = self.members.get_mut(member_id) else {
-            return;
+            return Vec::new();
         };
         member.presence = presence;
         if member_id == self.me.id {
             self.me.presence = presence;
         }
-        self.member_told(member_id, emit);
+        self.member_told(member_id)
     }
 
     /// Who stands in the directory is told of as they are there now.
-    fn member_told(&mut self, id: &str, emit: Tell<'_>) {
-        self.me_told(emit);
+    fn member_told(&mut self, id: &str) -> Vec<Change> {
+        let mut changes: Vec<Change> = self.me_told().into_iter().collect();
         let Some(member) = self.members.get(id) else {
-            return;
+            return changes;
         };
         let row = self.looking().member(member);
         let ops = match self.member_rows.position(id) {
@@ -352,39 +354,43 @@ impl Screen {
             None => vec![self.member_rows.push(row)],
         };
         if !ops.is_empty() {
-            emit(Change::Members(ops));
+            changes.push(Change::Members(ops));
         }
-        self.conversations_told(emit, |conversation| {
-            conversation.partner_id.as_deref() == Some(id)
-        });
-        self.mentions_told(emit);
+        changes.extend(
+            self.conversations_told(|conversation| conversation.partner_id.as_deref() == Some(id)),
+        );
+        changes.extend(self.mentions_told());
+        changes
     }
 
     /// The whole list: it takes the place of whatever was known.
-    pub fn conversations_listed(&mut self, listed: Vec<Conversation>, emit: Tell<'_>) {
+    pub fn conversations_listed(&mut self, listed: Vec<Conversation>) -> Vec<Change> {
         self.conversations = listed;
-        self.conversations_told(emit, |_| true);
-        self.active_told(emit);
-        self.mentions_told(emit);
+        let mut changes = self.conversations_told(|_| true);
+        changes.extend(self.active_told());
+        changes.extend(self.mentions_told());
+        changes
     }
 
     /// A chat as it stands now, one that is new included.
-    pub fn conversation_updated(&mut self, told: Conversation, emit: Tell<'_>) {
+    pub fn conversation_updated(&mut self, told: Conversation) -> Vec<Change> {
         let id = told.id.clone();
         match self.conversations.iter_mut().find(|known| known.id == id) {
             Some(known) => *known = told,
             None => self.conversations.push(told),
         }
-        self.conversations_told(emit, |conversation| conversation.id == id);
-        self.active_told(emit);
-        self.mentions_told(emit);
+        let mut changes = self.conversations_told(|conversation| conversation.id == id);
+        changes.extend(self.active_told());
+        changes.extend(self.mentions_told());
+        changes
     }
 
-    pub fn conversation_removed(&mut self, id: &str, emit: Tell<'_>) {
+    pub fn conversation_removed(&mut self, id: &str) -> Vec<Change> {
         self.conversations.retain(|known| known.id != id);
-        self.conversations_told(emit, |_| false);
-        self.active_told(emit);
-        self.mentions_told(emit);
+        let mut changes = self.conversations_told(|_| false);
+        changes.extend(self.active_told());
+        changes.extend(self.mentions_told());
+        changes
     }
 
     /// Whether the member knows the chat.
@@ -405,7 +411,7 @@ impl Screen {
 
     /// The three lists of the sidebar as they stand; `touched` says which
     /// chats may show differently now.
-    fn conversations_told(&mut self, emit: Tell<'_>, touched: impl Fn(&Conversation) -> bool) {
+    fn conversations_told(&mut self, touched: impl Fn(&Conversation) -> bool) -> Vec<Change> {
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
         let listed = |kept: fn(&Conversation) -> bool| -> Vec<&Conversation> {
             self.conversations
@@ -413,68 +419,65 @@ impl Screen {
                 .filter(|conversation| kept(conversation))
                 .collect()
         };
-        let tell = |rows: &mut Rows<Conversation>,
-                    listed: Vec<&Conversation>,
-                    change: fn(Vec<RowOp<ConversationRow>>) -> Change| {
+        let mut changes = Vec::new();
+        let mut show = |rows: &mut Rows<Conversation>,
+                        listed: Vec<&Conversation>,
+                        change: fn(Vec<RowOp<ConversationRow>>) -> Change| {
             let ops = rows.show(
                 listed.iter().copied(),
                 |conversation| touched(conversation),
                 |at| view.conversation(listed[at]),
             );
             if !ops.is_empty() {
-                emit(change(ops));
+                changes.push(change(ops));
             }
         };
-        tell(
+        show(
             &mut self.channels,
             listed(|conversation| conversation.kind == ConversationKind::Channel),
             Change::Channels,
         );
-        tell(
+        show(
             &mut self.directs,
             listed(|conversation| conversation.kind == ConversationKind::Direct),
             Change::Directs,
         );
-        tell(
+        show(
             &mut self.favorites,
             listed(|conversation| conversation.favorite),
             Change::Favorites,
         );
+        changes
     }
 
     /// The header of the open chat, when it stands differently.
-    fn active_told(&mut self, emit: Tell<'_>) {
+    fn active_told(&mut self) -> Option<Change> {
         let Some(chat) = &self.chat else {
             self.active = None;
-            return;
+            return None;
         };
-        let Some(conversation) = self
+        let conversation = self
             .conversations
             .iter()
-            .find(|conversation| conversation.id == chat.conversation_id)
-        else {
-            return;
-        };
+            .find(|conversation| conversation.id == chat.conversation_id)?;
         let row = Presenter::looking(&self.me, &self.members, self.mention_color)
             .conversation(conversation);
         if self.active.as_ref() != Some(&row) {
             self.active = Some(row.clone());
-            emit(Change::ActiveConversation(row));
+            return Some(Change::ActiveConversation(row));
         }
+        None
     }
 
     /// Who a `@` can address in the open chat, as the member knows them now.
-    fn mentions_told(&mut self, emit: Tell<'_>) {
+    fn mentions_told(&mut self) -> Option<Change> {
         let Some(chat) = &self.chat else {
-            return;
+            return None;
         };
-        let Some(conversation) = self
+        let conversation = self
             .conversations
             .iter()
-            .find(|conversation| conversation.id == chat.conversation_id)
-        else {
-            return;
-        };
+            .find(|conversation| conversation.id == chat.conversation_id)?;
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
         let rows: Vec<MemberRow> = conversation
             .member_ids
@@ -484,8 +487,9 @@ impl Screen {
             .collect();
         if rows != self.mention_rows {
             self.mention_rows = rows.clone();
-            emit(Change::MentionCandidates(rows));
+            return Some(Change::MentionCandidates(rows));
         }
+        None
     }
 
     /// The open chat as the cache holds it: it takes the place of what was shown.
@@ -494,8 +498,7 @@ impl Screen {
         conversation_id: &str,
         messages: Vec<Message>,
         has_older: bool,
-        emit: Tell<'_>,
-    ) {
+    ) -> Vec<Change> {
         if self.chat.as_ref().map(|chat| chat.conversation_id.as_str()) != Some(conversation_id) {
             self.chat = Some(OpenChat {
                 conversation_id: conversation_id.to_owned(),
@@ -506,7 +509,7 @@ impl Screen {
             });
         }
         let Some(chat) = &mut self.chat else {
-            return;
+            return Vec::new();
         };
         let OpenChat {
             messages: shown,
@@ -523,20 +526,21 @@ impl Screen {
             |at| view.message(&shown[at], before(shown, at)),
         );
         self.plan_relabel();
-        emit(Change::ChatOpened {
+        let mut changes = vec![Change::ChatOpened {
             conversation_id: conversation_id.to_owned(),
             ops,
             has_older,
-        });
-        self.active_told(emit);
-        self.mentions_told(emit);
+        }];
+        changes.extend(self.active_told());
+        changes.extend(self.mentions_told());
+        changes
     }
 
     /// What was touched is shown as it stands; told of are only the rows that
     /// came out different.
-    pub fn chat_touched(&mut self, upserted: Vec<Message>, removed: Vec<String>, emit: Tell<'_>) {
+    pub fn chat_touched(&mut self, upserted: Vec<Message>, removed: Vec<String>) -> Option<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return None;
         };
         let OpenChat { messages, rows, .. } = chat;
         let changed = merge(messages, upserted, removed);
@@ -546,15 +550,13 @@ impl Screen {
             |message| changed.contains(&message.id),
             |at| view.message(&messages[at], before(messages, at)),
         );
-        if !ops.is_empty() {
-            emit(Change::ChatChanged(ops));
-        }
+        (!ops.is_empty()).then_some(Change::ChatChanged(ops))
     }
 
     /// A page older than what is shown, put before it.
-    pub fn chat_prepended(&mut self, mut older: Vec<Message>, has_older: bool, emit: Tell<'_>) {
+    pub fn chat_prepended(&mut self, mut older: Vec<Message>, has_older: bool) -> Option<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return None;
         };
         let OpenChat {
             messages,
@@ -574,17 +576,18 @@ impl Screen {
             |message| changed.contains(&message.id),
             |at| view.message(&messages[at], before(messages, at)),
         );
-        emit(Change::ChatPrepended { ops, has_older });
+        Some(Change::ChatPrepended { ops, has_older })
     }
 
     /// The chat that was open is open no more, and nothing took its place.
-    pub fn chat_closed(&mut self, emit: Tell<'_>) {
+    pub fn chat_closed(&mut self) -> Option<Change> {
         if self.chat.take().is_some() {
             self.active = None;
             self.mention_rows.clear();
             self.relabel_at = None;
-            emit(Change::ChatClosed);
+            return Some(Change::ChatClosed);
         }
+        None
     }
 
     /// The thread beside the open chat as the cache holds it: it takes the
@@ -594,10 +597,9 @@ impl Screen {
         root: Message,
         replies: Vec<Message>,
         has_older: bool,
-        emit: Tell<'_>,
-    ) {
+    ) -> Option<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return None;
         };
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
         let root_row = view.message(&root, None);
@@ -620,20 +622,24 @@ impl Screen {
         );
         let root = thread.root_row.clone();
         chat.thread = Some(thread);
-        emit(Change::ThreadOpened {
+        Some(Change::ThreadOpened {
             root,
             ops,
             has_older,
-        });
+        })
     }
 
     /// What was touched is shown as it stands: the root beside the chat, and the replies.
-    pub fn thread_touched(&mut self, upserted: Vec<Message>, removed: Vec<String>, emit: Tell<'_>) {
+    pub fn thread_touched(
+        &mut self,
+        upserted: Vec<Message>,
+        removed: Vec<String>,
+    ) -> Option<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return None;
         };
         let Some(thread) = &mut chat.thread else {
-            return;
+            return None;
         };
         let OpenThread {
             root,
@@ -665,21 +671,19 @@ impl Screen {
             |message| changed.contains(&message.id),
             |at| view.message(&replies[at], before(replies, at)),
         );
-        if root_told.is_some() || !ops.is_empty() {
-            emit(Change::ThreadChanged {
-                root: root_told,
-                ops,
-            });
-        }
+        (root_told.is_some() || !ops.is_empty()).then_some(Change::ThreadChanged {
+            root: root_told,
+            ops,
+        })
     }
 
     /// A page of older replies, put before them.
-    pub fn thread_prepended(&mut self, mut older: Vec<Message>, has_older: bool, emit: Tell<'_>) {
+    pub fn thread_prepended(&mut self, mut older: Vec<Message>, has_older: bool) -> Option<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return None;
         };
         let Some(thread) = &mut chat.thread else {
-            return;
+            return None;
         };
         let OpenThread {
             replies,
@@ -699,19 +703,16 @@ impl Screen {
             |message| changed.contains(&message.id),
             |at| view.message(&replies[at], before(replies, at)),
         );
-        emit(Change::ThreadPrepended { ops, has_older });
+        Some(Change::ThreadPrepended { ops, has_older })
     }
 
     /// The core let go of the thread: what was shown of it goes.
-    pub fn thread_closed(&mut self, emit: Tell<'_>) {
-        let let_go = self
-            .chat
+    pub fn thread_closed(&mut self) -> Option<Change> {
+        self.chat
             .as_mut()
             .and_then(|chat| chat.thread.take())
-            .is_some();
-        if let_go {
-            emit(Change::ThreadClosed);
-        }
+            .is_some()
+            .then_some(Change::ThreadClosed)
     }
 
     /// Whether the member's `emoji` is on the message shown; `None` of a
@@ -747,9 +748,9 @@ impl Screen {
 
     /// The rows of what is shown whose time labels stand differently now are
     /// told of.
-    pub fn relabel(&mut self, emit: Tell<'_>) {
+    pub fn relabel(&mut self) -> Vec<Change> {
         let Some(chat) = &mut self.chat else {
-            return;
+            return Vec::new();
         };
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
         let OpenChat {
@@ -758,9 +759,10 @@ impl Screen {
             thread,
             ..
         } = chat;
+        let mut changes = Vec::new();
         let ops = rows.remade(|at| view.message(&messages[at], before(messages, at)));
         if !ops.is_empty() {
-            emit(Change::ChatChanged(ops));
+            changes.push(Change::ChatChanged(ops));
         }
         if let Some(thread) = thread {
             let OpenThread {
@@ -778,13 +780,14 @@ impl Screen {
             }
             let ops = rows.remade(|at| view.message(&replies[at], before(replies, at)));
             if root_told.is_some() || !ops.is_empty() {
-                emit(Change::ThreadChanged {
+                changes.push(Change::ThreadChanged {
                     root: root_told,
                     ops,
                 });
             }
         }
         self.plan_relabel();
+        changes
     }
 }
 

@@ -181,8 +181,6 @@ impl Core for ToCore {
     }
 }
 
-pub(crate) type Tell<'a> = &'a (dyn Fn(Change) + Sync);
-
 #[cfg(test)]
 mod tests {
     use super::{Command, Password};

@@ -1,3 +1,12 @@
+use crate::{
+    Actions, AppData, AppWindow, Conversation, Emoji, Member, MentionCompletion, Message,
+    SidePanel, Theme, Workspace,
+};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use spider_core::{
+    Change, Command, Core, MemberRow, MessageRow, Options, Password, RowOp, model::Preference,
+    start,
+};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -5,17 +14,6 @@ use std::{
 
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
-
-use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use spider_core::{
-    Change, Command, Core, MemberRow, MessageRow, Options, Password, RowOp, model::Preference,
-    start,
-};
-
-use crate::{
-    Actions, AppData, AppWindow, Conversation, Emoji, Member, MentionCompletion, Message,
-    SidePanel, Theme, Workspace,
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -33,17 +31,6 @@ impl From<slint::PlatformError> for StartError {
 
 thread_local! {
     static CLIENT: RefCell<Weak<RefCell<Client>>> = const { RefCell::new(Weak::new()) };
-}
-
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    static LAST_CHANGE_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-}
-
-/// For a tool that drives the UI and wants to look once it settled.
-#[cfg(feature = "test-hooks")]
-pub fn last_change_at() -> Option<Instant> {
-    LAST_CHANGE_AT.with(std::cell::Cell::get)
 }
 
 /// The core's end of the channel to the UI: called on the thread of the core.
@@ -604,4 +591,15 @@ impl Client {
             data.set_side_panel(SidePanel::None);
         }
     }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static LAST_CHANGE_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// For a tool that drives the UI and wants to look once it settled.
+#[cfg(feature = "test-hooks")]
+pub fn last_change_at() -> Option<Instant> {
+    LAST_CHANGE_AT.with(std::cell::Cell::get)
 }

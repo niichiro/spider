@@ -6,7 +6,7 @@ metadata:
 ---
 **Что здесь:** точные pub-сигнатуры и doc-смысл типов `i_slint_core` (слепок slint 1.20.0, master c841fb4): модели и уведомления UI, `Property`, `Callback`, `Timer`, переводы, `SharedString`/`SharedVector`, `StyledText`.
 
-**Когда читать:** перед написанием/ревью Rust-кода со Slint (модели, свойства, таймеры, переводы, styled text). Связанное: [slint-rust-api](slint-rust-api.md), [slint-lang-dynamics](slint-lang-dynamics.md), [slint-lang-types](slint-lang-types.md), [slint-agent-playbook](slint-agent-playbook.md).
+**Когда читать:** перед написанием/ревью Rust-кода со Slint (модели, свойства, таймеры, переводы, styled text). Связанное: [slint-rust-api](slint-rust-api.md), [slint-lang-dynamics](slint-lang-dynamics.md), [slint-lang-types](slint-lang-types.md).
 
 # Реэкспорты крейта slint
 

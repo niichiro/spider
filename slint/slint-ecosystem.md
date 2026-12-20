@@ -6,7 +6,7 @@ metadata:
 ---
 
 Что здесь: конспект верхнеуровневых документов репозитория slint-ui/slint (master, c841fb4, 2026-12-05; в разработке 1.20.0, последний релиз 1.19.1): позиционирование, лицензирование, платформы, FAQ, карта репозитория, digest CHANGELOG 1.16 → 1.19.1, сборка/тесты/релизы, helper-крейты, безопасность (Slint SC).
-Когда читать: выбор лицензии, доступность фич по версии, поиск папки/инструмента в репо, платформы и nightly. Язык и API — [slint-lang-concepts](slint-lang-concepts.md), [slint-rust-api](slint-rust-api.md); платформы подробно — [slint-platforms](slint-platforms.md); внутренности — [slint-internals](slint-internals.md); практика агента — [slint-agent-playbook](slint-agent-playbook.md).
+Когда читать: выбор лицензии, доступность фич по версии, поиск папки/инструмента в репо, платформы и nightly. Язык и API — [slint-lang-concepts](slint-lang-concepts.md), [slint-rust-api](slint-rust-api.md); платформы подробно — [slint-platforms](slint-platforms.md); внутренности — [slint-internals](slint-internals.md); практика агента — скилл `slint` (глобальный, `~/.agents/skills/slint/`).
 
 ## 1. Позиционирование и возможности
 
@@ -205,7 +205,7 @@ Slint SC — подмножество Slint для safety-relevant ПО по ISO
 
 ## Связанные файлы
 
-[slint-platforms](slint-platforms.md) — платформы/бэкенды/рендереры детально; [slint-internals](slint-internals.md) — устройство компилятора и рантайма; [slint-agent-playbook](slint-agent-playbook.md) — приёмы работы AI-агента; [slint-rust-setup](slint-rust-setup.md), [slint-tooling](slint-tooling.md) — настройка проекта и тулинг.
+[slint-platforms](slint-platforms.md) — платформы/бэкенды/рендереры детально; [slint-internals](slint-internals.md) — устройство компилятора и рантайма; скилл `slint` (глобальный) — приёмы работы AI-агента; [slint-rust-setup](slint-rust-setup.md), [slint-tooling](slint-tooling.md) — настройка проекта и тулинг.
 
 ## Источники
 

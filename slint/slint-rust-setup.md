@@ -7,7 +7,7 @@ metadata:
 
 **Что здесь:** справочник по подключению Slint к Rust-проекту: зависимость `slint` + `slint-build`, `build.rs`, все поля/методы `CompilerConfiguration`, встраивание ресурсов и переводов, фичи крейта `slint-build`, шаблоны и сторонние UI-библиотеки.
 
-**Когда читать:** при создании нового Rust-проекта со Slint или при изменении компиляции `.slint`-файлов (стиль, пути библиотек, ресурсы, переводы). Детали runtime-API и макроса `slint!` — в [slint-rust-api](slint-rust-api.md); инструменты (LSP, VS Code, live-preview) — в [slint-tooling](slint-tooling.md); платформы (Android/iOS/embedded) — в [slint-platforms](slint-platforms.md); общий порядок работы агента — в [slint-agent-playbook](slint-agent-playbook.md).
+**Когда читать:** при создании нового Rust-проекта со Slint или при изменении компиляции `.slint`-файлов (стиль, пути библиотек, ресурсы, переводы). Детали runtime-API и макроса `slint!` — в [slint-rust-api](slint-rust-api.md); инструменты (LSP, VS Code, live-preview) — в [slint-tooling](slint-tooling.md); платформы (Android/iOS/embedded) — в [slint-platforms](slint-platforms.md); общий порядок работы агента — в скилле `slint` (глобальный, `~/.agents/skills/slint/`).
 
 Контекст источников: Slint master, коммит c841fb4 (2026-12-05), версия в разработке 1.20.0, последний релиз 1.19.1. Slint требует **Rust 1.95 или новее** (`rustc --version`). Крейт `slint-build` собран с Rust edition **2024**.
 
@@ -31,7 +31,7 @@ Slint — фреймворк для «seamlessly build elegant GUIs for Embedded
 ## Установка инструментов и шаблон проекта
 
 - **Редактор:** расширение Slint для Visual Studio Code — syntax highlighting, completion, diagnostics, live-preview UI при наборе. Для других редакторов — Manual Setup (см. [slint-tooling](slint-tooling.md)).
-- **AI-ассистент (опционально):** Slint skill учит агента языку `.slint` и позволяет инспектировать запущенное приложение (см. [slint-agent-playbook](slint-agent-playbook.md)).
+- **AI-ассистент (опционально):** Slint skill учит агента языку `.slint` и позволяет инспектировать запущенное приложение; установлен глобально (`~/.agents/skills/slint/`).
 - **Rust:** ставится по rust-lang.org/learn/get-started; нужен **Rust 1.95+**. Крейт Slint собирается как часть проекта — отдельная установка Slint не нужна. Рекомендуется [rust-analyzer](https://rust-analyzer.github.io).
 
 ### Шаблон Rust-проекта (slint-rust-template)

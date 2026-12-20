@@ -32,7 +32,7 @@ metadata:
 | Slint в проекте spider | **1.19.1** (подключена 2026-12-06), `default-features = false`, рендерер только `renderer-femtovg` — см. [slint-rust-setup](slint-rust-setup.md), раздел «Сборка только с femtovg». Проверенное на этой версии поведение раскладки и событий — [slint-window-layouts](slint-window-layouts.md), раздел «Правила box-раскладки и доставки событий» |
 
 - Помеченное в файлах как «1.20», `unstable-*`, `experimental-*`, `renderer-vello` может отсутствовать в релизе — сверяться с доками своей версии: `https://releases.slint.dev/<version>/docs/`.
-- Официальный skill Slint (`ai-plugins/`) рассчитан на Slint ≥ 1.17; версии у отдельных вещей помечены там как `(1.17+)`, `(1.18+)`.
+- Официальный skill Slint (`ai-plugins/`) рассчитан на Slint ≥ 1.17; версии у отдельных вещей помечены там как `(1.17+)`, `(1.18+)`. Установлен глобально 2026-12-20 (`~/.agents/skills/slint/`, срабатывает сам при правке `.slint`); тогда же из памяти убран `slint-agent-playbook.md` — его содержание и есть guidance этого скилла (`guidance/reference/*`).
 - Страницы встроенных элементов в памяти сняты с сайта (1.19.1), остальное — из master.
 
 ## 2. Индекс тематических файлов
@@ -41,7 +41,6 @@ metadata:
 
 | Файл | Что внутри | Когда читать |
 |---|---|---|
-| [slint-agent-playbook](slint-agent-playbook.md) | Официальные рекомендации Slint для AI-агентов: рабочий процесс, gotchas, язык и layout, события/оверлеи/меню, иконки и темы, interop с Rust, чек-лист полировки, отладка и MCP, лицензии | **Перед любой правкой `.slint`** — самый практичный файл |
 | [slint-lang-core](slint-lang-core.md) | Нормативная спецификация языка: лексика, структура файла, свойства, bindings, `<=>`, callbacks, функции, выражения, инструкции, операторы, конверсии, struct/enum, globals, import/export, разрешение имён, геометрия, `@deprecated` | Точный синтаксис/семантика любой конструкции |
 | [slint-lang-concepts](slint-lang-concepts.md) | Guide по языку: реактивность, editions, модели и `for`, states, позиционирование и layout'ы; туториал (Rust-ветка) | Как думать на `.slint`; макеты; первый проект |
 | [slint-lang-dynamics](slint-lang-dynamics.md) | `animate` (easing, spring), states/transitions, `for`/`if`, `@children`, оценка и чистота bindings | Анимации, состояния, списки из моделей, «когда пересчитается binding» |
@@ -223,7 +222,7 @@ ui.run()?;
 | Длинный список тормозит | `ListView` виртуализирует; `for` внутри `ScrollView` создаёт все строки |
 | Binding loop | свойство зависит от себя — разорвать промежуточным свойством |
 
-Полная таблица (с дословными сообщениями компилятора) — [slint-agent-playbook](slint-agent-playbook.md) §5.
+Полная таблица (с дословными сообщениями компилятора) — скилл `slint` (guidance/reference/gotchas.md).
 
 ### 4.6 Windows-специфика
 
@@ -262,7 +261,7 @@ Slint открыт; лицензия на выбор (проверено по `R
 | Royalty-free License | **закрытые** desktop/mobile/web приложения, бесплатно | показать использование Slint (`AboutSlint` в приложении или значок на сайте); embedded не покрывает |
 | Commercial license | закрытые приложения на любой платформе, включая embedded | платно, https://slint.dev/pricing |
 
-Собственный код приложения может оставаться под permissive-лицензией (MIT/Apache-2.0). Для чат-клиента с закрытым исходником подходит Royalty-free. Подробности и FAQ — [slint-ecosystem](slint-ecosystem.md), [slint-agent-playbook](slint-agent-playbook.md) §14.
+Собственный код приложения может оставаться под permissive-лицензией (MIT/Apache-2.0). Для чат-клиента с закрытым исходником подходит Royalty-free. Подробности и FAQ — [slint-ecosystem](slint-ecosystem.md) и скилл `slint` (guidance/reference/licensing.md).
 
 ## 9. Что из Slint применять в чат-клиенте
 
@@ -272,14 +271,14 @@ Slint открыт; лицензия на выбор (проверено по `R
 |---|---|---|
 | Лента сообщений | `ListView` (виртуализация) из std-widgets; строки разной высоты — проверять на своей версии (в 1.19.1 правили скролл по строкам разной высоты) | [slint-std-widgets](slint-std-widgets.md), `examples/gallery` |
 | Форматирование сообщений (markdown, ссылки) | элемент `StyledText` (CommonMark + `<u>`, `<font color>`, ссылки); из Rust — `StyledText::from_markdown` | [slint-builtins](slint-builtins.md), [slint-rust-data](slint-rust-data.md) |
-| Ввод текста | `TextEdit`/`LineEdit` (std-widgets) или `TextInput` (builtin); клавиши — `FocusScope`, `capture-key-pressed` для шорткатов поверх поля ввода | [slint-std-widgets](slint-std-widgets.md), [slint-builtins](slint-builtins.md), [slint-agent-playbook](slint-agent-playbook.md) §6 |
+| Ввод текста | `TextEdit`/`LineEdit` (std-widgets) или `TextInput` (builtin); клавиши — `FocusScope`, `capture-key-pressed` для шорткатов поверх поля ввода | [slint-std-widgets](slint-std-widgets.md), [slint-builtins](slint-builtins.md), скилл `slint` (guidance/reference/events-and-overlays.md) |
 | Аватары, вложения-картинки | элемент `Image`; из Rust — `Image::load_from_path`, `SharedPixelBuffer` → `Image::from_rgba8`; асинхронная подгрузка | [slint-rust-graphics](slint-rust-graphics.md), `examples/maps`, `examples/imagefilter` |
 | Сеть и фоновая работа | worker-потоки + `invoke_from_event_loop` / `upgrade_in_event_loop`; async — `spawn_local`, Tokio через `async_compat` | [slint-rust-api](slint-rust-api.md), `examples/async-io`, `demos/weather-demo` |
 | Свернуть в трей, меню трея | `SystemTrayIcon` + `Menu`/`MenuItem` (фича `system-tray` в default); `run_event_loop` живёт, пока видна иконка | [slint-window-layouts](slint-window-layouts.md), `examples/system-tray` |
-| Контекстные меню, попапы | `ContextMenuArea` (правый клик + клавиша меню + accessibility), `PopupWindow` | [slint-window-layouts](slint-window-layouts.md), [slint-agent-playbook](slint-agent-playbook.md) §6 |
+| Контекстные меню, попапы | `ContextMenuArea` (правый клик + клавиша меню + accessibility), `PopupWindow` | [slint-window-layouts](slint-window-layouts.md), скилл `slint` (guidance/reference/events-and-overlays.md) |
 | Перетаскивание файлов | `DragArea` / `DropArea`, `data-transfer`; из Rust `DataTransfer::set_plain_text` / `set_user_data` | [slint-builtins](slint-builtins.md), [slint-guide-dev](slint-guide-dev.md), `examples/dnd-kanban` |
 | Своё окно без рамки | `no-frame`, `WindowMoveArea`, `resize-border-width` | [slint-window-layouts](slint-window-layouts.md), `examples/custom-titlebar` |
 | Шорткаты | `FocusScope` + `Key`, `@keys(…)`; настраиваемые — `slint::Keys::from_parts`/`to_parts` | [slint-rust-window-platform](slint-rust-window-platform.md), `examples/runtime_key_bindings` |
-| Тема light/dark | `Palette` (std-widgets) или свой `export global Theme`; `ColorScheme` | [slint-std-widgets](slint-std-widgets.md), [slint-agent-playbook](slint-agent-playbook.md) §7 |
+| Тема light/dark | `Palette` (std-widgets) или свой `export global Theme`; `ColorScheme` | [slint-std-widgets](slint-std-widgets.md), скилл `slint` (guidance/reference/icons-and-theming.md) |
 | Состояние приложения | `export global` для данных и для действий; модели `VecModel` (+ `map`/`filter`/`sort`) | [slint-rust-data](slint-rust-data.md), `examples/todo-mvc` |
 | Сборка и дистрибуция | MSIX для Windows; размеры стека и подсистема окна — §4.6 | [slint-platforms](slint-platforms.md) |

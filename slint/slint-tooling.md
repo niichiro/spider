@@ -6,7 +6,7 @@ metadata:
 ---
 
 Что здесь: установка и опции `slint-lsp` и `slint-viewer`, live preview (в редакторе и в приложении), формат `slint-project.json`, конфиги редакторов, Figma-плагин, обзор `editors/`.
-Когда читать: при подключении LSP/превью, выборе способа компиляции (проектный файл vs `build.rs`), валидации `.slint` из CLI, конвертации из Figma. Компилятор и сборка — [slint-rust-setup](slint-rust-setup.md); порядок работы агента — [slint-agent-playbook](slint-agent-playbook.md).
+Когда читать: при подключении LSP/превью, выборе способа компиляции (проектный файл vs `build.rs`), валидации `.slint` из CLI, конвертации из Figma. Компилятор и сборка — [slint-rust-setup](slint-rust-setup.md); порядок работы агента — скилл `slint` (глобальный).
 
 ## Обзор инструментов
 
@@ -420,7 +420,7 @@ slint-tr-extractor slint-project.json -o messages.pot
 
 ### Visual Studio Code
 
-Расширение Slint: syntax highlighting, completion, diagnostics, live preview UI, команда создания проекта из шаблона. Установка: расширение "Slint" (`https://marketplace.visualstudio.com/items?itemName=Slint.slint`). Создание проекта: command palette (`CTRL+Shift+P` / macOS `CMD+Shift+P`) → 'Slint: Create New Project from Template' → выбор языка, папки, имени. Расширение также даёт документацию, UI checks и интерактивные превью в панели Copilot Chat; для отдельного Agents window ставится Slint AI plugin (см. [slint-agent-playbook](slint-agent-playbook.md)).
+Расширение Slint: syntax highlighting, completion, diagnostics, live preview UI, команда создания проекта из шаблона. Установка: расширение "Slint" (`https://marketplace.visualstudio.com/items?itemName=Slint.slint`). Создание проекта: command palette (`CTRL+Shift+P` / macOS `CMD+Shift+P`) → 'Slint: Create New Project from Template' → выбор языка, папки, имени. Расширение также даёт документацию, UI checks и интерактивные превью в панели Copilot Chat; для отдельного Agents window ставится Slint AI plugin (скилл `slint`, установлен глобально).
 
 Источник: `docs/astro/src/content/docs/guide/tooling/vscode.mdx` — https://docs.slint.dev/latest/docs/slint/guide/tooling/vscode.md
 

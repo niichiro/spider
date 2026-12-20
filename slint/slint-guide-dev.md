@@ -7,7 +7,7 @@ metadata:
 
 Что здесь: выжимка раздела `guide/development` документации Slint (master c841fb4, в разработке 1.20.0) — практики, рецепты собственных виджетов, инструменты отладки, DragArea/DropArea, фокус, шрифты, i18n через `@tr`, UI-тестирование. Все примеры кода — из источников.
 
-Когда читать: при создании/стилизации собственных виджетов в `spider`, отладке анимаций и производительности, добавлении drag-and-drop, фокуса, шрифтов, переводов и автотестов. Языковые основы — [slint-lang-concepts](slint-lang-concepts.md), динамика/коллбэки — [slint-lang-dynamics](slint-lang-dynamics.md), Rust API — [slint-rust-api](slint-rust-api.md), встроенные элементы — [slint-builtins](slint-builtins.md), порядок работы — [slint-agent-playbook](slint-agent-playbook.md), экспериментальные фичи — [slint-experimental](slint-experimental.md).
+Когда читать: при создании/стилизации собственных виджетов в `spider`, отладке анимаций и производительности, добавлении drag-and-drop, фокуса, шрифтов, переводов и автотестов. Языковые основы — [slint-lang-concepts](slint-lang-concepts.md), динамика/коллбэки — [slint-lang-dynamics](slint-lang-dynamics.md), Rust API — [slint-rust-api](slint-rust-api.md), встроенные элементы — [slint-builtins](slint-builtins.md), порядок работы — скилл `slint` (глобальный), экспериментальные фичи — [slint-experimental](slint-experimental.md).
 
 # Лучшие практики (Best Practices)
 

@@ -1,6 +1,6 @@
 use super::support::{
-    GENERAL, LENA, ME, RANDOM, Running, conversations, fill, ids, log_where, members, nowhere,
-    offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
+    GENERAL, LATE, LENA, ME, RANDOM, Running, conversations, fill, ids, log_where, members,
+    nowhere, offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
 };
 use spider_core::{
     Change, Command, ConnectivityStatus, PAGE,
@@ -116,6 +116,70 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
     let told = thread_opened(&mut signed.core).await;
     assert_eq!(told.root.id, root);
     assert_eq!(ids(&told.replies), ids(&thread.replies));
+}
+
+#[tokio::test]
+async fn a_thread_whose_root_left_the_log_with_what_came_while_the_stream_was_away_is_closed() {
+    let mut signed = signed_in().await;
+    let root = signed
+        .landing
+        .messages
+        .last()
+        .expect("a message to hang a thread on")
+        .id
+        .clone();
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    assert_eq!(thread_opened(&mut signed.core).await.root.id, root);
+    // More than a page comes in the chat.
+    signed.app.with_world(|world| {
+        for number in 0..(PAGE + 5) {
+            world
+                .answer(LENA, GENERAL, "", format!("Later {number}"))
+                .expect("posted");
+        }
+    });
+    // The server says too much came without being seen: the log is asked for
+    // anew, and the root is not in its page.
+    signed.app.resync_required(ME);
+    let seen = signed
+        .core
+        .until(|change| matches!(change, Change::ThreadClosed))
+        .await;
+    // The log as it stands came first.
+    let told = seen
+        .iter()
+        .rev()
+        .find_map(|change| match change {
+            Change::LogOpened(log) => Some(&**log),
+            _ => None,
+        })
+        .expect("the log is asked for anew");
+    assert_eq!(told.messages.len(), PAGE);
+    assert_eq!(
+        told.messages.last().map(|row| row.text.as_str()),
+        Some("Later 34")
+    );
+    // Nothing is said of the thread any more: a reply that comes into it is not shown.
+    let of_the_thread = |change: &Change| {
+        matches!(
+            change,
+            Change::ThreadOpened(_) | Change::ThreadChanged { .. } | Change::ThreadPrepended(_)
+        )
+    };
+    assert!(!seen.iter().any(&of_the_thread), "{seen:?}");
+    signed.app.with_world(|world| {
+        world
+            .answer(
+                LENA,
+                GENERAL,
+                &root,
+                "Into the thread that was closed".to_owned(),
+            )
+            .expect("posted");
+    });
+    signed.core.hears_nothing_of(of_the_thread, LATE).await;
 }
 
 #[tokio::test]

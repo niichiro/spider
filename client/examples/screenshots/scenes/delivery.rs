@@ -12,8 +12,8 @@ use super::kit::{
 };
 use super::{ACCENT, HIGHLIGHT, LENA_BADGE, STATUS_EDGE, THREAD_BADGE, TYPING_NOTICE, WHITE};
 use crate::{
-    PAVEL_EMAIL, Scene, Timing, WIDE, dark_pixels, hold_server, once, pixels_of, resync, scene,
-    scene_shown, steps, window_size,
+    PAVEL_EMAIL, Scene, Timing, WIDE, dark_pixels, flood, hold_server, once, pixels_of, resync,
+    scene, scene_shown, steps, window_size,
 };
 
 /// What the server does on its own once given time, so a scene waits for what
@@ -547,8 +547,70 @@ pub(super) fn scenes() -> Vec<Scene> {
                 resync("pavel");
             },
         ),
+        // More than a page came in the chat while the stream was away, and the
+        // server says so: the log is asked for anew, and the root of the open
+        // thread is no longer in it. The core lets the thread go; the profile
+        // over it stays, as when the thread is closed by hand.
+        once(
+            steps(
+                steps(
+                    steps(
+                        scene(
+                            "54-thread-out-of-the-log",
+                            |ui| {
+                                ui.window().set_size(window_size(WIDE));
+                                actions(ui).invoke_sign_out();
+                                sign_in(ui, PAVEL_EMAIL);
+                                // Asked for at once: the core opens it as soon as
+                                // it is in.
+                                open_chat(ui, "general");
+                            },
+                            |ui| {
+                                let data = data(ui);
+                                expect(
+                                    data.get_active_conversation_id() == "general",
+                                    "not in #general",
+                                )?;
+                                expect(
+                                    data.get_side_panel() == SidePanel::None,
+                                    "the thread is still open though its root left the log",
+                                )?;
+                                expect(
+                                    data.get_thread_replies().row_count() == 0,
+                                    "the replies of the thread that was let go of are still shown",
+                                )?;
+                                expect(data.get_profile_open(), "the profile was closed with it")?;
+                                expect(
+                                    data.get_messages().row_count() == 30,
+                                    "the log is not the page that was asked for anew",
+                                )?;
+                                // What came last is in it: so it is the newest page, whatever came after.
+                                let newest = plain("Line 35 of what came meanwhile");
+                                expect(
+                                    data.get_messages().iter().any(|row| row.text == newest),
+                                    "the page that was asked for anew is not the newest one",
+                                )
+                            },
+                        ),
+                        |ui| open_thread(ui, "🎉"),
+                    ),
+                    |ui| show_profile(ui, "marina"),
+                ),
+                |_| {
+                    flood("general", 35);
+                    resync("pavel");
+                },
+            ),
+            WITHIN,
+            |ui| {
+                expect(
+                    data(ui).get_side_panel() == SidePanel::None,
+                    "the thread is still open",
+                )
+            },
+        ),
         scene(
-            "54-signed-out",
+            "55-signed-out",
             |ui| {
                 ui.window().set_size(window_size(WIDE));
                 actions(ui).invoke_sign_out();

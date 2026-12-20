@@ -650,6 +650,7 @@ impl Client {
             Change::ThreadPrepended(page) => {
                 self.thread_prepended(&ui, page.messages, page.has_older)
             }
+            Change::ThreadClosed => self.thread_closed(&ui),
             Change::Typing {
                 thread_root_id,
                 members,
@@ -927,6 +928,21 @@ impl Client {
         data.set_thread_has_older(has_older);
         data.set_thread_typing(SharedString::new());
         data.set_side_panel(SidePanel::Thread);
+    }
+
+    /// The core let go of the thread — its root is no longer in the log. What
+    /// was shown of it goes; the profile over it stays, as when the thread is
+    /// closed by hand.
+    fn thread_closed(&mut self, ui: &AppWindow) {
+        self.thread = None;
+        self.models.thread_replies.clear();
+        let data = get_app_data(ui);
+        data.set_thread_root(Message::default());
+        data.set_thread_has_older(false);
+        data.set_thread_typing(SharedString::new());
+        if data.get_side_panel() == SidePanel::Thread {
+            data.set_side_panel(SidePanel::None);
+        }
     }
 
     fn thread_changed(

@@ -224,6 +224,28 @@ async fn a_sign_in_again_after_a_sign_out_lands_where_the_first_one_did() {
 }
 
 #[tokio::test]
+async fn a_sign_in_asked_for_while_the_sign_out_is_on_its_way_is_made_once_the_member_is_out() {
+    let mut signed = signed_in().await;
+    // The sign-out is on its way meanwhile.
+    signed.app.hold(Held::SignOut);
+    signed.core.ask(Command::SignOut);
+    signed.core.ask(sign_in());
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    signed.app.release(Held::SignOut);
+    assert_eq!(signed.core.next().await, Change::SignedOut);
+    // In again, and in the chat that was asked for before that.
+    online(&mut signed.core).await;
+    signed
+        .core
+        .until(|change| {
+            matches!(change, Change::LogOpened(log) if log.conversation_id == WITH_LENA && !log.messages.is_empty())
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn nothing_of_the_workspace_is_done_before_the_member_is_signed_in() {
     let (server, _app) = spider_server::start_in_background(Config::default())
         .await

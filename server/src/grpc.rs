@@ -88,6 +88,8 @@ impl Auth for AuthApi {
         request: Request<SignOutRequest>,
     ) -> Result<Response<SignOutResponse>, Status> {
         let caller = caller(&request)?;
+        // Held before it is done: the session lives until the answer goes.
+        self.app.until_released(Held::SignOut).await;
         self.app.sign_out(&caller.access_token);
         Ok(Response::new(SignOutResponse {}))
     }

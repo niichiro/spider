@@ -142,6 +142,8 @@ pub enum Change {
         removed: Vec<String>,
     },
     ThreadPrepended(Box<Page>),
+    /// The core let go of the thread the UI shows: its root is no longer in the log.
+    ThreadClosed,
     /// Who is typing, as it stands now — not what changed.
     Typing {
         thread_root_id: Option<String>,

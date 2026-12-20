@@ -61,6 +61,7 @@ pub enum StartError {
 pub enum Held {
     Message,
     Workspaces,
+    SignOut,
 }
 
 pub struct State {

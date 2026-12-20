@@ -225,8 +225,8 @@ struct Engine<R: Remote, C: Cache> {
     generation: u64,
     /// How many times the UI moved elsewhere: a direct chat asked for is not opened over a later move.
     moves: u64,
-    /// Commands that came while the sign-in was on its way: done as the member is in, in the order they came.
-    before_the_session: Vec<Command>,
+    /// Commands that came while the session was being opened or closed: done once it is there, in the order they came.
+    waiting_for_the_session: Vec<Command>,
     on_its_way: OnItsWay,
 }
 
@@ -245,7 +245,7 @@ struct OnItsWay {
     replies_loading: Option<String>,
     /// The sign-in is with the server: commands that come meanwhile wait for it.
     signing_in: bool,
-    /// The sign-out is with the server: nothing more is asked of the session that ends.
+    /// The sign-out is with the server: what is asked of meanwhile waits until the member is out.
     signing_out: bool,
     /// The move the UI was on when a direct chat was asked for.
     direct: Option<u64>,
@@ -309,7 +309,7 @@ impl Engine<Api, Store> {
             requests: JoinSet::new(),
             generation: 0,
             moves: 0,
-            before_the_session: Vec::new(),
+            waiting_for_the_session: Vec::new(),
             on_its_way: OnItsWay::default(),
             options,
         })
@@ -579,7 +579,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         self.signed_in = Some(SignedIn { session, cache });
         self.on_signed_in(Some((access.me, access.workspace.name)), events, emit)?;
         // What came too early is done now, as the member is in.
-        for command in std::mem::take(&mut self.before_the_session) {
+        for command in std::mem::take(&mut self.waiting_for_the_session) {
             self.on_command(command, emit)?;
         }
         Ok(())
@@ -648,10 +648,15 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn signed_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        // What came while the member was leaving is done once they left.
+        let waiting = std::mem::take(&mut self.waiting_for_the_session);
         self.on_signed_out();
         self.view = View::default();
         emit(Change::SignedOut);
         self.look_for_server(emit);
+        for command in waiting {
+            self.on_command(command, emit)?;
+        }
         Ok(())
     }
 
@@ -660,7 +665,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         self.retry_at = None;
         self.token_refresh_at = None;
         self.session_changed();
-        self.before_the_session.clear();
+        self.waiting_for_the_session.clear();
         let Some(signed) = self.signed_in.take() else {
             return;
         };
@@ -902,7 +907,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 ..
             } => {
                 self.on_its_way.signing_in = false;
-                self.before_the_session.clear();
+                self.waiting_for_the_session.clear();
                 emit(Change::SignInFailed(self.sign_in_error(
                     failure,
                     &workspace_id,
@@ -977,15 +982,14 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn on_command(&mut self, command: Command, emit: Tell<'_>) -> Result<(), Error> {
-        if self.signed_in.is_none() && !matches!(command, Command::SignIn { .. }) {
-            // A command too early waits for the session and is not lost; with no sign-in on its way, there is nothing to wait for.
-            if self.on_its_way.signing_in {
-                self.before_the_session.push(command);
-            }
+        // While the session is being opened or closed, a command waits for it and is not lost.
+        let changing = self.on_its_way.signing_in || self.on_its_way.signing_out;
+        if changing && !matches!(command, Command::SignOut) {
+            self.waiting_for_the_session.push(command);
             return Ok(());
         }
-        // Nothing more is asked of the session the member is leaving.
-        if self.on_its_way.signing_out && !matches!(command, Command::SignOut) {
+        // Nothing of the workspace is asked of a client that is signed out.
+        if self.signed_in.is_none() && !matches!(command, Command::SignIn { .. }) {
             return Ok(());
         }
         match command {
@@ -1629,7 +1633,20 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             if std::mem::take(&mut self.on_its_way.typing_after_showing) {
                 self.show_typing(emit);
             }
-            // A thread open in it whose replies are not there is asked for now: its root came with the log.
+            // The root of the open thread went with what the page replaced: the thread is let go of, as when the UI closes it.
+            if let Some(root) = self
+                .view
+                .open
+                .as_ref()
+                .and_then(|open| open.thread_root_id.clone())
+                && self.cache().message(&root)?.is_none()
+            {
+                if let Some(place) = self.view.thread_closed() {
+                    self.tell_typing_now(place, false);
+                }
+                emit(Change::ThreadClosed);
+            }
+            // A thread still open whose replies are not there is asked for now: its root came with the log.
             if let Some(root) = self
                 .view
                 .open

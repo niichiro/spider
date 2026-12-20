@@ -312,6 +312,23 @@ pub fn resync(member: &str) {
     app.resync_required(member);
 }
 
+/// More than a page comes in the chat, one message after another from Lena.
+pub fn flood(channel: &str, lines: usize) {
+    let app = SERVER.get().expect("the server is up");
+    app.with_world(|world| {
+        for number in 1..=lines {
+            world
+                .answer(
+                    "lena",
+                    channel,
+                    "",
+                    format!("Line {number} of what came meanwhile"),
+                )
+                .expect("posted");
+        }
+    });
+}
+
 fn window_size(size: Point) -> WindowSize {
     WindowSize::Logical(LogicalSize::new(size.0, size.1))
 }

@@ -1,4 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
 
 // A vertical ScrollView that keeps its end in view while new content arrives,
 // until the user scrolls away from it.
@@ -14,13 +15,16 @@ export component StickyScroll inherits Rectangle {
     callback load-older();
     // Asked for it, and nothing came yet.
     out property <bool> asking: false;
+    // What is said over the content while it is on its way; nothing while empty.
+    in property <string> loading-text: "";
     // How close to the top asks for it.
     private property <length> top-within: 160px;
 
     // The host sets it as it puts older content on top: the view keeps what is
     // on screen where it is, and clears it once the content grew.
     in-out property <bool> anchoring: false;
-    // The height of the content as it was last looked at.
+    // The height of the content before it last changed — from before the page
+    // while one is coming.
     private property <length> seen-height;
 
     clip: true;
@@ -48,24 +52,45 @@ export component StickyScroll inherits Rectangle {
         content-width: self.visible-width;
 
         changed content-height => {
-            if (root.anchoring) {
-                // What was on screen stays there: the older content went in above it.
-                scroll.content-y = scroll.content-y + scroll.content-height - root.seen-height;
+            // The page came as the content grew. The list reports the rows it
+            // had a moment before the rows that came, so the height from before
+            // the page is kept until it grew.
+            if (root.anchoring && scroll.content-height > root.seen-height) {
+                // What was on screen stays there: the older content went in above it,
+                // so the view is as much further down.
+                scroll.content-y = scroll.content-y - (scroll.content-height - root.seen-height);
                 root.anchoring = false;
                 root.asking = false;
             }
-            root.seen-height = scroll.content-height;
+            if (!root.anchoring) { root.seen-height = scroll.content-height; }
             if (root.follow-tail) { root.scroll-to-end(); }
         }
         changed height => {
             if (root.follow-tail) { root.scroll-to-end(); }
         }
-        scrolled => {
-            root.follow-tail = scroll.content-y >= min(0px, scroll.height - scroll.content-height) - root.tail-slack;
-            root.reach-top();
+        // Where the view stands is looked at whenever it moved, by whatever moved
+        // it. `scrolled` is no place for it: it comes as the wheel is turned,
+        // before the view went on, and not at all for the scrollbar.
+        changed content-y => {
+            root.follow-tail = scroll.content-y <= min(0px, scroll.height - scroll.content-height) + root.tail-slack;
+            // At the top while the end is followed, the list is no taller than the
+            // screen yet: that is not the member coming to its top.
+            if (!root.follow-tail) { root.reach-top(); }
         }
 
         @children
+    }
+
+    // Over the content, not in it: no row moves when the line comes or goes.
+    if root.asking && root.loading-text != "": Text {
+        x: 0px;
+        y: 4px;
+        width: parent.width;
+        text: root.loading-text;
+        color: Theme.text-secondary;
+        font-size: Theme.font-small;
+        horizontal-alignment: center;
+        accessible-role: none;
     }
 
     // A request nothing came of is forgotten, so that asking is possible again.

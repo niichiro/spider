@@ -330,6 +330,24 @@ pub fn flood(channel: &str, lines: usize) {
     });
 }
 
+/// More than a page of replies comes in the thread hanging on `root`, one reply
+/// after another from Lena.
+pub fn flood_replies(channel: &str, root: &str, lines: usize) {
+    let app = SERVER.get().expect("the server is up");
+    app.with_world(|world| {
+        for number in 1..=lines {
+            world
+                .answer(
+                    "lena",
+                    channel,
+                    root,
+                    format!("Reply {number} of what came meanwhile"),
+                )
+                .expect("posted");
+        }
+    });
+}
+
 /// Taken out of the chat behind the client's back: what they send there is not taken.
 pub fn take_out_of(chat: &str, member: &str) {
     let app = SERVER.get().expect("the server is up");
@@ -340,12 +358,15 @@ pub fn take_out_of(chat: &str, member: &str) {
     });
 }
 
-/// Back in the chat behind the client's back: what they send there is taken again.
+/// Back in the chat behind the client's back: what they send there is taken
+/// again. Being in it already, they are not put in twice.
 pub fn put_back_in(chat: &str, member: &str) {
     let app = SERVER.get().expect("the server is up");
     app.with_world(|world| {
         for chat in world.conversations.iter_mut().filter(|one| one.id == chat) {
-            chat.member_ids.push(member.to_owned());
+            if !chat.member_ids.iter().any(|one| one == member) {
+                chat.member_ids.push(member.to_owned());
+            }
         }
     });
 }

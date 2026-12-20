@@ -632,17 +632,19 @@ area := TouchArea {
 
 ---
 
-## Практика: журнал сообщений — следование за концом, подгрузка и якорение (1.19.1, femtovg; `client/ui/components/sticky-scroll.slint`)
+## Практика: список сообщений — следование за концом, подгрузка и якорение (1.19.1, femtovg; `client/ui/components/sticky-scroll.slint`)
 
-Обёртка над `ScrollView` (`StickyScroll inherits Rectangle`, `@children` внутри `ScrollView`) для журнала чата:
+Обёртка над `ScrollView` (`StickyScroll inherits Rectangle`, `@children` внутри `ScrollView`) для чата и ответов треда. `content-y` отсчитывается от верха: 0 у верха, при прокрутке вниз уменьшается, на конце равен `min(0px, height − content-height)`.
 
-- **Следование за концом** — `in-out property <bool> follow-tail: true;`. В `scrolled` оно пересчитывается: `content-y >= min(0px, height - content-height) - tail-slack`. `changed content-height` и `changed height` при `follow-tail` вызывают `scroll-to-end()` (`content-y = min(0px, height - content-height)`). Публичная `resume-following()` ставит `follow-tail = true` и прокручивает вниз — её зовут при открытии другого чата.
-- **«Виден конец» для хоста.** `follow-tail` — свойство обёртки, поэтому хост (чат, тред) держит `private property <bool> end-on-screen: log.follow-tail;` и `changed end-on-screen => { Actions.set-reading(…, root.end-on-screen); }`: «читать, пока виден конец» решается в UI.
-- **Подгрузка старых.** В `scrolled`: `content-y > -top-within` и есть `has-older` и не `asking` → `asking = true; load-older();`. `asking` снимается, когда контент вырос (`changed content-height` при `anchoring`), а `Timer { interval: 3s; running: root.asking; }` снимает его, если ответа нет, — иначе запрос у верха застрянет навсегда.
-- **Якорение при вставке страницы сверху.** Хост ставит `anchoring = true`; `changed content-height` сдвигает `content-y` на прирост высоты (`content-y += content-height - seen-height`, где `seen-height` — высота при прошлом изменении) и сбрасывает `anchoring`. Без сдвига видимое уезжает вниз вместе с добавленными строками.
+- **Следование за концом** — `in-out property <bool> follow-tail: true;`. Где стоит вид, смотрится в `changed content-y`, чем бы его ни двинули: `follow-tail = content-y <= min(0px, height - content-height) + tail-slack`. Не в `scrolled`: тот приходит в момент события, до хода вида (ход колеса — анимация 180 мс, `flickable.rs:1515-1519`), и не приходит вовсе от ползунка (`widgets/fluent/scrollview.slint:94-109`). `changed content-height` и `changed height` при `follow-tail` вызывают `scroll-to-end()` (`content-y = min(0px, height - content-height)`). Публичная `resume-following()` ставит `follow-tail = true` и прокручивает вниз — её зовут при открытии другого чата.
+- **«Виден конец» для хоста.** `follow-tail` — свойство обёртки, поэтому хост (чат, тред) держит `private property <bool> end-on-screen: chat.follow-tail;` и `changed end-on-screen => { Actions.set-reading(…, root.end-on-screen); }`: «читать, пока виден конец» решается в UI.
+- **Подгрузка старших.** В `changed content-y`, только когда `follow-tail` ложь: `content-y > -top-within`, есть `has-older` и не `asking` → `asking = true; load-older();`. Следя за концом, вид оказывается у верха, только пока список короче экрана; спроси он там — чат просил бы старшую страницу при каждом открытии. `asking` снимается, когда страница встала, а `Timer { interval: 3s; running: root.asking; }` снимает его, если ответа нет, — иначе запрос у верха застрянет навсегда.
+- **Якорение при вставке страницы сверху.** Хост ставит `anchoring = true`, прежде чем применить операции строк. `changed content-height` при `anchoring`, когда содержимое выросло, сдвигает `content-y - (content-height - seen-height)` — минус: старшее встало над экраном, вид уходит вниз, — и сбрасывает `anchoring`. `seen-height` (высота «до») не перезаписывается, пока `anchoring`: первая строка складывается под пришедшую страницу, и `changed content-height` приходит сперва с уменьшением на несколько пикселей, затем с ростом (922 → 918 → 1848 в прогоне сцены 62). Со знаком `+=` и одноразовым флагом вид уезжал к началу загруженного. То, что было на экране, остаётся на месте, кроме первой строки, которая складывается.
+- **Надпись загрузки** («Loading earlier messages…») — `Text` поверх списка, вне содержимого: в содержимом она сдвигала строки на свою высоту, приходя и уходя.
 - `changed` вешается только на свойство того же элемента, поэтому отслеживается собственный `anchoring` обёртки, а хост связывает его двусторонне с глобалом (`anchoring <=> AppData.anchoring`).
+- Обработчики `changed` выполняются в `WindowInner::ensure_tree_instantiated` (`window.rs:861-881`) — после создания экземпляров `for` и `if`, перед отрисовкой и перед вводом, в цикле до десяти оборотов, пока что-то меняется.
 
-Проверка: на 2026-12-12 сцены скриншотов это не покрывают (нет сцены с «Earlier messages») — проверено компиляцией и прогонами сцен с журналом короче окна.
+Проверка: сцены скриншотов 60–64 (`client/examples/screenshots/scenes/scroll.rs`) — чтение выше конца, возврат по плашке, старшая страница в чате и в треде, размер окна.
 
 ---
 

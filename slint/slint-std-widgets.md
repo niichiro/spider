@@ -560,6 +560,12 @@ list.ensure-row-visible(42, ScrollBehavior.instant);
 
 Источник: docs/astro/src/content/docs/reference/std-widgets/views/listview.mdx — https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/listview.md
 
+### Устройство в 1.19.1 (по исходникам)
+
+- Виртуализация с якорем (`i-slint-core-1.19.1/model/repeater.rs`): строки держат свои экземпляры в окне от `layout_state.offset`; вставка целиком до видимого диапазона лишь сдвигает offset (`row_added`, строки 682–691), так что видимые строки не съезжают, — якорение страницами встало бы само.
+- Синтаксис (`i-slint-compiler-1.19.1/object_tree.rs`): внутри элемента типа `ListView` допустим только один `for`, а `@children`, `if` и `Timer` — ошибка компиляции (строки 1839–1860); `for` виртуализируется, только если базовый тип родителя назван ровно «ListView» (строки 2124–2126), поэтому обёртка над `ListView` с `@children` не собирается.
+- В spider не применяется: при сотнях сообщений в чате, коротких тредах и 150–200 раскрытых участниках хватает `ScrollView` (решение пользователя 2026-12-20).
+
 ## ScrollView
 
 Показ контента больше видимой области с прокруткой; в отличие от `Flickable` (см. [slint-builtins](slint-builtins.md)) имеет скроллбары. Прокручиваем, если `content-width`/`content-height` больше видимой области. Если содержит layout, их дефолт — минимальный размер layout.
@@ -595,6 +601,12 @@ export component Example inherits Window {
 | `horizontal-scrollbar-policy` | `enum ScrollBarPolicy` | `as-needed` | Видимость горизонтального скроллбара |
 
 Callback: `scrolled()` — `content-x`/`content-y` изменены пользователем (dragging, scrolling).
+
+Подробнее (1.19.1, стиль fluent, `widgets/fluent/scrollview.slint`):
+
+- `scrolled <=> flickable.flicked`. Перетаскивание ползунка даёт `moved` у `ScrollBar`, но не `flicked` (строки 94–109); колесо над ползунком меняет его `value` тоже без `flicked`.
+- `flicked` приходит в момент события, до хода вида; ход колеса — анимация 180 мс (`i-slint-core-1.19.1/items/flickable.rs:1515-1519`). Поэтому «где стоит вид» смотрят в `changed content-y` — см. [slint-builtins](slint-builtins.md), «Практика: список сообщений».
+- Вертикальный ползунок шириной 14px лежит поверх правого края `Flickable` (`x: flickable.width + flickable.x - self.width`) и места под контент не отнимает; `visible-height <=> flickable.height`.
 
 Источник: docs/astro/src/content/docs/reference/std-widgets/views/scrollview.mdx — https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/scrollview.md
 

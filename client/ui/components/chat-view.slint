@@ -190,20 +190,13 @@ export component ChatView inherits Rectangle {
                 chat := StickyScroll {
                     anchoring <=> AppData.anchoring;
                     has-older: AppData.has-older;
+                    loading-text: "Loading earlier messages…";
                     load-older => { Actions.load-older(); }
 
                     VerticalLayout {
                         padding-top: 4px;
                         padding-bottom: 6px;
                         spacing: 0px;
-
-                        if chat.asking: Text {
-                            text: "Loading earlier messages…";
-                            color: Theme.text-secondary;
-                            font-size: Theme.font-small;
-                            horizontal-alignment: center;
-                            accessible-role: none;
-                        }
 
                         if AppData.active-conversation-id == "": VerticalLayout {
                             padding-left: 24px;

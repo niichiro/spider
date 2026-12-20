@@ -1,6 +1,7 @@
 mod composer;
 mod delivery;
 mod kit;
+mod scroll;
 mod tour;
 
 use crate::{Point, Region, Scene};
@@ -88,9 +89,32 @@ pub(super) const THREAD_BADGE: Region = (496, 348, 98, 20);
 /// The badge of the direct chat with Lena, the first of the list.
 pub(super) const LENA_BADGE: Region = (198, 316, 22, 17);
 
+// In the WIDE window while a chat is open on its own, with more in it than the
+// screen shows.
+/// The middle of the chat: the wheel over it moves the chat.
+pub(super) const CHAT_MIDDLE: Point = (600.0, 400.0);
+/// The chat under its first row and the line of what is being loaded: the row
+/// itself may fold into the page that comes before it.
+pub(super) const CHAT_UNDER_TOP: Region = (300, 160, 590, 516);
+/// The "New messages" chip, bottom right of the chat, clear of the column the
+/// status of my own messages is in. The thread panel has no such chip.
+pub(super) const JUMP_CHIP: Region = (1118, 634, 114, 30);
+pub(super) const JUMP_CHIP_MID: Point = (1190.0, 649.0);
+
+// In the WIDE window while a thread is open on its own.
+/// The replies of the thread, clear of the chip, of the time labels and of the
+/// scrollbar.
+pub(super) const THREAD_LIST: Region = (930, 60, 190, 616);
+/// The replies under the root message, its band and the first of them, which
+/// may fold into the page that comes before it.
+pub(super) const THREAD_LIST_UNDER_TOP: Region = (930, 330, 190, 346);
+/// The middle of the replies: the wheel over it moves the thread.
+pub(super) const THREAD_MIDDLE: Point = (1080.0, 300.0);
+
 pub fn all() -> Vec<Scene> {
     let mut scenes = tour::scenes();
     scenes.extend(composer::scenes());
     scenes.extend(delivery::scenes());
+    scenes.extend(scroll::scenes());
     scenes
 }

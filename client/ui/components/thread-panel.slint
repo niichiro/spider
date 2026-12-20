@@ -50,19 +50,12 @@ export component ThreadPanel inherits SidePanel {
             vertical-stretch: 1;
             anchoring <=> AppData.thread-anchoring;
             has-older: AppData.thread-has-older;
+            loading-text: "Loading earlier replies…";
             load-older => { Actions.load-older-replies(); }
 
             VerticalLayout {
                 padding-bottom: 6px;
                 spacing: 0px;
-
-                if thread.asking: Text {
-                    text: "Loading earlier replies…";
-                    color: Theme.text-secondary;
-                    font-size: Theme.font-small;
-                    horizontal-alignment: center;
-                    accessible-role: none;
-                }
 
                 MessageItem {
                     message: AppData.thread-root;

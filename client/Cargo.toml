@@ -23,6 +23,8 @@ slint = { version = "1.19.1", default-features = false, features = [
     "accessibility",
     "compat-1-2",
 ] }
+# The receiving end of the channel the core speaks through.
+tokio = { workspace = true, features = ["sync"] }
 # Derives `Display` and `Error` for the library's typed errors.
 thiserror = { workspace = true }
 

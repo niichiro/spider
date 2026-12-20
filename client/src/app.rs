@@ -11,6 +11,7 @@ use std::{
     cell::RefCell,
     rc::{Rc, Weak},
 };
+use tokio::sync::mpsc::UnboundedReceiver;
 
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
@@ -19,6 +20,8 @@ use std::time::Instant;
 pub enum StartError {
     #[error("the window could not be made: {0}")]
     Window(slint::PlatformError),
+    #[error("the event loop would take no task that shows what the core says: {0}")]
+    EventLoop(slint::EventLoopError),
     #[error(transparent)]
     Core(#[from] spider_core::Error),
 }
@@ -29,23 +32,17 @@ impl From<slint::PlatformError> for StartError {
     }
 }
 
-thread_local! {
-    static CLIENT: RefCell<Weak<RefCell<Client>>> = const { RefCell::new(Weak::new()) };
-}
-
-/// The core's end of the channel to the UI: called on the thread of the core.
-fn queue_change(change: Change) {
-    let _ = slint::invoke_from_event_loop(move || apply_change(change));
-}
-
-/// The UI's end of the channel: called on the thread of the UI.
-fn apply_change(change: Change) {
-    let Some(client) = CLIENT.with(|held| held.borrow().upgrade()) else {
-        return;
-    };
-    client.borrow_mut().on_change(change);
-    #[cfg(feature = "test-hooks")]
-    LAST_CHANGE_AT.with(|last| last.set(Some(Instant::now())));
+/// The UI's end of the channel: one change wakes the event loop once, and an empty channel
+/// costs nothing. Ends when the core does (the channel closes) or when the window is gone.
+async fn show_changes(client: Weak<RefCell<Client>>, mut changes: UnboundedReceiver<Change>) {
+    while let Some(change) = changes.recv().await {
+        let Some(client) = client.upgrade() else {
+            return;
+        };
+        client.borrow_mut().apply_change(change);
+        #[cfg(feature = "test-hooks")]
+        LAST_CHANGE_AT.with(|last| last.set(Some(Instant::now())));
+    }
 }
 
 /// Handed to the globals once, then told of row by row.
@@ -78,7 +75,7 @@ pub fn build(mut options: Options) -> Result<AppWindow, StartError> {
     let ui = AppWindow::new()?;
     // The core sets mentions in the color of the theme.
     options.mention_color = rgb(ui.global::<Theme>().get_accent());
-    let core = start(options, queue_change)?;
+    let (core, changes) = start(options)?;
     let client = Rc::new(RefCell::new(Client {
         window: ui.as_weak(),
         core,
@@ -87,7 +84,6 @@ pub fn build(mut options: Options) -> Result<AppWindow, StartError> {
         thread_root_id: None,
         mention_candidates: Vec::new(),
     }));
-    CLIENT.with(|held| *held.borrow_mut() = Rc::downgrade(&client));
 
     let data = ui.global::<AppData>();
     {
@@ -237,6 +233,9 @@ pub fn build(mut options: Options) -> Result<AppWindow, StartError> {
         }
     });
 
+    slint::spawn_local(show_changes(Rc::downgrade(&client), changes))
+        .map_err(StartError::EventLoop)?;
+
     Ok(ui)
 }
 
@@ -271,10 +270,6 @@ fn rows_of<T: Clone + 'static>(rows: Vec<impl Into<T>>) -> Vec<T> {
     rows.into_iter().map(Into::into).collect()
 }
 
-fn get_app_data(ui: &AppWindow) -> AppData<'_> {
-    ui.global::<AppData>()
-}
-
 impl Client {
     /// The window is alive while one of its callbacks runs and while a change is applied.
     fn ui(&self) -> AppWindow {
@@ -289,7 +284,7 @@ impl Client {
 
     fn sign_in(&mut self, email: &str, workspace_id: &str, password: &str) {
         let ui = self.ui();
-        let data = get_app_data(&ui);
+        let data = ui.global::<AppData>();
         data.set_signing_in(true);
         data.set_sign_in_error(SharedString::new());
         self.ask(Command::SignIn {
@@ -303,7 +298,7 @@ impl Client {
     /// beside it gives way, and so does the profile over it.
     fn open_conversation(&mut self, conversation_id: &str) {
         if self.thread_root_id.is_some() {
-            get_app_data(&self.ui()).set_profile_open(false);
+            self.ui().global::<AppData>().set_profile_open(false);
         }
         self.ask(Command::OpenConversation {
             id: conversation_id.to_owned(),
@@ -332,7 +327,9 @@ impl Client {
 
     fn set_typing(&mut self, conversation_id: &str, thread_root_id: &str, typing: bool) {
         if conversation_id
-            != get_app_data(&self.ui())
+            != self
+                .ui()
+                .global::<AppData>()
                 .get_active_conversation_id()
                 .as_str()
         {
@@ -360,11 +357,11 @@ impl Client {
 
     fn close_side_panel(&mut self) {
         let ui = self.ui();
-        if get_app_data(&ui).get_side_panel() == SidePanel::Thread {
+        if ui.global::<AppData>().get_side_panel() == SidePanel::Thread {
             // The core is done with the thread; it says so, and what was shown of it goes.
             self.ask(Command::HideThread);
         }
-        get_app_data(&ui).set_side_panel(SidePanel::None);
+        ui.global::<AppData>().set_side_panel(SidePanel::None);
     }
 
     /// The member as the list of members shows them.
@@ -379,7 +376,7 @@ impl Client {
             return;
         };
         let ui = self.ui();
-        let data = get_app_data(&ui);
+        let data = ui.global::<AppData>();
         data.set_profile_member(member);
         data.set_profile_open(true);
     }
@@ -396,9 +393,9 @@ impl Client {
         ModelRc::from(Rc::new(VecModel::from(rows)))
     }
 
-    pub(super) fn on_change(&mut self, change: Change) {
+    fn apply_change(&mut self, change: Change) {
         let ui = self.ui();
-        let data = get_app_data(&ui);
+        let data = ui.global::<AppData>();
         match change {
             Change::Connectivity(status) => {
                 data.set_connectivity_status(Self::connectivity_status(status))
@@ -492,7 +489,7 @@ impl Client {
         self.models.messages.clear();
         self.models.thread_replies.clear();
 
-        let data = get_app_data(ui);
+        let data = ui.global::<AppData>();
         data.set_side_panel(SidePanel::None);
         data.set_profile_open(false);
         data.set_active_conversation_id(SharedString::new());
@@ -521,7 +518,7 @@ impl Client {
             self.models.messages.clear();
         }
         shown(&self.models.messages, ops);
-        get_app_data(ui).set_has_older(has_older);
+        ui.global::<AppData>().set_has_older(has_older);
         if same_chat {
             return;
         }
@@ -529,7 +526,7 @@ impl Client {
         self.thread_root_id = None;
         self.models.thread_replies.clear();
 
-        let data = get_app_data(ui);
+        let data = ui.global::<AppData>();
         data.set_thread_root(Message::default());
         data.set_thread_has_older(false);
         data.set_typing(SharedString::new());
@@ -545,7 +542,7 @@ impl Client {
         self.chat_id = None;
         self.models.messages.clear();
         self.thread_closed(ui);
-        let data = get_app_data(ui);
+        let data = ui.global::<AppData>();
         data.set_has_older(false);
         data.set_typing(SharedString::new());
         data.set_active_conversation_id(SharedString::new());
@@ -568,7 +565,7 @@ impl Client {
             self.models.thread_replies.clear();
         }
         shown(&self.models.thread_replies, ops);
-        let data = get_app_data(ui);
+        let data = ui.global::<AppData>();
         data.set_thread_root(root.into());
         data.set_thread_has_older(has_older);
         if same_thread {
@@ -583,7 +580,7 @@ impl Client {
     fn thread_closed(&mut self, ui: &AppWindow) {
         self.thread_root_id = None;
         self.models.thread_replies.clear();
-        let data = get_app_data(ui);
+        let data = ui.global::<AppData>();
         data.set_thread_root(Message::default());
         data.set_thread_has_older(false);
         data.set_thread_typing(SharedString::new());

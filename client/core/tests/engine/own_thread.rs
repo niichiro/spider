@@ -1,7 +1,7 @@
 use super::support::{WHILE, heed, sign_in};
 use spider_core::{Change, ConnectivityStatus, Options, start};
 use spider_server::Config;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui() {
@@ -9,17 +9,11 @@ async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui()
         .await
         .expect("the server starts");
     let data = tempfile::tempdir().expect("a folder of its own");
-    let (told, mut changes) = mpsc::unbounded_channel::<Change>();
-    let core = start(
-        Options {
-            server: format!("http://{server}"),
-            data_dir: data.path().to_path_buf(),
-            ..Options::default()
-        },
-        move |change| {
-            let _ = told.send(change);
-        },
-    )
+    let (core, mut changes) = start(Options {
+        server: format!("http://{server}"),
+        data_dir: data.path().to_path_buf(),
+        ..Options::default()
+    })
     .expect("the core starts");
     let change = heed(&mut changes, |change| {
         matches!(change, Change::Connectivity(ConnectivityStatus::Online))
@@ -44,17 +38,11 @@ async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui()
 #[tokio::test]
 async fn a_core_that_cannot_go_on_tells_the_ui_so_and_nothing_more() {
     let data = tempfile::tempdir().expect("a folder of its own");
-    let (told, mut changes) = mpsc::unbounded_channel::<Change>();
-    let _core = start(
-        Options {
-            server: "not an address".into(),
-            data_dir: data.path().to_path_buf(),
-            ..Options::default()
-        },
-        move |change| {
-            let _ = told.send(change);
-        },
-    )
+    let (_core, mut changes) = start(Options {
+        server: "not an address".into(),
+        data_dir: data.path().to_path_buf(),
+        ..Options::default()
+    })
     .expect("the core starts");
     let change = heed(&mut changes, |_| true).await;
     assert!(

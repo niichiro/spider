@@ -384,7 +384,7 @@ enum FromStream {
     Ended(Option<Failure>),
 }
 
-async fn pump<R: Remote>(
+async fn read_event_stream<R: Remote>(
     remote: Arc<R>,
     token: String,
     after_server_sequence_id: u64,
@@ -441,7 +441,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let after_server_sequence_id = self.cache().account()?.server_sequence_id;
         let (sent, received) = mpsc::unbounded_channel();
         // What the stream before would have brought is not waited for.
-        let task = tokio::spawn(pump(
+        let task = tokio::spawn(read_event_stream(
             self.remote.clone(),
             token,
             after_server_sequence_id,

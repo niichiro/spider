@@ -494,7 +494,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             Some(Reason::Unauthenticated)
         );
         if refused {
-            self.renew(|renewal| renewal.stream = true);
+            self.renew().stream = true;
             return Ok(());
         }
         let (again, changes) = self.link.went_offline();
@@ -514,7 +514,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         if self.token_refresh_at.is_some_and(|at| at <= now) {
             self.token_refresh_at = None;
-            self.renew(|renewal| renewal.planned = true);
+            self.renew().planned = true;
         }
         if self.retry_at.is_some_and(|at| at <= now) {
             self.retry_at = None;
@@ -819,9 +819,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     /// One renewal at a time: what needs it is noted on the one on its way, or starts one.
-    fn renew(&mut self, note: impl FnOnce(&mut Renewal)) {
+    fn renew(&mut self) -> &mut Renewal {
         if self.with_server.renewal.is_none() {
-            self.with_server.renewal = Some(Renewal::default());
             let refresh_token = self
                 .account
                 .held()
@@ -829,9 +828,9 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 .unwrap_or_default();
             self.call(Request::Refresh { refresh_token }, false);
         }
-        if let Some(renewal) = self.with_server.renewal.as_mut() {
-            note(renewal);
-        }
+        self.with_server
+            .renewal
+            .get_or_insert_with(Renewal::default)
     }
 
     fn session_renewed(
@@ -905,7 +904,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         // The token is being renewed: the call goes with the new one.
         if request.signed() && self.with_server.renewal.is_some() {
-            self.renew(|renewal| renewal.waiting.push((request, again)));
+            self.renew().waiting.push((request, again));
             return;
         }
         let remote = self.remote.clone();
@@ -952,7 +951,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         );
         // The session of a member that is leaving is not renewed: it ends with them.
         if refused && !self.account.is_leaving() {
-            self.renew(|renewal| renewal.waiting.push((request, false)));
+            self.renew().waiting.push((request, false));
             return Ok(());
         }
         let settled = match result {

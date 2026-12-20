@@ -413,40 +413,33 @@ impl Screen {
     /// chats may show differently now.
     fn conversations_told(&mut self, touched: impl Fn(&Conversation) -> bool) -> Vec<Change> {
         let view = Presenter::looking(&self.me, &self.members, self.mention_color);
-        let listed = |kept: fn(&Conversation) -> bool| -> Vec<&Conversation> {
-            self.conversations
-                .iter()
-                .filter(|conversation| kept(conversation))
-                .collect()
-        };
-        let mut changes = Vec::new();
-        let mut show = |rows: &mut Rows<Conversation>,
-                        listed: Vec<&Conversation>,
-                        change: fn(Vec<RowOp<ConversationRow>>) -> Change| {
-            let ops = rows.show(
+        let show = |rows: &mut Rows<Conversation>, listed: &[&Conversation]| {
+            rows.show(
                 listed.iter().copied(),
                 |conversation| touched(conversation),
                 |at| view.conversation(listed[at]),
-            );
-            if !ops.is_empty() {
-                changes.push(change(ops));
-            }
+            )
         };
-        show(
-            &mut self.channels,
-            listed(|conversation| conversation.kind == ConversationKind::Channel),
-            Change::Channels,
-        );
-        show(
-            &mut self.directs,
-            listed(|conversation| conversation.kind == ConversationKind::Direct),
-            Change::Directs,
-        );
-        show(
-            &mut self.favorites,
-            listed(|conversation| conversation.favorite),
-            Change::Favorites,
-        );
+        let of_kind = |kind: ConversationKind| -> Vec<&Conversation> {
+            self.conversations
+                .iter()
+                .filter(|conversation| conversation.kind == kind)
+                .collect()
+        };
+        let channels = of_kind(ConversationKind::Channel);
+        let directs = of_kind(ConversationKind::Direct);
+        let favorites: Vec<&Conversation> = self
+            .conversations
+            .iter()
+            .filter(|conversation| conversation.favorite)
+            .collect();
+        let mut changes = Vec::new();
+        let ops = show(&mut self.channels, &channels);
+        changes.extend((!ops.is_empty()).then_some(Change::Channels(ops)));
+        let ops = show(&mut self.directs, &directs);
+        changes.extend((!ops.is_empty()).then_some(Change::Directs(ops)));
+        let ops = show(&mut self.favorites, &favorites);
+        changes.extend((!ops.is_empty()).then_some(Change::Favorites(ops)));
         changes
     }
 

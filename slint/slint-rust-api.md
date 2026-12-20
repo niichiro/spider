@@ -491,6 +491,8 @@ tokio::task::block_in_place(slint::run_event_loop).unwrap();
 ```
 Futures из `smol` всегда отдают работу отдельным I/O-потокам и совместимы напрямую.
 
+**Практика Spider (2026-12-20):** рантайм tokio — один на приложение и живёт в корне. `main` делает `tokio::runtime::Runtime::new()` (multi-thread: воркеры крутят задачи сами, без `block_on`) и передаёт `runtime.handle()` ядру, ядро — `runtime.spawn(..)`. Главный поток остаётся за циклом событий Slint: `#[tokio::main]` и `block_in_place` не нужны. Библиотечный код рантайтов не строит, а берёт `Handle`. `current_thread`-рантайм здесь не годится — его некому крутить, пока главный поток в Slint.
+
 Источник: api/rs/slint/lib.rs, internal/core/api.rs. rustdoc: https://docs.slint.dev/latest/docs/rust/slint/
 
 # Ошибки: PlatformError и EventLoopError

@@ -1,15 +1,14 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::Path,
-    thread::{self, JoinHandle},
     time::Duration,
 };
 
 use spider_core::{
-    Change, Command, ConnectivityStatus, ConversationRow, MemberRow, MessageRow, Options, Password,
-    RowOp,
+    Change, Command, ConnectivityStatus, ConversationRow, Core, MemberRow, MessageRow, Options,
+    Password, RowOp,
     model::{Delivery, SignInError},
-    run,
+    start,
 };
 use spider_harness::Holds;
 pub(super) use spider_harness::still_open;
@@ -21,6 +20,7 @@ use spider_server::{App, Config};
 use tokio::{
     io::copy_bidirectional,
     net::{TcpListener, TcpStream},
+    runtime::Handle,
     sync::{mpsc, watch},
     task::JoinSet,
     time::{Instant, timeout, timeout_at},
@@ -243,9 +243,10 @@ fn put<T: Clone>(rows: &mut Vec<T>, ops: &[RowOp<T>], id: fn(&T) -> &str) -> Vec
     went
 }
 
-// On a thread and a runtime of its own — the way `spider_core::start` runs it.
+// Started the way the UI starts it: `spider_core::start` on the runtime of the test.
 pub(super) struct Running {
-    pub(super) commands: mpsc::UnboundedSender<Command>,
+    /// What the UI holds of the core: while it is held, the core runs.
+    core: Box<dyn Core>,
     changes: mpsc::UnboundedReceiver<Change>,
     pub(super) on_screen: OnScreen,
     /// Of the change taken last: the rows it took out of the chat or the thread.
@@ -254,47 +255,29 @@ pub(super) struct Running {
     relabelled: bool,
     /// A change looked at ahead of its turn — shown already — to be given next.
     ahead: Option<Change>,
-    running: JoinHandle<()>,
 }
 
 impl Running {
     pub(super) async fn at(server: SocketAddr, data: &Path) -> Self {
         logging();
-        let (commands, asked) = mpsc::unbounded_channel();
-        let (sent, changes) = mpsc::unbounded_channel();
         let options = Options {
             server: format!("http://{server}"),
             data_dir: data.to_path_buf(),
             ..Options::default()
         };
-        let tell = move |change| {
-            let _ = sent.send(change);
-        };
-        let running = thread::Builder::new()
-            .name("spider-core".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("a runtime for the core");
-                runtime
-                    .block_on(run(options, asked, &tell))
-                    .expect("the core runs on");
-            })
-            .expect("the thread of the core starts");
+        let (core, changes) = start(&Handle::current(), options);
         Self {
-            commands,
+            core,
             changes,
             on_screen: OnScreen::default(),
             went: Vec::new(),
             relabelled: false,
             ahead: None,
-            running,
         }
     }
 
     pub(super) fn ask(&self, command: Command) {
-        self.commands.send(command).expect("the core listens");
+        self.core.ask(command);
     }
 
     /// The next change as the UI would have it; the wait has no end of its own.
@@ -356,17 +339,16 @@ impl Running {
         }
     }
 
-    pub(super) async fn stop(self) {
-        let Self {
-            commands, running, ..
-        } = self;
-        drop(commands);
-        let ended = tokio::task::spawn_blocking(move || running.join());
-        timeout(WHILE, ended)
-            .await
-            .expect("the core ends")
-            .expect("the thread of the core is joined")
-            .expect("the core ends well");
+    /// The UI letting go of the core ends it: what was told before is still there to be
+    /// taken, and then the channel closes, and the core said nothing of failing.
+    pub(super) async fn stop(mut self) {
+        drop(self.core);
+        let ended = async {
+            while let Some(change) = self.changes.recv().await {
+                assert!(!matches!(change, Change::CoreFailed(_)), "{change:?}");
+            }
+        };
+        timeout(WHILE, ended).await.expect("the core ends");
     }
 }
 

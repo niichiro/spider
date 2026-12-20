@@ -12,7 +12,9 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    spider::run(options()?).context("Spider could not start")
+    // The one runtime of the application: the core runs on it, the UI keeps this thread.
+    let runtime = tokio::runtime::Runtime::new().context("the runtime could not be made")?;
+    spider::run(options()?, runtime.handle()).context("Spider could not start")
 }
 
 /// `--server http://…` and `--data-dir <folder>`, each also with `=`.

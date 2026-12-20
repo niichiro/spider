@@ -11,6 +11,4 @@ pub enum Error {
     Schema(#[source] AdapterError),
     #[error("{0} is no server address")]
     Server(String, #[source] AdapterError),
-    #[error("the core could not be started: {0}")]
-    Spawn(#[source] std::io::Error),
 }

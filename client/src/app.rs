@@ -11,6 +11,7 @@ use std::{
     cell::RefCell,
     rc::{Rc, Weak},
 };
+use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 #[cfg(feature = "test-hooks")]
@@ -22,8 +23,6 @@ pub enum StartError {
     Window(slint::PlatformError),
     #[error("the event loop would take no task that shows what the core says: {0}")]
     EventLoop(slint::EventLoopError),
-    #[error(transparent)]
-    Core(#[from] spider_core::Error),
 }
 
 impl From<slint::PlatformError> for StartError {
@@ -71,11 +70,11 @@ struct Client {
     mention_candidates: Vec<MemberRow>,
 }
 
-pub fn build(mut options: Options) -> Result<AppWindow, StartError> {
+pub fn build(mut options: Options, runtime: &Handle) -> Result<AppWindow, StartError> {
     let ui = AppWindow::new()?;
     // The core sets mentions in the color of the theme.
     options.mention_color = rgb(ui.global::<Theme>().get_accent());
-    let (core, changes) = start(options)?;
+    let (core, changes) = start(runtime, options);
     let client = Rc::new(RefCell::new(Client {
         window: ui.as_weak(),
         core,

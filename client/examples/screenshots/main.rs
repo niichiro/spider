@@ -218,13 +218,17 @@ fn main() {
     let (out, until, from) = arguments();
     std::fs::create_dir_all(&out).expect("create the output directory");
 
-    let server = stand_up();
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the server and the core");
+    let server = stand_up(&runtime);
     let data = tempfile::tempdir().expect("a folder of its own for the client");
-    let ui = spider::build(spider::Options {
-        server: format!("http://{server}"),
-        data_dir: data.path().to_path_buf(),
-        ..spider::Options::default()
-    })
+    let ui = spider::build(
+        spider::Options {
+            server: format!("http://{server}"),
+            data_dir: data.path().to_path_buf(),
+            ..spider::Options::default()
+        },
+        runtime.handle(),
+    )
     .expect("the window to come up");
     // The folder outlives the window, which outlives the core.
     std::mem::forget(data);
@@ -279,20 +283,14 @@ fn arguments() -> (PathBuf, Option<String>, usize) {
 
 static SERVER: std::sync::OnceLock<spider_server::App> = std::sync::OnceLock::new();
 
-/// A server in this process, on a thread of its own; where it listens.
-fn stand_up() -> std::net::SocketAddr {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime for the server");
-    let (server, app, _holds) = runtime.block_on(async {
-        spider_harness::start_in_background(spider_server::Config::default())
-            .await
-            .expect("the server starts")
-    });
+/// A server in this process, on the runtime; where it listens.
+fn stand_up(runtime: &tokio::runtime::Runtime) -> std::net::SocketAddr {
+    let (server, app, _holds) = runtime
+        .block_on(spider_harness::start_in_background(
+            spider_server::Config::default(),
+        ))
+        .expect("the server starts");
     let _ = SERVER.set(app);
-    // It serves for as long as the tool lives.
-    std::thread::spawn(move || runtime.block_on(std::future::pending::<()>()));
     server
 }
 

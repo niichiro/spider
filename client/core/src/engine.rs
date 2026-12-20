@@ -5,6 +5,7 @@ use std::{path::PathBuf, time::Duration};
 use jiff::{SignedDuration, Timestamp};
 use spider_proto::spider::v1;
 use spider_proto::spider::v1::event_envelope::Event;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
@@ -2089,29 +2090,21 @@ fn open_cache<C: Cache>(data_dir: &std::path::Path, session: &Session) -> Result
     }
 }
 
-/// Starts the core on a thread of its own. What the core says of the world comes through the
-/// channel given back with it; the core ends when the UI lets go of both.
-pub fn start(options: Options) -> Result<(Box<dyn Core>, UnboundedReceiver<Change>), Error> {
-    std::fs::create_dir_all(&options.data_dir)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Error::Spawn)?;
+/// Starts the core as a task of the given runtime. What it says of the world comes through the
+/// channel given back with it; it ends when the UI lets go of both.
+pub fn start(runtime: &Handle, options: Options) -> (Box<dyn Core>, UnboundedReceiver<Change>) {
     let (commands, asked) = mpsc::unbounded_channel::<Command>();
     let (changes, told) = mpsc::unbounded_channel::<Change>();
-    std::thread::Builder::new()
-        .name("spider-core".into())
-        .spawn(move || {
-            let tell = |change: Change| {
-                let _ = changes.send(change);
-            };
-            if let Err(error) = runtime.block_on(run(options, asked, &tell)) {
-                tracing::error!(%error, "the core stops");
-                tell(Change::CoreFailed(error.to_string()));
-            }
-        })
-        .map_err(Error::Spawn)?;
-    Ok((Box::new(ToCore { commands }), told))
+    runtime.spawn(async move {
+        let tell = |change: Change| {
+            let _ = changes.send(change);
+        };
+        if let Err(error) = run(options, asked, &tell).await {
+            tracing::error!(%error, "the core stops");
+            tell(Change::CoreFailed(error.to_string()));
+        }
+    });
+    (Box::new(ToCore { commands }), told)
 }
 
 /// The server_sequence_id of the newest in a page; nothing, when the page is empty.

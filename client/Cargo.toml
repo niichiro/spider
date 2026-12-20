@@ -8,7 +8,7 @@ build = "build.rs"
 [dependencies]
 # Only `main.rs` reports errors the loose way; the library keeps them typed.
 anyhow = "1"
-# The core keeps the cache and talks to the server, on a thread of its own;
+# The core keeps the cache and talks to the server, as a task of the runtime;
 # the UI shows what it tells.
 spider-core = { path = "core" }
 # What the core says of itself, for whoever runs the client.
@@ -23,8 +23,9 @@ slint = { version = "1.19.1", default-features = false, features = [
     "accessibility",
     "compat-1-2",
 ] }
-# The receiving end of the channel the core speaks through.
-tokio = { workspace = true, features = ["sync"] }
+# The runtime of the application — `main` makes it and hands it to the core — and the
+# receiving end of the channel the core speaks through.
+tokio = { workspace = true, features = ["rt", "sync"] }
 # Derives `Display` and `Error` for the library's typed errors.
 thiserror = { workspace = true }
 
@@ -42,6 +43,5 @@ spider = { path = ".", features = ["test-hooks"] }
 spider-harness = { path = "../harness" }
 spider-server = { path = "../server" }
 tempfile = "3"
-tokio = { workspace = true, features = ["rt"] }
 # Only for `cargo run --example screenshots`; already in the tree via Slint.
 png = "0.18"

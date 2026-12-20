@@ -8,7 +8,7 @@ use crate::{Point, Region, Scene};
 pub(super) const WORKSPACE: &str = "artek-2026";
 
 // In the WIDE window while #general is open on its own and scrolled to the end.
-/// Somewhere on the text of the last message of the log, a folded one.
+/// Somewhere on the text of the last message of the chat, a folded one.
 pub(super) const LAST_MESSAGE: Point = (520.0, 660.0);
 /// The "Add reaction" button of the toolbar that shows up in that message.
 pub(super) const TOOLBAR_REACTION: Point = (1180.0, 658.0);
@@ -27,8 +27,8 @@ pub(super) const HEADER: Point = (700.0, 25.0);
 pub(super) const PROFILE_AVATAR: Point = (976.0, 105.0);
 /// The profile under its fields: bare background inside its scroll area.
 pub(super) const PROFILE_EMPTY: Point = (1100.0, 600.0);
-/// The log of the chat, clear of the profile's shadow and of the scrollbar.
-pub(super) const LOG: Region = (300, 60, 590, 616);
+/// The chat, clear of the profile's shadow and of the scrollbar.
+pub(super) const CHAT: Region = (300, 60, 590, 616);
 /// Two lines of a mouse wheel, at the 60 logical pixels a line the platform backend reports.
 pub(super) const WHEEL_STEP: f32 = 2.0 * 60.0;
 
@@ -45,7 +45,7 @@ pub(super) const MENTION_LAST_ROW: Region = (254, 672, 274, 28);
 pub(super) const MENTION_ONE_ROW: Region = (252, 669, 278, 38);
 /// Lena's row in the list over the composer of the thread panel: the second one.
 pub(super) const THREAD_ROW_LENA: Point = (1060.0, 550.0);
-/// The text of a message folded under the last one of the log.
+/// The text of a message folded under the last one of the chat.
 pub(super) const SENT_TEXT: Region = (302, 656, 200, 16);
 pub(super) const SENT_TEXT_START: Point = (303.0, 663.0);
 pub(super) const SENT_TEXT_END: Point = (440.0, 663.0);
@@ -71,9 +71,9 @@ pub(super) const SELECTION: u32 = 0xb8d0e3;
 pub(super) const WHITE: u32 = 0xffffff;
 
 // In the WIDE window while a chat is open on its own: what the backend does on its own.
-/// The right edge of the log from below the date rule on: where the status of my own messages sits.
+/// The right edge of the chat from below the date rule on: where the status of my own messages sits.
 pub(super) const STATUS_EDGE: Region = (1240, 84, 22, 600);
-/// The line of who is typing, under the log of the chat at its left. Nothing
+/// The line of who is typing, under the chat at its left. Nothing
 /// else is ever written there.
 pub(super) const TYPING_NOTICE: Region = (252, 682, 160, 17);
 /// The badge of the unread reply under the last message of #eng.

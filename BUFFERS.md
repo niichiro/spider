@@ -13,13 +13,146 @@
 - Как выглядит API библиотек — по сообщениям компилятора (`cargo check/test`): точнее и дешевле, чем перечитывание исходников крейтов. Для крейта, которого не было в проекте, — временный `client/core/tests/scratch.rs` с `println!` (после удаления файл убрать).
 - Крупные файлы, не нужные текущей задаче, после сжатия не открывать: контроллер UI (`client/src/app.rs`), `client/core/src/engine.rs`, `server/src/mock/world.rs`, `client/examples/screenshots/*`.
 
-## D. Ядро не ждёт сеть — требование пользователя 2026-12-19 — **сделано, ждёт коммита**
+## F. `log` → `chat`: список сообщений открытого чата — принято пользователем 2026-12-20 («меняй») — **сделано**
+
+Слова пользователя: «Неужели не понятно, что log в программировании - это всегда техническая запись разработчиков о событиях? Назови это просто Chat. У тебя же было уже ChatOrThread. Пусть будет Chat.» Правило: везде, где `log` называет сообщения открытого чата в главной области, — `chat` той же формы; «журнал» в русских текстах — то же слово. Около 390 мест в 25 файлах; поведение не меняется нигде. Делается раньше раздела E.
+
+### F1. Имена: старое → новое (таблица из чата, одобрена целиком)
+
+| Старое | Новое | Где |
+| --- | --- | --- |
+| `Log` | `Chat` | `core.rs`, `lib.rs`, `engine.rs`, `app.rs`, `tests/engine/support.rs` (`landing`) |
+| `Change::LogOpened` / `LogChanged` / `LogPrepended` | `ChatOpened` / `ChatChanged` / `ChatPrepended` | `core.rs`, `engine.rs`, `app.rs`, тесты движка |
+| `Request::Log` / `Request::OlderLog` | `Request::Chat` / `Request::OlderChat` | `engine.rs` |
+| `load_log`, `show_log`, `log_came`, `older_log_came`, `log_load_ended` | `load_chat`, `show_chat`, `chat_came`, `older_chat_came`, `chat_load_ended` | `engine.rs` |
+| `OnItsWay::log_loading`, `OnItsWay::older_log` | `chat_loading`, `older_chat` | `engine.rs` |
+| `Touched::log`, `Touched::log_gone` | `chat`, `chat_gone` | `events.rs`, `engine.rs`, тесты |
+| `Cache::log`, `Remote::log`, `message::log` | `chat` | `cache.rs`, `cache/message.rs`, `remote.rs`, движок, тесты |
+| `log_loaded`, `mark_log_loaded`, `clear_log`, `unload_logs` | `chat_loaded`, `mark_chat_loaded`, `clear_chat`, `unload_chats` | `Cache`, `message::clear_log`, `conversation::mark_log_loaded`, движок, тесты |
+| `App::log: Option<Log>` | `chat: Option<Chat>` | `client/src/app.rs` |
+| `log_opened`, `log_changed`, `log_prepended` | `chat_opened`, `chat_changed`, `chat_prepended` | `client/src/app.rs` |
+| локальные `log`, `in_log`, `in_the_log`, `of_the_log` | `chat`, `in_chat`, `in_the_chat`, `of_the_chat` | движок, `app.rs`, тесты |
+| `log_where`, `the_log_plan` | `chat_where`, `the_chat_plan` | `tests/engine/support.rs`, `cache/tests.rs` |
+| `log_message`, `log_message_matching`, `LOG`, `log_before`, `bare_log` | `chat_message`, `chat_message_matching`, `CHAT`, `chat_before`, `bare_chat` | `client/examples/screenshots/scenes/{kit,tour,composer,mod}.rs` |
+| id элемента `log := StickyScroll` | `chat` в `chat-view.slint`; `thread` в `thread-panel.slint` | `client/ui/components/` |
+| `let mut log = Seeder {…}` и его `log.msg/reply/edited/reacted/messages` | `seeder` | `server/src/mock/seed.rs` |
+
+### F2. Имена тестов (9)
+
+- `the_log_is_oldest_first_with_what_is_on_its_way_at_the_end` → `the_chat_is_oldest_first_with_what_is_on_its_way_at_the_end`
+- `clearing_a_log_keeps_what_came_after_the_page` → `clearing_a_chat_keeps_what_came_after_the_page`
+- `clearing_a_log_keeps_what_is_on_its_way` → `clearing_a_chat_keeps_what_is_on_its_way`
+- `a_message_older_than_what_the_log_or_the_thread_keeps_is_not_kept` → `a_message_older_than_what_the_chat_or_the_thread_keeps_is_not_kept`
+- `what_changed_in_the_thread_shown_beside_the_log_is_shown_there` → `what_changed_in_the_thread_shown_beside_the_chat_is_shown_there`
+- `a_thread_whose_root_left_the_log_with_what_came_while_the_stream_was_away_is_closed` → `a_thread_whose_root_left_the_chat_with_what_came_while_the_stream_was_away_is_closed`
+- `a_chat_the_cache_does_not_know_holds_no_log_yet` → `a_conversation_the_cache_does_not_know_holds_no_chat_yet`
+- `what_a_chat_keeps_of_its_log_survives_what_the_server_tells_of_it_again` → `what_a_chat_keeps_of_its_messages_survives_what_the_server_tells_of_it_again`
+- `the_log_of_a_chat_comes_down_the_index_of_its_tail` → `the_chat_of_a_conversation_comes_down_the_index_of_its_tail`
+
+### F3. Проза — заменить (в прошлый раз не трогали; здесь само слово неверное)
+
+- Комментарии клиента (`.rs`, `.slint`), где `log` значит этот список (около 70 строк): по смыслу — «the log» → «the chat», «the chat's log» → «the chat's messages». Отдельным проходом по списку, не вслепую.
+- `README.md`: «журнал» (23) → «чат» / «сообщения чата» по смыслу; имена `LogOpened`, `LogChanged` (≈154).
+- `MEMORY.md`: «журнал» (14); имена `show_log` (≈6), `LogOpened` (≈12).
+- `BUFFERS.md`: открытые разделы D и E — «журнал» (15) и имена.
+
+### F4. Не трогать
+
+- Сервер: `EventLog`, `logs` — настоящая запись событий потока.
+- `logging()` в `tests/engine/support.rs`; тест `a_password_is_in_no_log_and_in_no_failure_message`.
+- Тексты `.expect(…)`, `assert` и сообщений `tracing::…!` (например, «the log was not brought»).
+- Иконка `log-out` (`client/ui/icons.slint`); `LogicalSize`, `LogicalPosition` (Slint).
+- SQL-комментарий в миграции (`client/core/src/cache/schema.rs:53`): текст миграции заморожен.
+- Строка демоданных «It eats a lot of the log.» (`server/src/mock/seed.rs:265`).
+- `ChatOrThread`, `Shown::chat()`, `Conversation` — как были.
+
+### F5. Ловушки
+
+- Голое `log`: в клиенте → `chat`, в `seed.rs` → `seeder`, в `thread-panel.slint` → `thread`. `log-out` — не трогать (после `log` идёт `-`).
+- Другие слова: `logging`, `Logical*`, `EventLog`, `logs` — заменять только полные токены.
+- Замены — построчно и только в коде строки (до `//`, вне `"…"`); комментарии — отдельным проходом (F3).
+- Концы строк сохранить (в дереве смешанные): читать и писать байтами, `\r` в конце строки не трогать.
+- Локальная `chat`, уже означающая `Conversation` (тесты `back_and_forth.rs`, `cache/tests.rs`), — не переименовывать; если в одной области окажется новая `chat` из старой `log` — дать последней другое имя и сказать пользователю.
+- `cargo fmt --all` после замен: часть строк станет длиннее.
+
+### F6. Порядок работ и проверка
+
+1. Токены в коде `client/core/src` → `cargo check -p spider-core --all-targets`.
+2. `client/core/tests/engine` → та же проверка.
+3. `client/src/app.rs`, `.slint`, инструмент скриншотов, `server/src/mock/seed.rs` → `cargo check --workspace --all-targets`.
+4. Проза (F3).
+5. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (ожидание: клиент 31, ядро 92 + 53, proto 4, сервер 74), `cargo build --release --workspace` (если запущены `spider.exe` / `spider-server.exe` — собрать библиотеки, процессы не убивать). Сцены не нужны: меняются только имена.
+6. Отчёт об именах сверх таблицы.
+
+### F7. Ход работ
+
+- Сделано 2026-12-20 по таблице, отклонений нет. Не закоммичено.
+- Код: 365 строк в 25 файлах — скриптом по полным токеням, только вне строковых литералов и комментариев (`target/tools/rename_f.py`, отчёт `rename_f_applied.txt`); сначала пробный прогон и сверка каждой строки с таблицей. `schema.rs` не тронут.
+- Комментарии: 70 фрагментов руками по списку (`rename_f_prose.py`). После них со словом `log` остались только SQL-комментарий миграции и комментарии сервера о `EventLog`.
+- Русские тексты: `README.md` — 23 «журнал» и имена `LogOpened`/`LogChanged`; `MEMORY.md` — 15 «журнал» и 4 имени (`show_log`, `LogOpened`, `log` ×2 в заметках о портах), правило дописано к № 18; `BUFFERS.md` — разделы D и E: 15 «журнал», 37 имён.
+- `cargo fmt --all` переставил импорты и перенёс несколько строк.
+- Проверка: fmt чисто; clippy `-D warnings` чисто; `cargo test --workspace` — клиент 31, ядро 92 + 53, proto 4, сервер 74; `cargo build --release --workspace` собрался (процессы пользователя не были запущены). Сцены не гнались: менялись только имена. Аудит diff: 420 пар строк, ни одной с изменённым строковым литералом.
+- Осталось со словом `log` — вне таблицы, не трогал: тексты `.expect` / `assert` / `panic!` и `tracing` (39 строк), имя сцены `"54-thread-out-of-the-log"`, строка демоданных (`seed.rs:265`), SQL-комментарий миграции (`schema.rs:53`). В `ChatHeader` есть свойство `chat: Conversation` (`chat-view.slint:56`) — «чат» в старом смысле, разговор; с новым id `chat` в `ChatView` не пересекается, это другой компонент.
+
+## E. Состояние и показ: одно место решает, что видно на экране — замечание пользователя 2026-12-20 — **на утверждение**
+
+Слова пользователя: «у тебя есть экраны и управление состоянием. Если на экране нечего обновлять, то нечего обновлять. Что за счетчики? Есть условный apply к экрану, который не должен ничего изменять, если я уже не в общем чате, например, а в личке, но если там mention, то даже в личке изменяется badge, типа того». Уточнение: «я не имел в виду конкретно личку и счетчики, это в целом дизайна касается. Мои примеры для примера».
+
+### E0. Принцип — как его понимаю я
+
+Состояние живёт в ядре: кэш (данные) и вид (`View` — что открыто, кто печатает, что читается). Экран — проекция части состояния. Любой вход (команда UI, ответ сервера, событие потока, таймер) делает два дела: меняет состояние и вызывает показ. Показ — по одной функции на область экрана, и только она знает, что экран показывает сейчас: состояние изменилось не для того, что на экране, — в UI не уходит ничего. Всегда видимое (список чатов, счётчики, упоминания, присутствие) показывается всегда, какое место ни было бы открыто. Обработчики не спрашивают «а всё ещё открыто?» и не держат под каждый случай флаг или счётчик.
+
+### E1. Что сейчас не так (снято с кода 2026-12-20)
+
+| Где | Что стоит | Почему это не состояние, а заплатка |
+| --- | --- | --- |
+| «Всё ещё открыто?» | Своя проверка `open.conversation_id == ..` / `thread_root_id == ..` в обработчиках: `chat_came`, `older_chat_came`, `replies_came`, `older_replies_came` (часть — ещё из старого ядра, часть принесена перестройкой) | Решение «на экране ли это» размазано по обработчикам ответов |
+| Показ места целиком | Четыре пути (`open_conversation`, `chat_came`, `show_thread`, `replies_came`), каждый сам выбирает, что и в каком порядке сказать | Из-за этого понадобился флаг `typing_after_showing` |
+| Намерение «открыть личку» | Счётчик `moves` и `on_its_way.direct` | «Куда хочет пользователь» подменено подсчётом перемещений |
+| Чья сессия спросила | Счётчик `generation`, пришитый к каждому ответу | Смена сессии должна просто сбрасывать то, что в полёте |
+| Что у сервера в работе | `OnItsWay`: 12 именованных полей; `direct` и `typing_after_showing` — вообще не про сервер; сбросы написаны руками в `answered` и `refused` | Одно и то же («такой запрос уже летит?») выражено пятью способами |
+| Имя | `OnItsWay` | Без чтения кода не понять |
+
+### E2. Предлагаемое устройство
+
+- **E2.1 Показ знает экран.** Вопрос «открыто ли» переезжает внутрь показа: `show_chat_of(conversation_id)` даёт `ChatOpened`, только если этот чат открыт; `show_page_of(conversation_id, page)` — `ChatPrepended` так же; `show_thread_of(root)` и `show_replies_page_of(root, page)` — для треда. `show_touched` и `show_typing` остаются. Обработчики убирают свои условия: `chat_came` положил страницу в кэш и вызвал `show_chat_of`. Порядок один: показ чата или треда заканчивается `show_typing()` — UI при показе стирает строку печати, и сказанное до показа пропадало бы. Флаг `typing_after_showing` удаляется.
+- **E2.2 Намерение — состояние вида.** «Открыть личку» записывает в вид `opening_direct: Some(участник)`; любой переход (`moved_to`) стирает; ответ сервера превращает запись в открытый чат. `moves` и `direct` удаляются.
+- **E2.3 Смена сессии сбрасывает то, что в полёте.** `session_changed()` выбрасывает `JoinSet` с запросами: готовые ответы пропадают вместе с ним, летящие прерываются; реестр из E2.4 очищается. `generation` и `Answer.session` удаляются. Сторож — тест «поздний `Workspaces` не трогает вошедшего».
+- **E2.4 Что спросано у сервера — один реестр** (по желанию пользователя). `asked: HashSet<Asked>`, где `Asked` — `Message`, `OlderChat`, `OlderReplies`, `Chat(чат)`, `Replies(корень)`: `call` ставит ключ, `on_answer` снимает. «Уже спросано?» — одно `contains`. Удаляются `message`, `older_chat`, `older_replies`, `chat_loading`, `replies_loading` и ручные сбросы. Пауза потока — «в реестре есть `Chat` или `Replies`».
+- **E2.5 Что остаётся отдельным состояниями.** Очередь печати (`typing`, `typing_waiting`: порядок и слияние по месту), обновление сессии (`renewal`), `signing_in` / `signing_out`.
+- **E2.6 Имя.** `OnItsWay` → `WithServer`, поле `on_its_way` → `with_server`: «что сейчас у сервера» — так уже написаны комментарии к полям.
+- **E2.7 Протокол `Change` не меняется, UI не трогается.** `ChatOpened`, `ChatChanged`, `ChatPrepended`, `ThreadOpened`, `ThreadChanged`, `ThreadClosed`, `Typing`, списки и счётчики остаются. Случай «mention в личке меняет badge» — это `ConversationUpdated`, он уходит всегда.
+
+### E3. Что принципу не противоречит
+
+- Очередь `waiting_for_the_session` — команды UI по порядку, ждущие открытия или закрытия сессии: состояние, а не счётчик.
+- Пауза потока на время загрузки чата — решение пользователя: оставить.
+
+### E4. Порядок работ — после утверждения
+
+1. Тест «личку, о которой попросили, не открывают, если участник тем временем ушёл» (`Held::OpenDirect` на сервере): на текущем коде проходит и остаётся сторожем на время E2.2.
+2. E2.3 и E2.4: сброс и реестр; прогон сквозных.
+3. E2.1: показ; тесты со строгим порядком после открытия чата перевести на ожидание по содержанию.
+4. E2.2: намерение в виде. 5. E2.6: имя.
+6. fmt, clippy, `cargo test --workspace`, release; один прогон сцен — предупредив пользователя.
+
+### E5. Вопросы пользователю
+
+1. Принцип E0 понят верно?
+2. E2.7: протокол `Change` оставляем или объединять и его?
+3. E2.4: реестр спросанного заводим или оставить именованные поля?
+
+### E6. Ход работ
+
+- Ничего не начато: код ждёт утверждения.
+
+## D. Ядро не ждёт сеть — требование пользователя 2026-12-19 — **сделано** (закоммичено пользователем: `8daaf86` «Make engine async», запушено)
 
 Слова пользователя: «Движок должен работать конкурентно, UI должен жить в отдельном одном потоке. Общение у них через канал, но задачи между этими двумя компонентами должны быть неблокирующими. Если мы отправляем сообщение — отправляется команда с UI в движок, тот дергает запрос, дальше как-то с этой командой работает. Но должен быть также "процесс", который слушает события с сервера и обрабатывает их, выполняет логику, обновляет кеш, уведомляет об этом UI… Вот нормально сделай. Зафиксируй план изменений, потом иди по ним».
 
 ### D0. Что не так сейчас — **принято**
 
-Цикл `run` (`engine.rs`): `select!` из таймера, потока и команд; взяв команду, он **дорабатывает её до конца**, а обработчики ждут сеть внутри себя (`self.call(..).await`, `remote.sign_in(..).await`, `refresh(..).await`). Пока летит запрос, не применяются события (копятся в канале от `pump`), не идут таймеры, ждут другие команды. Тринадцать мест: `look_for_server`, `sign_in`, `sign_out`, `refresh_session`, `send_pending`, `load_log`, `load_older`, `load_replies`, `load_older_replies`, `react`, `set_preference`, `open_direct`, `tell_typing`, `mark_read`.
+Цикл `run` (`engine.rs`): `select!` из таймера, потока и команд; взяв команду, он **дорабатывает её до конца**, а обработчики ждут сеть внутри себя (`self.call(..).await`, `remote.sign_in(..).await`, `refresh(..).await`). Пока летит запрос, не применяются события (копятся в канале от `pump`), не идут таймеры, ждут другие команды. Тринадцать мест: `look_for_server`, `sign_in`, `sign_out`, `refresh_session`, `send_pending`, `load_chat`, `load_older`, `load_replies`, `load_older_replies`, `react`, `set_preference`, `open_direct`, `tell_typing`, `mark_read`.
 
 ### D1. Устройство — **принято**
 
@@ -33,7 +166,7 @@
 - **`fn call(&mut self, request: Request, again: bool)`**: клонирует `Arc<R>` и токен, ставит задачу в `JoinSet`. Ответ приходит через `on_answer` → `answered(request, outcome)` или `refused(request, &failure)`. Прежний `call(make)` удаляется.
 - **Все обработчики синхронные**: `on_command`, `on_stream`, `stream_ended`, `on_wakeup`, `catch_up`, `open_conversation`, `send`, `send_pending`… — `async fn` остаются только у `run`, `start` и `pump`.
 - **Поколение сессии.** `generation: u64` растёт при входе и выходе. Ответ слышится **только в той сессии, в которой его спросили** — `Answer.session` ставится всем запросам, не только подписанным; при смене сессии вся книга «в полёте» сбрасывается. Зачем всем (найдено в самопроверке): поздний ответ поиска сервера (`Workspaces`), догнавший уже вошедшего участника, доходил до `link.signed_in`, а тот обрывает поток событий. Регрессионный тест — D7.
-- **Одно исключение — журнал грузится заново** (`Log`, `Replies`): пока такая загрузка в полёте, события потока ждут в канале (`stream_may_come()` — условие ветки потока). Причина: страница **заменяет** журнал, и то, что пришло после неё на сервере, должно примениться после неё; сервер не говорит позицию потока у страницы. Всё остальное (команды, таймеры, другие ответы) в это время идёт. Снять паузу можно, когда ответ страницы понесёт позицию потока — отдельно.
+- **Одно исключение — чат грузится заново** (`Chat`, `Replies`): пока такая загрузка в полёте, события потока ждут в канале (`stream_may_come()` — условие ветки потока). Причина: страница **заменяет** чат, и то, что пришло после неё на сервере, должно примениться после неё; сервер не говорит позицию потока у страницы. Всё остальное (команды, таймеры, другие ответы) в это время идёт. Снять паузу можно, когда ответ страницы понесёт позицию потока — отдельно.
 
 ### D2. Запросы: запуск → ответ — **принято**
 
@@ -44,10 +177,10 @@
 | `SignOut` | `Command::SignOut` при `in_step` (иначе — выйти сразу); `signing_out = true`, повторный `SignOut` не берётся | debug «серверу не сказали» и всё равно выйти | выйти |
 | `Refresh { refresh_token }` | `renew(note)` — см. D3 | см. D3 | см. D3 |
 | `Send(Box<Message>)` — иначе clippy `large_enum_variant` | `send_pending`: 
-| `Log { conversation_id }` | журнал не загружен (`open_conversation`, `catch_up`); `log_loading = Some(id)`, повтор того же чата не запускается | debug | страница **заменяет то, что покрывает** (`clear_log(id, до_seq)` — позже пришедшее остаётся), `mark_log_loaded`; `show_log`, только если чат всё ещё открыт; затем — кто печатает, если UI пришёл в этот чат (`typing_after_showing`), и ответы открытой ветки, если их нет |
-| `OlderLog { conversation_id, before_seq }` | `Command::LoadOlder`; `older_log_on_its_way` охраняет от двойного запроса | debug | строки в кэш, `set_has_older`; `emit(LogPrepended)`, только если чат всё ещё открыт |
-| `Replies { root_id }` | ответы не загружены (`show_thread`; в `catch_up` — только когда журнал пришёл, иначе корня нет в кэше: его спрашивает `log_came`); `replies_loading` | debug |
-| `OlderReplies { root_id, before_seq }` | `Command::LoadOlderReplies`; своя охрана | debug | как `OlderLog` |
+| `Chat { conversation_id }` | чат не загружен (`open_conversation`, `catch_up`); `chat_loading = Some(id)`, повтор того же чата не запускается | debug | страница **заменяет то, что покрывает** (`clear_chat(id, до_seq)` — позже пришедшее остаётся), `mark_chat_loaded`; `show_chat`, только если чат всё ещё открыт; затем — кто печатает, если UI пришёл в этот чат (`typing_after_showing`), и ответы открытой ветки, если их нет |
+| `OlderChat { conversation_id, before_seq }` | `Command::LoadOlder`; `older_log_on_its_way` охраняет от двойного запроса | debug | строки в кэш, `set_has_older`; `emit(ChatPrepended)`, только если чат всё ещё открыт |
+| `Replies { root_id }` | ответы не загружены (`show_thread`; в `catch_up` — только когда чат пришёл, иначе корня нет в кэше: его спрашивает `chat_came`); `replies_loading` | debug |
+| `OlderReplies { root_id, before_seq }` | `Command::LoadOlderReplies`; своя охрана | debug | как `OlderChat` |
 | `SetReaction { message_id, emoji, active }` | `Command::SetReaction` | debug | ничего (UI слышит из потока) |
 | `SetTyping { place, typing }` | `ask_typing(place, typing)` → очередь | debug; если `typing` — `view.typing_not_told_at(&place)`; затем следующий в очереди | следующий в очереди |
 | `SetPreference { conversation_id, preference, value }` | `Command::SetPreference` | debug | **только флаги** ответа на строку кэша (`favorite`, `muted`): поток мог сказать о чате новее; `keep_conversation`, `emit(ConversationUpdated)` |
@@ -74,13 +207,13 @@
 - `moves: u64` растёт на `OpenConversation`, `ShowThread`, `HideThread` **от UI** (в `on_command`).
 - Выход: `SignedOut` сообщается после того, как серверу сказали (или не смогли) — как раньше, но цикл в это время свободен. `signing_out` сбрасывается при смене сессии.
 - Второй `SignIn` в полёте не охраняется (UI не даёт); ответы применяются по приходу.
-- Сброс «в полёте» при смене сессии (`forget_session` и при успешном входе): `message_on_its_way`, `older_*`, `log_loading`, `replies_loading`, `renewal`, печать, `open_direct_asked_at`, `signing_out`.
-- Кэш: `clear_log(id)` → `clear_log(id, up_to_seq)`, `clear_replies(root)` → `clear_replies(root, up_to_seq)`: `DELETE … AND seq <= ?`; пустая страница — `u64::MAX`. Зачем: своё сообщение, принятое за время полёта страницы, не должно пропадать.
+- Сброс «в полёте» при смене сессии (`forget_session` и при успешном входе): `message_on_its_way`, `older_*`, `chat_loading`, `replies_loading`, `renewal`, печать, `open_direct_asked_at`, `signing_out`.
+- Кэш: `clear_chat(id)` → `clear_chat(id, up_to_seq)`, `clear_replies(root)` → `clear_replies(root, up_to_seq)`: `DELETE … AND seq <= ?`; пустая страница — `u64::MAX`. Зачем: своё сообщение, принятое за время полёта страницы, не должно пропадать.
 - `Remote`: `async fn` → `fn .. -> impl Future<Output = ..> + Send` (как `event_stream`), иначе задачу не запустить из обобщённого кода. `impl Remote for Api` остаётся на `async fn`.
 - Команда, пришедшая раньше конца входа, ждёт входа (`before_the_session`: выполняются после `welcomed` в порядке прихода; при отказе входа и при выходе сбрасываются). Пока идёт выход (`signing_out`), ничего, кроме повторного `SignOut`, не спрашивается.
-- Кто печатает в чате и в треде сообщается **после** `LogOpened` / `ThreadOpened` (`OnItsWay::typing_after_showing`): UI при показе другого чата и новой ветки стирает индикатор, сказанное до показа пропадало бы.
-- `replies_loaded` для корня, которого нет в кэше, — `false` (была ошибка `QueryReturnedNoRows`: при догоне ядро умирало, корень приходит только с журналом).
-- Окончание загрузки журнала и ответов снимается только для того чата и той ветки, которых спрашивали (`log_load_ended`, `replies_load_ended`), иначе поток открывается раньше, чем придёт вторая загрузка.
+- Кто печатает в чате и в треде сообщается **после** `ChatOpened` / `ThreadOpened` (`OnItsWay::typing_after_showing`): UI при показе другого чата и новой ветки стирает индикатор, сказанное до показа пропадало бы.
+- `replies_loaded` для корня, которого нет в кэше, — `false` (была ошибка `QueryReturnedNoRows`: при догоне ядро умирало, корень приходит только с чатом).
+- Окончание загрузки чата и ответов снимается только для того чата и той ветки, которых спрашивали (`chat_load_ended`, `replies_load_ended`), иначе поток открывается раньше, чем придёт вторая загрузка.
 
 ### D6. Сервер: задержка ответа — **принято**
 
@@ -90,11 +223,11 @@
 
 В `tests/engine/sending.rs`:
 1. `a_message_that_comes_while_another_is_on_its_way_is_shown_without_waiting_for_it` — `hold_answers`; `Send` в `GENERAL`; Лена пишет (`world.answer(LENA, GENERAL, ..)`); её строка приходит в UI, пока ответ держат; `let_answers_go`; своё дошло.
-2. `a_chat_is_opened_while_a_message_is_on_its_way` — то же, но `Command::OpenConversation { RANDOM }` → `LogOpened` приходит, пока ответ держат.
+2. `a_chat_is_opened_while_a_message_is_on_its_way` — то же, но `Command::OpenConversation { RANDOM }` → `ChatOpened` приходит, пока ответ держат.
 
-3. `a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_session_alone` (`signing.rs`) — `hold(Held::Workspaces)` до старта ядра; вход; журнал открыт; `release`; `hears_nothing_of(Workspaces | Connectivity, LATE)`; сообщение Лены приходит. Без привязки ответа к сессии (D1) падает: «it came after all: Workspaces(..)». Гонка: если слать сообщение сразу после `release`, оно приходит раньше позднего ответа и тест ничего не видит — поэтому сначала `hears_nothing_of`.
+3. `a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_session_alone` (`signing.rs`) — `hold(Held::Workspaces)` до старта ядра; вход; чат открыт; `release`; `hears_nothing_of(Workspaces | Connectivity, LATE)`; сообщение Лены приходит. Без привязки ответа к сессии (D1) падает: «it came after all: Workspaces(..)». Гонка: если слать сообщение сразу после `release`, оно приходит раньше позднего ответа и тест ничего не видит — поэтому сначала `hears_nothing_of`.
 
-Помощник `support::reply_taken(core, key, heard)`: одним ожиданием ждёт три факта — ключ отпущен в ветке, корень услышан в журнале и в ветке.
+Помощник `support::reply_taken(core, key, heard)`: одним ожиданием ждёт три факта — ключ отпущен в ветке, корень услышан в чате и в ветке.
 
 Тесты 1–2 гонялись на старом ядре (с D6) — упали на ожидании. Старые сквозные прошли не все без правок: часть опиралась на порядок «ответ отправки раньше событий потока». Переписаны ожидания в `sending.rs` (discarded) и `reading.rs` (reply in a thread) на `reply_taken`; `signing.rs` (cannot reach) допускает поиск сервера между командой и отказом; `reading.rs` (hidden thread) прошёл, когда печать в треде ушла после `ThreadOpened`.
 
@@ -104,8 +237,8 @@
 - `Password` не `Clone`: уезжает в `Request::SignIn` целиком; `Debug` маскирует.
 - `Outcome` и `Request` — `Send` (в задачу).
 - Несоответствующие пары (`Ok(_)`) — debug и выход, без паник.
-- `FromStream::Ended` ждёт в канале, пока журнал грузится, — как раньше (не больше таймаута вызова, 10 с).
-- Ответ сервера и его события потока — два пути: `LogChanged` корня может прийти раньше `ThreadChanged` с ключом, а в одном пакете потока `ThreadChanged` несёт несколько строк (своё старое, отмеченное прочитанным, и echo). Тесты не полагаются на порядок (`next_that` / `until` / `hears_nothing_of`).
+- `FromStream::Ended` ждёт в канале, пока чат грузится, — как раньше (не больше таймаута вызова, 10 с).
+- Ответ сервера и его события потока — два пути: `ChatChanged` корня может прийти раньше `ThreadChanged` с ключом, а в одном пакете потока `ThreadChanged` несёт несколько строк (своё старое, отмеченное прочитанным, и echo). Тесты не полагаются на порядок (`next_that` / `until` / `hears_nothing_of`).
 - `link.signed_in` и `link.went_offline` обрывают поток: по ответу их вызывать нельзя, пока участник вошёл, — потому все ответы привязаны к сессии.
 - Оборванный поток ядро само открывает заново через полсекунды: дефект виден как «Offline → Online», а не как потеря связи — тест проверяет отсутствие `Connectivity`.
 - Пустой `JoinSet` отдаёт `None` сразу: без условия `!is_empty()` цикл крутится вхолостую.
@@ -116,7 +249,7 @@
 2. `remote.rs`: сигнатуры. `cargo check`.
 3. `engine.rs`: каркас (`Request`, `Outcome`, `Answer`, поля, `call`, `on_answer`), цикл.
 4. `engine.rs`: запросы по таблице D2, обновление сессии D3, печать D4, синхронные обработчики.
-5. `cache`: `clear_log`/`clear_replies` с `up_to_seq`; `view.rs`: `typing_not_told_at`.
+5. `cache`: `clear_chat`/`clear_replies` с `up_to_seq`; `view.rs`: `typing_not_told_at`.
 6. fmt, clippy, `cargo test --workspace` (ожидалось: клиент 31, ядро 92 + 51, proto 4, сервер 74), release.
 7. `README.md` (два потока: цикл не ждёт сеть), `MEMORY.md` (решение одной строкой в «Решениях по архитектуре»).
 
@@ -124,10 +257,13 @@
 
 - Шаг 1 сделано: сервер держит ответ на отправку (`hold_message_answers` / `release_message_answers`), два теста написаны; на старом ядре оба падают ровно на ожидании («shown while the answer is held», «opened while the answer is held»). Грабли: `watch::Sender::send` не меняет значение без подписчиков (`let _` это прятал) — нужен `send_replace`.
 - Шаг 2 сделано: `Remote` — все вызовы `fn .. -> impl Future<Output = ..> + Send`, `impl Remote for Api` остался на `async fn`, ядро компилируется.
-- Шаги 3–5 сделано: `engine.rs` перестроен (`target/tools/engine_nonblocking.py`; копия прежнего — `target/pair/engine.before.rs`): `Request` / `Outcome` / `Answer`, `JoinSet`, `OnItsWay`, `Renewal`, синхронные обработчики, цикл из четырёх веток; `cache.rs` и `cache/message.rs` — `clear_log` / `clear_replies` с `up_to_seq`; `view.rs` — `typing_not_told_at`.
-- Шаг 6 сделано: семь падений прежних тестов на новом ядре разобраны — очередь команд на время входа (правило 15), `replies_loaded` без корня, печать до показа, три теста на порядок «ответ / поток». Самопроверка всего `engine.rs` нашла ещё три места: поздний `Workspaces` обрывает поток (все ответы привязаны к сессии; регрессионный тест проверен — без защиты падает); печать стиралась при показе; `log_loading` / `replies_loading` снимались чужим ответом. clippy: `large_enum_variant` → `Send(Box<Message>)`. Итог: fmt и clippy чисто; `cargo test --workspace` дважды — клиент 31, ядро 92 + 51 сквозной, proto 4, сервер 74; сквозные пять раз подряд — 51 из 51; release без предупреждений.
+- Шаги 3–5 сделано: `engine.rs` перестроен (`target/tools/engine_nonblocking.py`; копия прежнего — `target/pair/engine.before.rs`): `Request` / `Outcome` / `Answer`, `JoinSet`, `OnItsWay`, `Renewal`, синхронные обработчики, цикл из четырёх веток; `cache.rs` и `cache/message.rs` — `clear_chat` / `clear_replies` с `up_to_seq`; `view.rs` — `typing_not_told_at`.
+- Шаг 6 сделано: семь падений прежних тестов на новом ядре разобраны — очередь команд на время входа (правило 15), `replies_loaded` без корня, печать до показа, три теста на порядок «ответ / поток». Самопроверка всего `engine.rs` нашла ещё три места: поздний `Workspaces` обрывает поток (все ответы привязаны к сессии; регрессионный тест проверен — без защиты падает); печать стиралась при показе; `chat_loading` / `replies_loading` снимались чужим ответом. clippy: `large_enum_variant` → `Send(Box<Message>)`. Итог: fmt и clippy чисто; `cargo test --workspace` дважды — клиент 31, ядро 92 + 51 сквозной, proto 4, сервер 74; сквозные пять раз подряд — 51 из 51; release без предупреждений.
 - Шаг 7 сделано: `README.md` — пункт «Цикл ядра не ждёт сервер» и строка `engine.rs` в таблице; `MEMORY.md` — решение «Цикл ядра не ждёт сеть», поправка в «Заметках по портах», правило 13 (как ждать в сквозных тестах) и правило 17 (как добавить вызов сервера).
-- Остаток на решение пользователя: пауза потока на время загрузки журнала и ответов (снимается, когда ответ страницы понесёт позицию потока); тред, чей корень не попал в свежую страницу журнала, не обновляется (раньше здесь ядро падало); `target/pair/` и `target/tools/engine_nonblocking.py` — временные, git их игнорирует.
+- Решения пользователя 2026-12-20: паузу потока на время загрузки чата и ответов — **оставить** (снимется, когда ответ страницы понесёт позицию потока); тред, чей корень выпал из чата, — **чинить**; сцены скриншотов — **гнать** один раз; задержка ответов в мок-сервере для наглядной разницы — **не сейчас**.
+- Сделано после коммита (в дереве, не закоммичено): тред, чей корень не попал в свежую страницу чата, ядро отпускает и говорит об этом изменением `ThreadClosed`, UI закрывает панель (тест `stream.rs` был красным; сцена `54-thread-out-of-the-log` на пустом обработчике падала). Полный прогон сцен поймал дефект нового ядра: команды, пришедшие, пока идёт выход, отбрасывались — «выйти и сразу войти» теряло вход (сцена 39); теперь команды ждут открытия или закрытия сессии в `waiting_for_the_session` и выполняются по порядку (тест `signing.rs` был красным; на сервере `Held::SignOut`). Сцена `54-signed-out` стала `55-signed-out`. Итог: fmt и clippy чисто; `cargo test --workspace` дважды — клиент 31, ядро 92 + 53 сквозных, proto 4, сервер 74; release чисто; 55 сцен проходят за 104 с.
+- Пиксельное сравнение со снимками 19-го (`target/pair/new/shots`, та же сборка UI): вне зон меток времени расходятся 20 сцен — просмотрены фрагментами: метки времени в треде, «local time» профиля, у «(edited)», метка при наведении; мигание курсора; в сценах 31–32 — известная гонка с ответом бота (строка под «@lena check this» попала в снимок, чат сдвинулся на строку) и оттенок рамки поля ввода на единицу. Структурных расхождений нет; `55-signed-out` совпала с прежней `54-signed-out` попиксельно.
+- Дизайн в целом — замечание пользователя 2026-12-20: состояние и показ должны быть одним механизмом, а не флагами под случай. Разбор и план — раздел E выше; код до утверждения не трогается. `target/pair/` и `target/tools/` — временные, git их игнорирует.
 
 ## C. Переименование в `server/` — принято пользователем 2026-12-19 — **сделано**
 

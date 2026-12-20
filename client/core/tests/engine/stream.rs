@@ -1,5 +1,5 @@
 use super::support::{
-    GENERAL, LATE, LENA, ME, RANDOM, Running, conversations, fill, ids, log_where, members,
+    GENERAL, LATE, LENA, ME, RANDOM, Running, chat_where, conversations, fill, ids, members,
     nowhere, offline, online, opened, prepended, said_ids, said_in, signed_in, thread_opened,
 };
 use spider_core::{
@@ -56,7 +56,7 @@ async fn the_next_start_shows_what_was_kept_before_the_server_is_heard() {
     online(&mut again).await;
     again
         .hears_nothing_of(
-            |change| matches!(change, Change::LogOpened(_) | Change::LogChanged { .. }),
+            |change| matches!(change, Change::ChatOpened(_) | Change::ChatChanged { .. }),
             Duration::from_secs(2),
         )
         .await;
@@ -96,30 +96,30 @@ async fn what_the_server_says_was_missed_is_asked_for_anew() {
     });
     let thread = thread_opened(&mut signed.core).await;
     signed.app.resync_required(ME);
-    // From a snapshot: everybody and every chat again, and the open chat's
-    // log anew.
+    // From a snapshot: everybody and every conversation again, and the open
+    // chat anew.
     assert_eq!(members(&mut signed.core).await.len(), signed.members.len());
     assert_eq!(
         conversations(&mut signed.core).await.len(),
         signed.chats.len()
     );
-    let log = opened(&mut signed.core).await;
-    assert_eq!(log.conversation_id, GENERAL);
+    let chat = opened(&mut signed.core).await;
+    assert_eq!(chat.conversation_id, GENERAL);
     assert_eq!(
-        ids(&log.messages),
+        ids(&chat.messages),
         said_ids(&all[all.len().saturating_sub(PAGE)..])
     );
-    let mut once = ids(&log.messages);
+    let mut once = ids(&chat.messages);
     once.sort();
     once.dedup();
-    assert_eq!(once.len(), log.messages.len(), "and once");
+    assert_eq!(once.len(), chat.messages.len(), "and once");
     let told = thread_opened(&mut signed.core).await;
     assert_eq!(told.root.id, root);
     assert_eq!(ids(&told.replies), ids(&thread.replies));
 }
 
 #[tokio::test]
-async fn a_thread_whose_root_left_the_log_with_what_came_while_the_stream_was_away_is_closed() {
+async fn a_thread_whose_root_left_the_chat_with_what_came_while_the_stream_was_away_is_closed() {
     let mut signed = signed_in().await;
     let root = signed
         .landing
@@ -140,19 +140,19 @@ async fn a_thread_whose_root_left_the_log_with_what_came_while_the_stream_was_aw
                 .expect("posted");
         }
     });
-    // The server says too much came without being seen: the log is asked for
+    // The server says too much came without being seen: the chat is asked for
     // anew, and the root is not in its page.
     signed.app.resync_required(ME);
     let seen = signed
         .core
         .until(|change| matches!(change, Change::ThreadClosed))
         .await;
-    // The log as it stands came first.
+    // The chat as it stands came first.
     let told = seen
         .iter()
         .rev()
         .find_map(|change| match change {
-            Change::LogOpened(log) => Some(&**log),
+            Change::ChatOpened(chat) => Some(&**chat),
             _ => None,
         })
         .expect("the log is asked for anew");
@@ -233,7 +233,7 @@ async fn the_stream_stays_open_while_nothing_comes_for_longer_than_a_call_may_ta
         thread_root_id: None,
         text: text.into(),
     });
-    let (read, _) = log_where(&mut signed.core, |upserted, _| {
+    let (read, _) = chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.text == text && row.delivery(ME) == Some(Delivery::Read))

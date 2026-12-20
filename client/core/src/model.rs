@@ -86,7 +86,7 @@ pub struct Conversation {
     pub partner_id: Option<String>,
     pub member_ids: Vec<String>,
     pub is_private: bool,
-    /// Of the newest message of the log; thread replies are not counted.
+    /// Of the newest message of the chat; thread replies are not counted.
     pub last_seq: u64,
     pub last_message_at: Option<Timestamp>,
     // Everything from here on is as seen by the user the list was built for.

@@ -86,7 +86,7 @@ export component Composer inherits Rectangle {
     private property <length> max-text-height: 180px;
     private property <length> text-area-height: min(root.max-text-height, max(root.min-text-height, input.preferred-height + 2 * root.text-padding));
 
-    // The list of names hangs over the log, above the text.
+    // The list of names hangs over the chat, above the text.
     private property <length> mention-width: 280px;
     // One name with the gap below it.
     private property <length> mention-pitch: 34px;
@@ -228,7 +228,7 @@ export component Composer inherits Rectangle {
         drop-shadow-offset-y: 2px;
         drop-shadow-color: Theme.shadow-popup;
 
-        // Keeps clicks for the list: the log behind it must not take them.
+        // Keeps clicks for the list: the chat behind it must not take them.
         TouchArea { }
 
         list := ScrollView {

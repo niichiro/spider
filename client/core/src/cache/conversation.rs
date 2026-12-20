@@ -115,7 +115,7 @@ pub(crate) fn is_loaded(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     .map(|kept| kept.is_some_and(to_bool))
 }
 
-pub(crate) fn mark_log_loaded(
+pub(crate) fn mark_chat_loaded(
     conn: &Connection,
     id: &str,
     has_older: bool,

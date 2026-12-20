@@ -29,7 +29,7 @@ pub(crate) struct Account {
 }
 
 pub(crate) trait Cache {
-    /// Makes the tables if there are none, and trims every log to its last page.
+    /// Makes the tables if there are none, and trims every chat to its last page.
     fn open(path: &Path, user_id: &str, workspace_id: &str) -> Result<Self, Error>
     where
         Self: Sized;
@@ -47,7 +47,7 @@ pub(crate) trait Cache {
 
     fn conversation(&self, id: &str) -> Result<Option<Conversation>, Error>;
 
-    /// The chat as the server has it now; what the cache holds of its log stays.
+    /// The chat as the server has it now; what the cache holds of its messages stays.
     fn keep_conversation(&self, conversation: &Conversation) -> Result<(), Error>;
 
     /// A chat no longer listed is gone with all it held.
@@ -56,13 +56,13 @@ pub(crate) trait Cache {
     fn remove_conversation(&self, id: &str) -> Result<(), Error>;
 
     /// `false` of a chat the cache does not know yet.
-    fn log_loaded(&self, id: &str) -> Result<bool, Error>;
+    fn chat_loaded(&self, id: &str) -> Result<bool, Error>;
 
-    fn mark_log_loaded(&self, id: &str, has_older: bool) -> Result<(), Error>;
+    fn mark_chat_loaded(&self, id: &str, has_older: bool) -> Result<(), Error>;
 
     fn set_has_older(&self, id: &str, has_older: bool) -> Result<(), Error>;
 
-    fn unload_logs(&self) -> Result<(), Error>;
+    fn unload_chats(&self) -> Result<(), Error>;
 
     /// In the order the server lists them.
     fn members(&self) -> Result<Vec<Member>, Error>;
@@ -76,7 +76,7 @@ pub(crate) trait Cache {
     fn set_presence(&self, id: &str, presence: Presence) -> Result<(), Error>;
 
     /// What the server took, oldest first, then what is still on its way; and whether messages wait before it.
-    fn log(&self, conversation_id: &str) -> Result<(Vec<Message>, bool), Error>;
+    fn chat(&self, conversation_id: &str) -> Result<(Vec<Message>, bool), Error>;
 
     /// Oldest first; `None` when the root is not in the cache.
     fn replies(&self, root_id: &str) -> Result<Option<(Vec<Message>, bool)>, Error>;
@@ -132,7 +132,7 @@ pub(crate) trait Cache {
     ) -> Result<Option<u64>, Error>;
 
     /// What the page covers goes, up to `up_to_seq`; what is still on its way and what came later stays.
-    fn clear_log(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error>;
+    fn clear_chat(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error>;
 
     fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error>;
 
@@ -277,19 +277,19 @@ impl Cache for Store {
         Ok(conversation::remove(&self.conn, id)?)
     }
 
-    fn log_loaded(&self, id: &str) -> Result<bool, Error> {
+    fn chat_loaded(&self, id: &str) -> Result<bool, Error> {
         Ok(conversation::is_loaded(&self.conn, id)?)
     }
 
-    fn mark_log_loaded(&self, id: &str, has_older: bool) -> Result<(), Error> {
-        Ok(conversation::mark_log_loaded(&self.conn, id, has_older)?)
+    fn mark_chat_loaded(&self, id: &str, has_older: bool) -> Result<(), Error> {
+        Ok(conversation::mark_chat_loaded(&self.conn, id, has_older)?)
     }
 
     fn set_has_older(&self, id: &str, has_older: bool) -> Result<(), Error> {
         Ok(conversation::set_has_older(&self.conn, id, has_older)?)
     }
 
-    fn unload_logs(&self) -> Result<(), Error> {
+    fn unload_chats(&self) -> Result<(), Error> {
         Ok(conversation::unload_all(&self.conn)?)
     }
 
@@ -313,8 +313,8 @@ impl Cache for Store {
         Ok(member::set_presence(&self.conn, id, presence)?)
     }
 
-    fn log(&self, conversation_id: &str) -> Result<(Vec<Message>, bool), Error> {
-        Ok(message::log(&self.conn, conversation_id)?)
+    fn chat(&self, conversation_id: &str) -> Result<(Vec<Message>, bool), Error> {
+        Ok(message::chat(&self.conn, conversation_id)?)
     }
 
     fn replies(&self, root_id: &str) -> Result<Option<(Vec<Message>, bool)>, Error> {
@@ -391,8 +391,8 @@ impl Cache for Store {
         )?)
     }
 
-    fn clear_log(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error> {
-        Ok(message::clear_log(&self.conn, conversation_id, up_to_seq)?)
+    fn clear_chat(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error> {
+        Ok(message::clear_chat(&self.conn, conversation_id, up_to_seq)?)
     }
 
     fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error> {

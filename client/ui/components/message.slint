@@ -136,7 +136,7 @@ component WayOut inherits Rectangle {
     }
 }
 
-// The one message component, used in the log, as the root of a thread and for
+// The one message component, used in the chat, as the root of a thread and for
 // every thread reply.
 export component MessageItem inherits Rectangle {
     in property <Message> message;
@@ -168,7 +168,7 @@ export component MessageItem inherits Rectangle {
     private property <length> status-gap: root.message.delivery == Delivery.none || root.not-sent ? 0px : Theme.icon-size-large + 6px;
 
     // Hugs the content: left to the layout, a row would grow into spare space
-    // and scatter a short log over the whole height of the window.
+    // and scatter a short chat over the whole height of the window.
     height: body.preferred-height + root.headroom;
 
     background: area.has-hover ? Theme.bg-subtle : transparent;

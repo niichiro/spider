@@ -25,7 +25,7 @@ async fn a_chat_asked_for_before_its_list_came_is_shown_once_it_is() {
     core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
-    // Nothing is held of it yet: an empty log, and no word of an error.
+    // Nothing is held of it yet: an empty chat, and no word of an error.
     let early = opened(&mut core).await;
     assert_eq!(early.conversation_id, WITH_LENA);
     assert!(early.messages.is_empty());
@@ -177,7 +177,7 @@ async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_st
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::LogOpened(_) | Change::CoreFailed(_)),
+            |change| matches!(change, Change::ChatOpened(_) | Change::CoreFailed(_)),
             LATE,
         )
         .await;
@@ -197,7 +197,8 @@ async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_st
             .any(|chat| chat.kind == ConversationKind::Channel),
         "{chats:?}"
     );
-    let unwanted = |change: &Change| matches!(change, Change::LogOpened(_) | Change::CoreFailed(_));
+    let unwanted =
+        |change: &Change| matches!(change, Change::ChatOpened(_) | Change::CoreFailed(_));
     // Up to the server being heard, and after it.
     let heard = again
         .until(|change| matches!(change, Change::Connectivity(ConnectivityStatus::Online)))
@@ -244,9 +245,9 @@ async fn a_cache_that_cannot_be_opened_is_made_anew_and_the_member_is_in_all_the
         "known again as they were"
     );
     assert_eq!(conversations(&mut again).await.len(), first.chats.len());
-    let log = opened(&mut again).await;
-    assert_eq!(log.conversation_id, GENERAL);
-    assert_eq!(ids(&log.messages), ids(&first.landing.messages));
+    let chat = opened(&mut again).await;
+    assert_eq!(chat.conversation_id, GENERAL);
+    assert_eq!(ids(&chat.messages), ids(&first.landing.messages));
     again.stop().await;
 }
 
@@ -279,6 +280,6 @@ async fn a_chat_that_goes_while_another_is_open_leaves_the_open_one_where_it_is(
         .await;
     signed
         .core
-        .hears_nothing_of(|change| matches!(change, Change::LogOpened(_)), LATE)
+        .hears_nothing_of(|change| matches!(change, Change::ChatOpened(_)), LATE)
         .await;
 }

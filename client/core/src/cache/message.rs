@@ -12,7 +12,7 @@ const COLUMNS: &str = "id, conversation_id, seq, thread_root_id, author_id, crea
      edited, deleted, text, reply_count, reply_authors, last_reply_ms, unread_replies, \
      recipients, reactions, failed, has_older_replies";
 
-pub(crate) fn log(
+pub(crate) fn chat(
     conn: &Connection,
     conversation_id: &str,
 ) -> rusqlite::Result<(Vec<Message>, bool)> {
@@ -220,7 +220,7 @@ fn in_sql(seq: u64) -> i64 {
 }
 
 /// Up to `up_to_seq`: what came later than the page stays.
-pub(crate) fn clear_log(
+pub(crate) fn clear_chat(
     conn: &Connection,
     conversation_id: &str,
     up_to_seq: u64,
@@ -342,7 +342,7 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
         [PAGE],
     )?;
     // A thread whose root went with the tail of its chat can no longer be
-    // opened from the log.
+    // opened from the chat.
     conn.execute(
         "DELETE FROM message
          WHERE thread_root_id IS NOT NULL

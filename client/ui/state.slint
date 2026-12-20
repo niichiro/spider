@@ -25,9 +25,9 @@ export global AppData {
     in-out property <string> active-conversation-id;
     in property <Conversation> active-conversation;
     in property <[Message]> messages;
-    // Messages wait before the log; asking for them is "Earlier messages".
+    // Messages wait before the chat; asking for them is "Earlier messages".
     in property <bool> has-older: false;
-    // A page of older messages is being put on top of the log: the log keeps
+    // A page of older messages is being put on top of the chat: the chat keeps
     // what is on screen where it is, and says so by clearing this.
     in-out property <bool> anchoring: false;
     // Who is typing in the open chat, or in the open thread, as one line. Empty when nobody is.
@@ -65,10 +65,10 @@ export global Actions {
     callback sign-in(email: string, workspace-id: string, password: string);
     callback sign-out();
     callback open-conversation(id: string);
-    // The log, or the replies of the open thread, reached their top.
+    // The chat, or the replies of the open thread, reached their top.
     callback load-older();
     callback load-older-replies();
-    // Whether the end of the log, or of the open thread, is on screen: what
+    // Whether the end of the chat, or of the open thread, is on screen: what
     // lands there is read.
     callback set-reading(thread-root-id: string, reading: bool);
     // A message the server would not take is sent again, or dropped.

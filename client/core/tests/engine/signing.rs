@@ -1,6 +1,6 @@
 use super::support::{
-    Door, GENERAL, LATE, LENA, MAIN, ME, MY_EMAIL, PASSWORD, Running, WITH_LENA, ids, kept_session,
-    log_where, mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in,
+    Door, GENERAL, LATE, LENA, MAIN, ME, MY_EMAIL, PASSWORD, Running, WITH_LENA, chat_where, ids,
+    kept_session, mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in,
     signed_in_on, still_open,
 };
 use jiff::{SignedDuration, Timestamp};
@@ -86,8 +86,8 @@ async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_sessio
         .await;
     core.ask(sign_in());
     online(&mut core).await;
-    let log = opened(&mut core).await;
-    assert_eq!(log.conversation_id, GENERAL);
+    let chat = opened(&mut core).await;
+    assert_eq!(chat.conversation_id, GENERAL);
     // The lookup answers now: it was asked before the session there is, and nothing of it is heard in it.
     app.release(Held::Workspaces);
     let of_the_lookup =
@@ -99,7 +99,7 @@ async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_sessio
             .answer(LENA, GENERAL, "", "After the lookup answered".to_owned())
             .expect("posted");
     });
-    let (upserted, _) = log_where(&mut core, |upserted, _| {
+    let (upserted, _) = chat_where(&mut core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.text == "After the lookup answered")
@@ -240,7 +240,7 @@ async fn a_sign_in_asked_for_while_the_sign_out_is_on_its_way_is_made_once_the_m
     signed
         .core
         .until(|change| {
-            matches!(change, Change::LogOpened(log) if log.conversation_id == WITH_LENA && !log.messages.is_empty())
+            matches!(change, Change::ChatOpened(chat) if chat.conversation_id == WITH_LENA && !chat.messages.is_empty())
         })
         .await;
 }

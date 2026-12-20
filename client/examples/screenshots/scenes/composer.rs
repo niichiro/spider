@@ -22,9 +22,9 @@ use crate::{
 /// What is typed into a composer: the list of names behind `@`, taken with
 /// Enter, Tab and the mouse; Esc with a list up; selecting text with the mouse.
 pub(super) fn scenes() -> Vec<Scene> {
-    // Fingerprints taken while the scenes act: the log under where the list
+    // Fingerprints taken while the scenes act: the chat under where the list
     // comes up, before and with the long list.
-    let bare_log = Rc::new(Cell::new(0));
+    let bare_chat = Rc::new(Cell::new(0));
     let long_list = Rc::new(Cell::new(0));
     // The window only has a new size a tick after it was asked for, so the
     // pointer waits for the scene after the resize.
@@ -47,11 +47,11 @@ pub(super) fn scenes() -> Vec<Scene> {
         scene_shown(
             "25-mention-list",
             {
-                let bare_log = bare_log.clone();
+                let bare_chat = bare_chat.clone();
                 move |ui| {
                     click(ui, COMPOSER);
                     let shot = ui.window().take_snapshot().expect("snapshot of the window");
-                    bare_log.set(region_hash(&shot, MENTION_LIST));
+                    bare_chat.set(region_hash(&shot, MENTION_LIST));
                     type_text(ui, "@");
                 }
             },
@@ -132,7 +132,7 @@ pub(super) fn scenes() -> Vec<Scene> {
             |ui| expect_sent(ui, 11, None),
             move |shot| {
                 expect(
-                    region_hash(shot, MENTION_LIST) == bare_log.get(),
+                    region_hash(shot, MENTION_LIST) == bare_chat.get(),
                     "the list did not go away without a trace",
                 )
             },
@@ -311,7 +311,7 @@ pub(super) fn scenes() -> Vec<Scene> {
     ]
 }
 
-/// The log ends with a message by Pavel, after `rows` messages in all; with
+/// The chat ends with a message by Pavel, after `rows` messages in all; with
 /// `text`, that message reads as `marked(text)`.
 pub(super) fn expect_sent(ui: &AppWindow, rows: usize, text: Option<&str>) -> Result<(), String> {
     let data = data(ui);

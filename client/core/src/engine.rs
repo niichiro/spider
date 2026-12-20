@@ -20,7 +20,7 @@ use crate::remote::{Access, Api, FetchedPage, Remote, Tokens};
 use crate::session::{self, Session};
 use crate::view::{ChatOrThread, Shown, TypingDue, TypingToTell, View};
 use crate::wire;
-use crate::{Change, Command, Failure, Log, Page, Password, Reason, Thread};
+use crate::{Change, Chat, Command, Failure, Page, Password, Reason, Thread};
 
 const REFRESH_AHEAD: SignedDuration = SignedDuration::from_secs(60);
 /// The least time between two renewals too: a token that lives no longer than [`REFRESH_AHEAD`] would otherwise be renewed in a loop.
@@ -52,12 +52,12 @@ enum Request {
     },
     SignOut,
     Send(Box<Message>),
-    /// The last page of the log: it takes the place of what is shown.
-    Log {
+    /// The last page of the chat: it takes the place of what is shown.
+    Chat {
         conversation_id: String,
     },
     /// A page before the oldest one the cache holds.
-    OlderLog {
+    OlderChat {
         conversation_id: String,
         before_seq: u64,
     },
@@ -142,15 +142,15 @@ impl Request {
                 Outcome::Done
             }
             Request::Send(message) => Outcome::Sent(remote.send(token, message).await?),
-            Request::Log { conversation_id } => {
-                Outcome::Page(remote.log(token, conversation_id, 0, page).await?)
+            Request::Chat { conversation_id } => {
+                Outcome::Page(remote.chat(token, conversation_id, 0, page).await?)
             }
-            Request::OlderLog {
+            Request::OlderChat {
                 conversation_id,
                 before_seq,
             } => Outcome::Page(
                 remote
-                    .log(token, conversation_id, *before_seq, page)
+                    .chat(token, conversation_id, *before_seq, page)
                     .await?,
             ),
             Request::Replies { root_id } => {
@@ -235,10 +235,10 @@ struct Engine<R: Remote, C: Cache> {
 struct OnItsWay {
     /// A message is with the server: the next one waits for it, in the order they came.
     message: bool,
-    older_log: bool,
+    older_chat: bool,
     older_replies: bool,
-    /// The chat whose log is loaded anew: what the stream brings waits meanwhile ([`Engine::stream_may_come`]).
-    log_loading: Option<String>,
+    /// The chat loaded anew: what the stream brings waits meanwhile ([`Engine::stream_may_come`]).
+    chat_loading: Option<String>,
     /// The UI moved to a chat or a thread that is still on its way: who types there is told of as it is
     /// shown, for the showing wipes what was told of before ([`Engine::log_came`], [`Engine::replies_came`]).
     typing_after_showing: bool,
@@ -267,10 +267,10 @@ struct Renewal {
 }
 
 impl OnItsWay {
-    /// The load of this chat's log ended; of another chat's, still on its way, the stream keeps waiting.
-    fn log_load_ended(&mut self, conversation_id: &str) {
-        if self.log_loading.as_deref() == Some(conversation_id) {
-            self.log_loading = None;
+    /// The load of this chat ended; of another one, still on its way, the stream keeps waiting.
+    fn chat_load_ended(&mut self, conversation_id: &str) {
+        if self.chat_loading.as_deref() == Some(conversation_id) {
+            self.chat_loading = None;
         }
     }
 
@@ -628,7 +628,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 conversation_id,
                 thread_root_id: None,
             });
-            self.show_log(emit)?;
+            self.show_chat(emit)?;
         }
         self.plan_token_refresh();
         self.connect(events, emit)
@@ -855,15 +855,15 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 self.accepted_by_server(row, &message.id, message.is_reply(), emit)?;
                 self.send_pending()?;
             }
-            (Request::Log { conversation_id }, Outcome::Page(page)) => {
-                return self.log_came(conversation_id, page, emit);
+            (Request::Chat { conversation_id }, Outcome::Page(page)) => {
+                return self.chat_came(conversation_id, page, emit);
             }
             (
-                Request::OlderLog {
+                Request::OlderChat {
                     conversation_id, ..
                 },
                 Outcome::Page(page),
-            ) => return self.older_log_came(conversation_id, page, emit),
+            ) => return self.older_chat_came(conversation_id, page, emit),
             (Request::Replies { root_id }, Outcome::Page(page)) => {
                 return self.replies_came(root_id, page, emit);
             }
@@ -927,13 +927,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             Request::Send(message) => {
                 return self.message_refused(*message, failure, emit);
             }
-            Request::Log { conversation_id } => {
-                self.on_its_way.log_load_ended(&conversation_id);
+            Request::Chat { conversation_id } => {
+                self.on_its_way.chat_load_ended(&conversation_id);
                 // Asked for again when the stream is back.
                 tracing::debug!(%failure, chat = %conversation_id, "the log was not brought");
             }
-            Request::OlderLog { .. } => {
-                self.on_its_way.older_log = false;
+            Request::OlderChat { .. } => {
+                self.on_its_way.older_chat = false;
                 tracing::debug!(%failure, "no older messages were brought");
             }
             Request::Replies { root_id } => {
@@ -1068,16 +1068,16 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             self.tell_typing_now(place, false);
         }
         self.cache_mut().set_open_conversation(Some(id))?;
-        // Offline, or not yet in step, the log is what the cache holds; the
+        // Offline, or not yet in step, the chat is what the cache holds; the
         // server is asked for it once the stream is back. Asked for, it is
         // shown as it comes.
-        let loaded = self.cache().log_loaded(id)?;
+        let loaded = self.cache().chat_loaded(id)?;
         if self.link.in_step() && !loaded {
             self.on_its_way.typing_after_showing = true;
-            self.load_log(id)?;
+            self.load_chat(id)?;
             return Ok(());
         }
-        self.show_log(emit)?;
+        self.show_chat(emit)?;
         self.show_typing(emit);
         Ok(())
     }
@@ -1089,8 +1089,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if open.thread_root_id.as_deref() == Some(root) {
             return Ok(());
         }
-        // A thread is opened from its root, which the log of the open chat
-        // shows.
+        // A thread is opened from its root, which the open chat shows.
         let shown = self.cache().message(root)?.is_some_and(|row| {
             row.thread_root_id.is_none() && row.conversation_id == open.conversation_id
         });
@@ -1152,7 +1151,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         );
         self.cache_mut().keep_message(&pending)?;
         let touched = Touched {
-            log: vec![pending.clone()],
+            chat: vec![pending.clone()],
             thread: vec![pending],
             ..Touched::default()
         };
@@ -1194,7 +1193,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if self.cache_mut().set_failed(&key, true)? {
             message.failed = true;
             let touched = Touched {
-                log: vec![message.clone()],
+                chat: vec![message.clone()],
                 thread: vec![message],
                 ..Touched::default()
             };
@@ -1219,11 +1218,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             let gone = if was_reply {
                 &mut touched.thread_gone
             } else {
-                &mut touched.log_gone
+                &mut touched.chat_gone
             };
             gone.push(key.to_owned());
         }
-        touched.log.push(row.clone());
+        touched.chat.push(row.clone());
         touched.thread.push(row);
         self.show_touched(&touched, emit);
         Ok(())
@@ -1233,7 +1232,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         self.cache_mut().set_failed(message_id, false)?;
         let mut touched = Touched::default();
         if let Some(row) = self.cache().message(message_id)? {
-            touched.log.push(row.clone());
+            touched.chat.push(row.clone());
             touched.thread.push(row);
         }
         self.show_touched(&touched, emit);
@@ -1249,7 +1248,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 let gone = if reply {
                     &mut touched.thread_gone
                 } else {
-                    &mut touched.log_gone
+                    &mut touched.chat_gone
                 };
                 gone.push(message_id.to_owned());
             }
@@ -1261,7 +1260,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     /// One page is asked for at a time: asked for again, it would be the same page.
     fn load_older(&mut self) -> Result<(), Error> {
-        if !self.link.in_step() || self.on_its_way.older_log {
+        if !self.link.in_step() || self.on_its_way.older_chat {
             return Ok(());
         }
         let Some(open) = self.view.open.clone() else {
@@ -1270,9 +1269,9 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(before_seq) = self.cache().oldest_seq(&open.conversation_id, None)? else {
             return Ok(());
         };
-        self.on_its_way.older_log = true;
+        self.on_its_way.older_chat = true;
         self.call(
-            Request::OlderLog {
+            Request::OlderChat {
                 conversation_id: open.conversation_id,
                 before_seq,
             },
@@ -1281,13 +1280,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    fn older_log_came(
+    fn older_chat_came(
         &mut self,
         conversation_id: String,
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.older_log = false;
+        self.on_its_way.older_chat = false;
         self.cache_mut().in_transaction(|cache| {
             for row in &page.messages {
                 cache.keep_message(row)?;
@@ -1302,7 +1301,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             .as_ref()
             .is_some_and(|open| open.conversation_id == conversation_id)
         {
-            emit(Change::LogPrepended(Box::new(Page {
+            emit(Change::ChatPrepended(Box::new(Page {
                 messages: page.messages,
                 has_older: page.has_older,
             })));
@@ -1553,12 +1552,12 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    pub(super) fn show_log(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+    pub(super) fn show_chat(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
-        let (messages, has_older) = self.cache().log(&open.conversation_id)?;
-        emit(Change::LogOpened(Box::new(Log {
+        let (messages, has_older) = self.cache().chat(&open.conversation_id)?;
+        emit(Change::ChatOpened(Box::new(Chat {
             conversation_id: open.conversation_id,
             messages,
             has_older,
@@ -1592,14 +1591,14 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    pub(super) fn load_log(&mut self, conversation_id: &str) -> Result<(), Error> {
+    pub(super) fn load_chat(&mut self, conversation_id: &str) -> Result<(), Error> {
         // Already asked for: the answer shows it.
-        if self.on_its_way.log_loading.as_deref() == Some(conversation_id) {
+        if self.on_its_way.chat_loading.as_deref() == Some(conversation_id) {
             return Ok(());
         }
-        self.on_its_way.log_loading = Some(conversation_id.to_owned());
+        self.on_its_way.chat_loading = Some(conversation_id.to_owned());
         self.call(
-            Request::Log {
+            Request::Chat {
                 conversation_id: conversation_id.to_owned(),
             },
             false,
@@ -1607,20 +1606,20 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    fn log_came(
+    fn chat_came(
         &mut self,
         conversation_id: String,
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.log_load_ended(&conversation_id);
+        self.on_its_way.chat_load_ended(&conversation_id);
         self.cache_mut().in_transaction(|cache| {
             // What came later than the page stays: a message of the member's own, taken meanwhile.
-            cache.clear_log(&conversation_id, newest_in(&page.messages))?;
+            cache.clear_chat(&conversation_id, newest_in(&page.messages))?;
             for row in &page.messages {
                 cache.keep_message(row)?;
             }
-            cache.mark_log_loaded(&conversation_id, page.has_older)
+            cache.mark_chat_loaded(&conversation_id, page.has_older)
         })?;
         // Shown where the chat is still the open one.
         if self
@@ -1629,7 +1628,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             .as_ref()
             .is_some_and(|open| open.conversation_id == conversation_id)
         {
-            self.show_log(emit)?;
+            self.show_chat(emit)?;
             if std::mem::take(&mut self.on_its_way.typing_after_showing) {
                 self.show_typing(emit);
             }
@@ -1646,7 +1645,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 }
                 emit(Change::ThreadClosed);
             }
-            // A thread still open whose replies are not there is asked for now: its root came with the log.
+            // A thread still open whose replies are not there is asked for now: its root came with the chat.
             if let Some(root) = self
                 .view
                 .open
@@ -1715,13 +1714,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(open) = self.view.open.as_ref() else {
             return;
         };
-        let in_log = of_open_place(&touched.log, |row| {
+        let in_chat = of_open_place(&touched.chat, |row| {
             row.conversation_id == open.conversation_id && row.thread_root_id.is_none()
         });
-        if !in_log.is_empty() || !touched.log_gone.is_empty() {
-            emit(Change::LogChanged {
-                upserted: in_log,
-                removed: touched.log_gone.clone(),
+        if !in_chat.is_empty() || !touched.chat_gone.is_empty() {
+            emit(Change::ChatChanged {
+                upserted: in_chat,
+                removed: touched.chat_gone.clone(),
             });
         }
         let Some(root) = open.thread_root_id.as_deref() else {
@@ -1785,7 +1784,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                         // What is kept is no longer known to be whole: the server is asked again, from a snapshot;
                         // what is still on its way is the member's and stays.
                         cache.drop_accepted()?;
-                        cache.unload_logs()?;
+                        cache.unload_chats()?;
                         cache.set_stream_seq(0)?;
                         over = true;
                         return Ok(());
@@ -1903,10 +1902,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
     }
 
-    /// While a log is loaded anew, what the stream brings waits: the page takes the place of what is shown,
+    /// While a chat is loaded anew, what the stream brings waits: the page takes the place of what is shown,
     /// and what came after it on the server is to be applied after it here.
     fn stream_may_come(&self) -> bool {
-        self.on_its_way.log_loading.is_none() && self.on_its_way.replies_loading.is_none()
+        self.on_its_way.chat_loading.is_none() && self.on_its_way.replies_loading.is_none()
     }
 
     /// The stream brought the client in step: what could not be asked for until now is.
@@ -1915,9 +1914,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
-        if !self.cache().log_loaded(&open.conversation_id)? {
-            // The replies of the open thread are asked for once the log is there ([`Engine::log_came`]).
-            self.load_log(&open.conversation_id)?;
+        if !self.cache().chat_loaded(&open.conversation_id)? {
+            // The replies of the open thread are asked for once the chat is loaded
+            // ([`Engine::chat_came`]).
+            self.load_chat(&open.conversation_id)?;
         } else if let Some(root) = &open.thread_root_id
             && !self.cache().replies_loaded(root)?
         {

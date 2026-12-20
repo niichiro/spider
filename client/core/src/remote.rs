@@ -116,7 +116,7 @@ pub(crate) trait Remote: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Message, Failure>> + Send;
 
     /// Up to `limit` messages before `before` (0: from the newest), oldest first.
-    fn log(
+    fn chat(
         &self,
         token: &str,
         conversation_id: &str,
@@ -418,7 +418,7 @@ impl Remote for Api {
             .map(|from| wire::message(&from))
     }
 
-    async fn log(
+    async fn chat(
         &self,
         token: &str,
         conversation_id: &str,
@@ -608,7 +608,7 @@ mod tests {
             .expect("the server starts");
         let api = Api::new(&format!("http://{address}")).expect("an address");
         let failure = api
-            .log("sat_\n", "general", 0, 1)
+            .chat("sat_\n", "general", 0, 1)
             .await
             .expect_err("a token that is not on the call opens nothing");
         assert!(!failure.server_not_reached(), "{failure}");

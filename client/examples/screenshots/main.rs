@@ -360,7 +360,7 @@ fn rows(
     })
 }
 
-/// Hover effects and popups are outlined boxes on a white log, so a handful
+/// Hover effects and popups are outlined boxes on a white chat, so a handful
 /// means the box is there and none means it is not.
 fn dark_pixels(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region) -> usize {
     rows(shot, region)

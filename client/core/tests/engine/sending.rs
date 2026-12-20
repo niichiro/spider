@@ -1,6 +1,6 @@
 use super::support::{
     ANSWER_AFTER, EARLY, GENERAL, HEARTBEAT, IDLE, LATE, LENA, LENA_EMAIL, MAIN, ME, PASSWORD,
-    RANDOM, READ_AFTER, SignedIn, TYPING_AFTER, WHILE, WITH_LENA, got, log_where, mine_got,
+    RANDOM, READ_AFTER, SignedIn, TYPING_AFTER, WHILE, WITH_LENA, chat_where, got, mine_got,
     nowhere, offline, online, opened, reply_taken, said_in, signed_in, the_one, thread_opened,
     thread_where, typing_where,
 };
@@ -33,7 +33,7 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
     assert_eq!(sending.text, "The receipts are in.");
     assert!(sent_at.elapsed() < TYPING_AFTER - EARLY);
     let key = sending.id;
-    let (sent, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
+    let (sent, removed) = chat_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
     assert_ne!(sent[0].id, key);
     assert_eq!(removed, [key]);
     assert_eq!(sent.len(), 1);
@@ -48,7 +48,7 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
         sent_at.elapsed() >= TYPING_AFTER - EARLY,
         "she types after a second"
     );
-    log_where(&mut signed.core, |upserted, _| {
+    chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.id == sent[0].id && row.delivery(ME) == Some(Delivery::Read))
@@ -63,7 +63,7 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
     signed
         .core
         .until(|change| {
-            answered |= matches!(change, Change::LogChanged { upserted, .. }
+            answered |= matches!(change, Change::ChatChanged { upserted, .. }
                 if upserted.iter().any(|row| row.author_id == LENA));
             quiet |= matches!(change, Change::Typing { members, .. } if members.is_empty());
             answered && quiet
@@ -105,7 +105,7 @@ async fn a_message_the_server_will_not_take_is_shown_failed_and_can_be_tried_or_
     signed.core.ask(Command::Discard {
         message_id: key.clone(),
     });
-    let (left, removed) = log_where(&mut signed.core, |_, removed| !removed.is_empty()).await;
+    let (left, removed) = chat_where(&mut signed.core, |_, removed| !removed.is_empty()).await;
     assert_eq!(removed, [key]);
     assert!(left.is_empty());
 }
@@ -132,7 +132,7 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
             |change| {
                 matches!(
                     change,
-                    Change::LogChanged { .. } | Change::Connectivity(ConnectivityStatus::Online)
+                    Change::ChatChanged { .. } | Change::Connectivity(ConnectivityStatus::Online)
                 )
             },
             Duration::from_secs(2),
@@ -140,7 +140,7 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
         .await;
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    let (sent, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
+    let (sent, removed) = chat_where(&mut signed.core, |_, removed| removed.contains(&key)).await;
     assert_eq!(removed, [key]);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text, text);
@@ -168,7 +168,7 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
         .until(|change| {
             match change {
                 Change::Connectivity(ConnectivityStatus::Offline) => gone = true,
-                Change::LogChanged { upserted, .. } => {
+                Change::ChatChanged { upserted, .. } => {
                     mine |= upserted
                         .iter()
                         .any(|row| row.text == text && row.delivery(ME).is_some());
@@ -186,7 +186,7 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
             |change| {
                 matches!(
                     change,
-                    Change::LogChanged { upserted, .. }
+                    Change::ChatChanged { upserted, .. }
                         if upserted.iter().any(|row| {
                             row.text == text && row.delivery(ME) == Some(Delivery::Failed)
                         })
@@ -197,7 +197,7 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
         .await;
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    let (read, _) = log_where(&mut signed.core, |upserted, _| {
+    let (read, _) = chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.text == text && row.delivery(ME) == Some(Delivery::Read))
@@ -288,10 +288,10 @@ async fn typing_of(events: &mut Streaming<EventEnvelope>) -> TypingEvent {
 async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
     let mut signed = signed_in().await;
     let before = said_in(GENERAL, &signed.app).len();
-    let of_the_log = |change: &Change| {
+    let of_the_chat = |change: &Change| {
         matches!(
             change,
-            Change::LogChanged { .. } | Change::LogOpened(_) | Change::CoreFailed(_)
+            Change::ChatChanged { .. } | Change::ChatOpened(_) | Change::CoreFailed(_)
         )
     };
     // No text, or none but space.
@@ -302,7 +302,7 @@ async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
             text,
         });
     }
-    // A chat the member is not in, in its log or in a thread of it.
+    // A conversation the member is not in, in the chat or in a thread of it.
     for thread_root_id in [None, Some("m1".to_owned())] {
         signed.core.ask(Command::Send {
             conversation_id: "nowhere".into(),
@@ -312,7 +312,7 @@ async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
     }
     signed
         .core
-        .hears_nothing_of(of_the_log, Duration::from_millis(500))
+        .hears_nothing_of(of_the_chat, Duration::from_millis(500))
         .await;
     assert_eq!(said_in(GENERAL, &signed.app).len(), before);
 }
@@ -333,8 +333,8 @@ async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_memb
     signed.core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
-    let log = opened(&mut signed.core).await;
-    let root = log
+    let chat = opened(&mut signed.core).await;
+    let root = chat
         .messages
         .last()
         .expect("a message to hang a thread on")
@@ -355,15 +355,15 @@ async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_memb
     assert_eq!(stopped.until_ms, 0, "taken back at once");
     assert!(typing_till(&mut events, soon).await.is_none());
 
-    // From the log into the thread beside it: taken back from the log, and
+    // From the chat into the thread beside it: taken back from the chat, and
     // said of in the thread.
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),
     });
     thread_opened(&mut signed.core).await;
     signed.core.ask(key(None, true));
-    let in_the_log = typing_of(&mut events).await;
-    assert!(in_the_log.until_ms > 0 && in_the_log.thread_root_id.is_empty());
+    let in_the_chat = typing_of(&mut events).await;
+    assert!(in_the_chat.until_ms > 0 && in_the_chat.thread_root_id.is_empty());
     signed.core.ask(key(Some(&root), true));
     let taken_back = typing_of(&mut events).await;
     assert!(
@@ -519,7 +519,7 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     let of_the_thread = |change: &Change| {
         matches!(
             change,
-            Change::ThreadChanged { .. } | Change::LogChanged { .. }
+            Change::ThreadChanged { .. } | Change::ChatChanged { .. }
         )
     };
 
@@ -571,7 +571,7 @@ async fn a_message_that_comes_while_another_is_on_its_way_is_shown_without_waiti
     });
     let (shown, removed) = timeout(
         LATE,
-        log_where(&mut signed.core, |rows, _| {
+        chat_where(&mut signed.core, |rows, _| {
             rows.iter().any(|row| row.text == "Meanwhile")
         }),
     )
@@ -586,7 +586,7 @@ async fn a_message_that_comes_while_another_is_on_its_way_is_shown_without_waiti
     assert!(removed.is_empty(), "{removed:?}");
     // Let go, the answer comes: the server took the member's message.
     signed.app.release(Held::Message);
-    let (_, removed) = log_where(&mut signed.core, |_, removed| removed.contains(&own.id)).await;
+    let (_, removed) = chat_where(&mut signed.core, |_, removed| removed.contains(&own.id)).await;
     assert_eq!(removed, [own.id]);
     signed.core.stop().await;
 }
@@ -611,11 +611,11 @@ async fn a_chat_is_opened_while_a_message_is_on_its_way() {
     signed
         .core
         .until(|change| match change {
-            Change::LogOpened(log) => log
+            Change::ChatOpened(chat) => chat
                 .messages
                 .iter()
                 .any(|row| row.text == "On its way" && row.id != own.id),
-            Change::LogChanged { upserted, removed } => {
+            Change::ChatChanged { upserted, removed } => {
                 removed.contains(&own.id) && upserted.iter().any(|row| row.text == "On its way")
             }
             _ => false,

@@ -6,12 +6,12 @@ use slint::{ComponentHandle, Model};
 use spider::SidePanel;
 
 use super::kit::{
-    actions, add_reaction, data, expect, expect_header, expect_profile_over_thread, last_message,
-    log_message, log_message_matching, open_busy_screen, open_chat, open_thread,
+    actions, add_reaction, chat_message, chat_message_matching, data, expect, expect_header,
+    expect_profile_over_thread, last_message, open_busy_screen, open_chat, open_thread,
     reply_in_open_thread, send_to_channel, show_profile, sign_in, sign_in_as_pavel,
 };
 use super::{
-    FIRST_EMOJI, HEADER, LAST_MESSAGE, LOG, PICKER_AREA, PICKER_FIRST_EMOJI, PROFILE_AVATAR,
+    CHAT, FIRST_EMOJI, HEADER, LAST_MESSAGE, PICKER_AREA, PICKER_FIRST_EMOJI, PROFILE_AVATAR,
     PROFILE_EMPTY, TOOLBAR_EDGE, TOOLBAR_REACTION, WHEEL_STEP,
 };
 use crate::{
@@ -259,7 +259,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                             "the root does not know about the reply",
                         )?;
                         expect(
-                            log_message(ui, &root.id).reply_count == 3,
+                            chat_message(ui, &root.id).reply_count == 3,
                             "the log does not know either",
                         )
                     },
@@ -269,7 +269,7 @@ pub(super) fn scenes() -> Vec<Scene> {
             reply_in_open_thread,
         ),
         scene("18-reaction-added", add_reaction, |ui| {
-            let message = log_message_matching(ui, |message| message.author_name == "Lena");
+            let message = chat_message_matching(ui, |message| message.author_name == "Lena");
             let reaction = message
                 .reactions
                 .row_data(0)
@@ -329,20 +329,20 @@ pub(super) fn scenes() -> Vec<Scene> {
 /// A wheel over the profile must stay there: the chat behind it is not what the
 /// user is scrolling. The picture from before the wheel is taken while acting.
 pub(super) fn wheel_over_profile() -> Scene {
-    let log_before = Rc::new(Cell::new(0));
-    let after = log_before.clone();
+    let chat_before = Rc::new(Cell::new(0));
+    let after = chat_before.clone();
     scene_shown(
         "13-wheel-stays-in-profile",
         move |ui| {
             show_profile(ui, "lena");
             let shot = ui.window().take_snapshot().expect("snapshot of the window");
-            log_before.set(region_hash(&shot, LOG));
+            chat_before.set(region_hash(&shot, CHAT));
             wheel(ui, PROFILE_EMPTY, WHEEL_STEP);
         },
         |_| Ok(()),
         move |shot| {
             expect(
-                region_hash(shot, LOG) == after.get(),
+                region_hash(shot, CHAT) == after.get(),
                 "the wheel over the profile scrolled the chat",
             )
         },

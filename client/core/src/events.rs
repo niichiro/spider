@@ -16,9 +16,9 @@ pub(crate) enum Flow {
 #[derive(Default)]
 pub(crate) struct Touched {
     /// What is shown now, as it stands.
-    pub log: Vec<Message>,
+    pub chat: Vec<Message>,
     /// What waited there and is gone: taken by the server, or taken back.
-    pub log_gone: Vec<String>,
+    pub chat_gone: Vec<String>,
     pub thread: Vec<Message>,
     pub thread_gone: Vec<String>,
     /// The stream brought the client in step: a snapshot came, or a replay ended.
@@ -135,7 +135,7 @@ fn ready(
     Ok(())
 }
 
-/// Only what the UI can show is kept: the end of a loaded log or of an opened thread.
+/// Only what the UI can show is kept: the end of a loaded chat or of an opened thread.
 /// What the member sent is theirs whatever chat it is in.
 fn message_new(
     view: &View,
@@ -167,7 +167,7 @@ fn message_new(
             let gone = if waited.is_reply() {
                 &mut touched.thread_gone
             } else {
-                &mut touched.log_gone
+                &mut touched.chat_gone
             };
             gone.push(waited.id.clone());
         }
@@ -236,7 +236,7 @@ fn read_receipt(
     let shown = if place.thread_root_id.is_some() {
         &mut touched.thread
     } else {
-        &mut touched.log
+        &mut touched.chat
     };
     for row in own {
         touch(shown, &row);
@@ -256,8 +256,8 @@ fn show_if_open(view: &View, row: &Message, touched: &mut Touched) {
             touch(&mut touched.thread, row);
         }
     } else {
-        touch(&mut touched.log, row);
-        // The root of the open thread is shown beside the log as well.
+        touch(&mut touched.chat, row);
+        // The root of the open thread is shown beside the chat as well.
         if open.thread_root_id.as_deref() == Some(row.id.as_str()) {
             touch(&mut touched.thread, row);
         }

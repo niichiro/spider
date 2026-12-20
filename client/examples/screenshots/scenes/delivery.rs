@@ -19,7 +19,7 @@ use crate::{
 /// What the server does on its own once given time, so a scene waits for what
 /// it is to show, not for a number of milliseconds.
 pub(super) fn scenes() -> Vec<Scene> {
-    // The checks the log showed before anything was sent, and once the
+    // The checks the chat showed before anything was sent, and once the
     // single check came.
     let checks_before = Rc::new(Cell::new(0));
     let single_check = Rc::new(Cell::new(0));
@@ -548,7 +548,7 @@ pub(super) fn scenes() -> Vec<Scene> {
             },
         ),
         // More than a page came in the chat while the stream was away, and the
-        // server says so: the log is asked for anew, and the root of the open
+        // server says so: the chat is asked for anew, and the root of the open
         // thread is no longer in it. The core lets the thread go; the profile
         // over it stays, as when the thread is closed by hand.
         once(

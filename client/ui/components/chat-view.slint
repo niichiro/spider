@@ -141,7 +141,7 @@ component ChatHeader inherits Rectangle {
     }
 }
 
-// Center column: header, the message log and the composer of the active chat.
+// Center column: header, the chat and the composer of the active conversation.
 export component ChatView inherits Rectangle {
     background: Theme.bg;
 
@@ -149,12 +149,12 @@ export component ChatView inherits Rectangle {
     out property <bool> mention-open: composer.mention-open;
 
     // Another chat was opened: start over, pinned to its latest message.
-    // What lands at the end of the log is read while the end is on screen.
+    // What lands at the end of the chat is read while the end is on screen.
     changed conversation-id => {
-        log.resume-following();
+        chat.resume-following();
         Actions.set-reading("", true);
     }
-    private property <bool> end-on-screen: log.follow-tail;
+    private property <bool> end-on-screen: chat.follow-tail;
     changed end-on-screen => { Actions.set-reading("", root.end-on-screen); }
 
     // The window leaves Escape to an open list, so it has to know about it;
@@ -170,9 +170,9 @@ export component ChatView inherits Rectangle {
         Rule { }
 
         // The messages, and under them the line of who is typing. The line
-        // belongs to the messages, but lives outside the log: it never covers
+        // belongs to the messages, but lives outside the chat: it never covers
         // a message, and it keeps its place while nobody types, so that the
-        // log above does not jump.
+        // chat above does not jump.
         VerticalLayout {
             vertical-stretch: 1;
             padding: 0px;
@@ -181,7 +181,7 @@ export component ChatView inherits Rectangle {
             Rectangle {
                 vertical-stretch: 1;
 
-                log := StickyScroll {
+                chat := StickyScroll {
                     anchoring <=> AppData.anchoring;
                     has-older: AppData.has-older;
                     load-older => { Actions.load-older(); }
@@ -191,7 +191,7 @@ export component ChatView inherits Rectangle {
                         padding-bottom: 6px;
                         spacing: 0px;
 
-                        if log.asking: Text {
+                        if chat.asking: Text {
                             text: "Loading earlier messages…";
                             color: Theme.text-secondary;
                             font-size: Theme.font-small;
@@ -231,7 +231,7 @@ export component ChatView inherits Rectangle {
                 }
 
                 // Shown when the user scrolled away from the newest messages.
-                if !log.follow-tail: Rectangle {
+                if !chat.follow-tail: Rectangle {
                     x: parent.width - self.width - 20px;
                     y: parent.height - self.height - 12px;
                     width: jump.preferred-width;
@@ -249,7 +249,7 @@ export component ChatView inherits Rectangle {
 
                     jump-tap := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { log.resume-following(); }
+                        clicked => { chat.resume-following(); }
                     }
                     jump := HorizontalLayout {
                         padding-left: 12px;
@@ -291,7 +291,7 @@ export component ChatView inherits Rectangle {
                     ? "Message #\{AppData.active-conversation.name}"
                     : "Message \{AppData.active-conversation.name}";
                 send(text) => {
-                    log.resume-following();
+                    chat.resume-following();
                     Actions.send-message(AppData.active-conversation-id, "", text);
                 }
             }

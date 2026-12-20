@@ -159,125 +159,125 @@ pub(super) const PAVEL_LAST_READ_MINUTES_AGO: [(&str, i64); 3] =
     [("dm-pavel-lena", 258), ("announce", 2881), ("random", 200)];
 
 pub(super) fn history(now: Millis) -> Vec<Message> {
-    let mut log = Seeder {
+    let mut seeder = Seeder {
         now,
         messages: Vec::new(),
     };
 
     // #general, yesterday
-    log.msg("general", "marina", 1500, "Morning, team! ☀️ Reminder: the **session opening** is this Friday at 10:00 in the main hall.");
-    let edited = log.msg(
+    seeder.msg("general", "marina", 1500, "Morning, team! ☀️ Reminder: the **session opening** is this Friday at 10:00 in the main hall.");
+    let edited = seeder.msg(
         "general",
         "denis",
         1470,
         "Got it. I'll have the room list ready by Thursday afternoon.",
     );
-    log.edited(&edited);
+    seeder.edited(&edited);
 
     // #general, today
-    log.msg(
+    seeder.msg(
         "general",
         "lena",
         540,
         "Posted the new **onboarding flow** to #design — would love a second pair of eyes 👀",
     );
-    let shifts = log.reacted(
+    let shifts = seeder.reacted(
         "general",
         "timur",
         512,
         "The API for the *shift schedule* is live: `GET /api/v1/shifts?week=2026-W14`.\nDocs live in [shifts.md](https://artek.example/docs/shifts).",
         &[("👍", &["lena", "marina", "pavel"]), ("✅", &["marina"])],
     );
-    log.reply(&shifts, "lena", 505, "Does it filter by squad too?");
-    let rolled_out = log.reply(
+    seeder.reply(&shifts, "lena", 505, "Does it filter by squad too?");
+    let rolled_out = seeder.reply(
         &shifts,
         "timur",
         498,
         "Yes — add `?squad=orca`. Rolling out in five minutes.",
     );
-    log.edited(&rolled_out);
+    seeder.edited(&rolled_out);
 
-    let client = log.reacted(
+    let client = seeder.reacted(
         "general",
         "pavel",
         430,
         "Moving the client to **Slint** with the femtovg renderer: no CPU rendering, no Skia.\n\n- GPU only, OpenGL through femtovg\n- 1024x768 is the floor",
         &[("🎉", &["lena", "timur", "marina", "pavel"]), ("🚀", &["lena", "timur"]), ("🔥", &["ilya"])],
     );
-    log.reply(
+    seeder.reply(
         &client,
         "marina",
         420,
         "How does it behave on the old netbooks in the library?",
     );
-    log.reply(
+    seeder.reply(
         &client,
         "pavel",
         402,
         "60 fps on the integrated GPU, memory stays under 40 MB.",
     );
 
-    log.reacted(
+    seeder.reacted(
         "general",
         "marina",
         355,
         "@channel The bus for the seaside excursion leaves at **09:15** tomorrow. Please be at the gate ten minutes early.",
         &[("🙌", &["pavel", "lena", "olga", "timur", "katya"]), ("👀", &["ilya"])],
     );
-    log.msg(
+    seeder.msg(
         "general",
         "ilya",
         300,
         "Back from the off-site, catching up on threads now 😅",
     );
-    log.reacted(
+    seeder.reacted(
         "general",
         "olga",
         180,
         "Photos from the campfire evening are in the shared folder: [drive](https://artek.example/drive/campfire).",
         &[("❤️", &["lena", "marina", "timur", "katya", "sasha", "pavel"]), ("✨", &["marina"])],
     );
-    log.msg(
+    seeder.msg(
         "general",
         "pavel",
         12,
         "Next up: threads and the reaction picker.",
     );
-    let folded = log.msg(
+    let folded = seeder.msg(
         "general",
         "pavel",
         9,
         "Adding a profile card that opens over the thread panel.",
     );
-    log.edited(&folded);
+    seeder.edited(&folded);
 
     // #design
-    log.msg(
+    seeder.msg(
         "design",
         "lena",
         1380,
         "Design review at 16:00 — agenda: onboarding, empty states, dark mode.",
     );
-    let sidebar = log.msg(
+    let sidebar = seeder.msg(
         "design",
         "pavel",
         220,
         "Can we make the **sidebar** collapsible at 1024px? It eats a lot of the log.",
     );
-    let options = log.reacted(
+    let options = seeder.reacted(
         "design",
         "lena",
         214,
         "Good point. I'll prepare two options: *narrow* and *icon-only*.",
         &[("👍", &["pavel"])],
     );
-    log.reply(
+    seeder.reply(
         &options,
         "pavel",
         209,
         "Icon-only would match Slack. Narrow is fine as a fallback.",
     );
-    log.reply(
+    seeder.reply(
         &sidebar,
         "katya",
         150,
@@ -285,15 +285,15 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     );
 
     // #eng, private
-    log.msg("eng", "timur", 95, "Deploying the schedule migration in ten minutes. Expect about two minutes of read-only mode.");
-    log.reacted(
+    seeder.msg("eng", "timur", 95, "Deploying the schedule migration in ten minutes. Expect about two minutes of read-only mode.");
+    seeder.reacted(
         "eng",
         "ilya",
         88,
         "On-call handover doc is up to date: [runbook](https://artek.example/runbook).",
         &[("✅", &["timur", "pavel"])],
     );
-    log.msg(
+    seeder.msg(
         "eng",
         "pavel",
         41,
@@ -301,16 +301,16 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     );
 
     // #random
-    log.reacted(
+    seeder.reacted(
         "random",
         "olga",
         200,
         "Who is up for a movie night on Saturday? 🍿",
         &[("🙌", &["denis", "sasha", "katya"]), ("😄", &["ilya"])],
     );
-    log.msg("random", "sasha", 190, "+1, as long as it is not horror.");
-    log.msg("random", "katya", 150, "I'll bring the popcorn.");
-    log.msg(
+    seeder.msg("random", "sasha", 190, "+1, as long as it is not horror.");
+    seeder.msg("random", "katya", 150, "I'll bring the popcorn.");
+    seeder.msg(
         "random",
         "denis",
         20,
@@ -318,13 +318,13 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     );
 
     // #announce
-    log.msg(
+    seeder.msg(
         "announce",
         "marina",
         2880,
         "Welcome to **Artek 2026**! 🎉 This channel is for official announcements only.",
     );
-    log.msg(
+    seeder.msg(
         "announce",
         "marina",
         600,
@@ -332,51 +332,51 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     );
 
     // Direct messages
-    log.msg(
+    seeder.msg(
         "dm-pavel-lena",
         "lena",
         300,
         "Hey! Did you get a chance to look at the toolbar spacing?",
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-lena",
         "pavel",
         262,
         "Yes, looks good. One nit: the avatar gutter could be a little wider.",
     );
-    log.msg("dm-pavel-lena", "lena", 258, "Agreed, pushing a fix now 👍");
-    log.reacted(
+    seeder.msg("dm-pavel-lena", "lena", 258, "Agreed, pushing a fix now 👍");
+    seeder.reacted(
         "dm-pavel-lena",
         "lena",
         150,
         "Coffee at 15:00?",
         &[("☕", &["pavel"])],
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-timur",
         "timur",
         75,
         "Heads-up: the staging database is down tonight from 23:00 to 23:30.",
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-timur",
         "pavel",
         40,
         "Thanks! I'll schedule the import for the morning.",
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-marina",
         "marina",
         520,
         "The director would like a short demo on Thursday. Could you show the client?",
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-marina",
         "pavel",
         500,
         "Of course. I'll prepare a five-minute run-through.",
     );
-    log.msg(
+    seeder.msg(
         "dm-pavel-denis",
         "denis",
         1290,
@@ -384,13 +384,13 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
     );
 
     // The other workspace
-    log.msg(
+    seeder.msg(
         "cafe",
         "olga",
         400,
         "Fresh croissants in the kitchen, first come first served 🥐",
     );
-    log.reacted(
+    seeder.reacted(
         "cafe",
         "timur",
         380,
@@ -398,7 +398,7 @@ pub(super) fn history(now: Millis) -> Vec<Message> {
         &[("😂", &["olga", "katya"])],
     );
 
-    log.messages
+    seeder.messages
 }
 
 fn workspace(id: &str, member_ids: &[&str]) -> Workspace {

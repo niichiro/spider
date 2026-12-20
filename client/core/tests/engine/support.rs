@@ -6,7 +6,7 @@ use std::{
 };
 
 use spider_core::{
-    Api, Change, Command, ConnectivityStatus, Log, Options, PAGE, Page, Password, Thread,
+    Api, Change, Chat, Command, ConnectivityStatus, Options, PAGE, Page, Password, Thread,
     model::{Conversation, Delivery, Member, Message},
     run,
     session::Session,
@@ -208,44 +208,44 @@ pub(super) fn said_ids(messages: &[Said]) -> Vec<String> {
     messages.iter().map(|message| message.id.clone()).collect()
 }
 
-pub(super) async fn opened(core: &mut Running) -> Log {
+pub(super) async fn opened(core: &mut Running) -> Chat {
     match core
-        .next_that(|change| matches!(change, Change::LogOpened(_)))
+        .next_that(|change| matches!(change, Change::ChatOpened(_)))
         .await
     {
-        Change::LogOpened(log) => *log,
+        Change::ChatOpened(chat) => *chat,
         other => panic!("the log is shown whole: {other:?}"),
     }
 }
 
 pub(super) async fn prepended(core: &mut Running) -> Page {
     match core
-        .next_that(|change| matches!(change, Change::LogPrepended(_)))
+        .next_that(|change| matches!(change, Change::ChatPrepended(_)))
         .await
     {
-        Change::LogPrepended(page) => *page,
+        Change::ChatPrepended(page) => *page,
         other => panic!("a page is put before the log: {other:?}"),
     }
 }
 
-pub(super) async fn log_where(
+pub(super) async fn chat_where(
     core: &mut Running,
     is: impl Fn(&[Message], &[String]) -> bool,
 ) -> (Vec<Message>, Vec<String>) {
     match core
         .next_that(|change| match change {
-            Change::LogChanged { upserted, removed } => is(upserted, removed),
+            Change::ChatChanged { upserted, removed } => is(upserted, removed),
             _ => false,
         })
         .await
     {
-        Change::LogChanged { upserted, removed } => (upserted, removed),
+        Change::ChatChanged { upserted, removed } => (upserted, removed),
         other => panic!("the log changed: {other:?}"),
     }
 }
 
 pub(super) async fn mine_got(core: &mut Running, how: Delivery) -> Message {
-    let (upserted, _) = log_where(core, |upserted, _| got(upserted, how)).await;
+    let (upserted, _) = chat_where(core, |upserted, _| got(upserted, how)).await;
     the_one(upserted, how)
 }
 
@@ -266,7 +266,7 @@ pub(super) async fn thread_where(
 }
 
 /// The reply the server took: its key is let go of in the thread, and the root is told of as `heard`
-/// in the log and in the thread. The answer and what the server tells are two ways: which comes
+/// in the chat and in the thread. The answer and what the server tells are two ways: which comes
 /// first is not fixed. Gives what went with the key.
 pub(super) async fn reply_taken(
     core: &mut Running,
@@ -274,11 +274,11 @@ pub(super) async fn reply_taken(
     heard: impl Fn(&Message) -> bool,
 ) -> (Vec<Message>, Vec<String>) {
     let mut taken: Option<(Vec<Message>, Vec<String>)> = None;
-    let mut in_log = false;
+    let mut in_chat = false;
     let mut in_thread = false;
     core.until(|change| {
         match change {
-            Change::LogChanged { upserted, .. } => in_log |= upserted.iter().any(&heard),
+            Change::ChatChanged { upserted, .. } => in_chat |= upserted.iter().any(&heard),
             Change::ThreadChanged { upserted, removed } => {
                 in_thread |= upserted.iter().any(&heard);
                 if removed.iter().any(|id| id == key) {
@@ -287,7 +287,7 @@ pub(super) async fn reply_taken(
             }
             _ => {}
         }
-        taken.is_some() && in_log && in_thread
+        taken.is_some() && in_chat && in_thread
     })
     .await;
     taken.expect("the reply is taken and the root hears of it")
@@ -456,8 +456,8 @@ pub(super) struct SignedIn {
     pub(super) members: Vec<Member>,
     pub(super) lena: Member,
     pub(super) chats: Vec<Conversation>,
-    /// `GENERAL` is open, its log shown.
-    pub(super) landing: Log,
+    /// `GENERAL` is open, its chat shown.
+    pub(super) landing: Chat,
 }
 
 pub(super) async fn signed_in() -> SignedIn {

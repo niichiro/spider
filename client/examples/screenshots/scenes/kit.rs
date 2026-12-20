@@ -21,7 +21,7 @@ pub(super) fn show_profile(ui: &AppWindow, id: &str) {
     actions(ui).invoke_show_profile(id.into());
 }
 
-/// Opens the thread hanging on the first message of the log with `emoji`.
+/// Opens the thread hanging on the first message of the chat with `emoji`.
 pub(super) fn open_thread(ui: &AppWindow, emoji: &str) {
     actions(ui).invoke_show_thread(root_with_reaction(ui, emoji));
 }
@@ -36,7 +36,7 @@ pub(super) fn reply_in_open_thread(ui: &AppWindow) {
 
 pub(super) fn add_reaction(ui: &AppWindow) {
     open_chat(ui, "general");
-    let id = log_message_matching(ui, |message| message.author_name == "Lena").id;
+    let id = chat_message_matching(ui, |message| message.author_name == "Lena").id;
     actions(ui).invoke_toggle_reaction(id, "🚀".into());
 }
 
@@ -112,7 +112,7 @@ pub(super) fn typing(ui: &AppWindow) -> Typing<'_> {
     ui.global::<Typing>()
 }
 
-pub(super) fn log_message_matching(
+pub(super) fn chat_message_matching(
     ui: &AppWindow,
     predicate: impl Fn(&Message) -> bool,
 ) -> Message {
@@ -123,8 +123,8 @@ pub(super) fn log_message_matching(
         .expect("no message of the log matches")
 }
 
-pub(super) fn log_message(ui: &AppWindow, id: &str) -> Message {
-    log_message_matching(ui, |message| message.id == id)
+pub(super) fn chat_message(ui: &AppWindow, id: &str) -> Message {
+    chat_message_matching(ui, |message| message.id == id)
 }
 
 pub(super) fn last_message(ui: &AppWindow) -> Message {
@@ -135,7 +135,7 @@ pub(super) fn last_message(ui: &AppWindow) -> Message {
 }
 
 pub(super) fn root_with_reaction(ui: &AppWindow, emoji: &str) -> SharedString {
-    log_message_matching(ui, |message| {
+    chat_message_matching(ui, |message| {
         message
             .reactions
             .iter()

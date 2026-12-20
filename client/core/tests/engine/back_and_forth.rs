@@ -1,5 +1,5 @@
 use super::support::{
-    GENERAL, LATE, LENA, ME, conversation_of, conversation_where, log_where, nowhere, offline,
+    GENERAL, LATE, LENA, ME, chat_where, conversation_of, conversation_where, nowhere, offline,
     online, opened, signed_in,
 };
 use spider_core::{
@@ -12,8 +12,8 @@ use std::time::Duration;
 #[tokio::test]
 async fn a_reaction_a_preference_and_a_new_direct_chat_come_back_from_the_server() {
     let mut signed = signed_in().await;
-    let log = signed.landing.clone();
-    let on = log
+    let chat = signed.landing.clone();
+    let on = chat
         .messages
         .iter()
         .rev()
@@ -32,13 +32,13 @@ async fn a_reaction_a_preference_and_a_new_direct_chat_come_back_from_the_server
         emoji: ":tada:".into(),
         active: true,
     });
-    log_where(&mut signed.core, |upserted, _| upserted.iter().any(mine_on)).await;
+    chat_where(&mut signed.core, |upserted, _| upserted.iter().any(mine_on)).await;
     signed.core.ask(Command::SetReaction {
         message_id: on.clone(),
         emoji: ":tada:".into(),
         active: false,
     });
-    log_where(&mut signed.core, |upserted, _| {
+    chat_where(&mut signed.core, |upserted, _| {
         upserted.iter().any(|row| row.id == on && !mine_on(row))
     })
     .await;
@@ -56,10 +56,13 @@ async fn a_reaction_a_preference_and_a_new_direct_chat_come_back_from_the_server
     })
     .await;
     assert_eq!(with.kind, ConversationKind::Direct);
-    let log = opened(&mut signed.core).await;
-    assert_eq!(log.conversation_id, with.id);
-    assert!(log.messages.is_empty(), "a chat that is new has no log yet");
-    assert!(!log.has_older);
+    let chat = opened(&mut signed.core).await;
+    assert_eq!(chat.conversation_id, with.id);
+    assert!(
+        chat.messages.is_empty(),
+        "a chat that is new has no log yet"
+    );
+    assert!(!chat.has_older);
 }
 
 #[tokio::test]
@@ -90,7 +93,7 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
     let set = |change: &Change| {
         matches!(
             change,
-            Change::LogChanged { .. } | Change::LogOpened(_) | Change::ConversationUpdated(_)
+            Change::ChatChanged { .. } | Change::ChatOpened(_) | Change::ConversationUpdated(_)
         )
     };
     signed.core.ask(Command::SetReaction {
@@ -126,7 +129,7 @@ async fn nothing_is_set_of_a_reaction_a_preference_or_a_direct_chat_while_the_se
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     let comes_of_it = |change: &Change| match change {
-        Change::LogOpened(_) => true,
+        Change::ChatOpened(_) => true,
         Change::ConversationUpdated(told) => {
             (told.favorite && !starred.contains(&told.id))
                 || told.partner_id.as_deref() == Some("olga")

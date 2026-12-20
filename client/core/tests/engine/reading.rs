@@ -1,5 +1,5 @@
 use super::support::{
-    GENERAL, LATE, LENA, ME, RANDOM, WITH_LENA, conversation_of, fill, got, ids, log_where,
+    GENERAL, LATE, LENA, ME, RANDOM, WITH_LENA, chat_where, conversation_of, fill, got, ids,
     nowhere, offline, online, opened, prepended, reply_taken, said_ids, said_in, signed_in,
     the_one, thread_opened, thread_prepended, thread_where, typing_where,
 };
@@ -20,15 +20,15 @@ async fn the_open_chat_shows_its_last_page_and_earlier_pages_on_demand() {
     signed
         .core
         .ask(Command::OpenConversation { id: RANDOM.into() });
-    let log = opened(&mut signed.core).await;
-    assert_eq!(log.conversation_id, RANDOM);
-    assert_eq!(log.messages.len(), PAGE, "{:#?}", log);
+    let chat = opened(&mut signed.core).await;
+    assert_eq!(chat.conversation_id, RANDOM);
+    assert_eq!(chat.messages.len(), PAGE, "{:#?}", chat);
     assert_eq!(
-        ids(&log.messages),
+        ids(&chat.messages),
         said_ids(&all[all.len() - PAGE..]),
         "the newest page, oldest first"
     );
-    assert!(log.has_older);
+    assert!(chat.has_older);
     signed.core.ask(Command::LoadOlder);
     let page = prepended(&mut signed.core).await;
     assert_eq!(page.messages.len(), PAGE);
@@ -57,8 +57,8 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
         .with_world(|world| world.answer(LENA, RANDOM, &root, "On it.".into()))
         .expect("answered");
 
-    // The reply is of a thread the cache holds nothing of, there being no log
-    // of the chat: the chat is told of all the same, and the core goes on.
+    // The reply is of a thread the cache holds nothing of, there being no chat
+    // loaded: the chat is told of all the same, and the core goes on.
     signed
         .core
         .next_that(
@@ -70,7 +70,7 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
         .ask(Command::OpenConversation { id: RANDOM.into() });
     let seen = signed
         .core
-        .until(|change| matches!(change, Change::LogOpened(_)))
+        .until(|change| matches!(change, Change::ChatOpened(_)))
         .await;
     assert!(
         !seen
@@ -119,8 +119,8 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
 #[tokio::test]
 async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a_message() {
     let mut signed = signed_in().await;
-    let log = signed.landing.clone();
-    let root = log
+    let chat = signed.landing.clone();
+    let root = chat
         .messages
         .last()
         .expect("a message to hang a thread on")
@@ -213,7 +213,7 @@ async fn a_reply_that_waited_in_a_thread_is_read_as_the_thread_is_opened() {
         .app
         .with_world(|world| world.answer(LENA, GENERAL, &root, "On my way.".into()))
         .expect("posted");
-    log_where(&mut signed.core, |upserted, _| {
+    chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.id == root && row.unread_replies == 1)
@@ -227,8 +227,8 @@ async fn a_reply_that_waited_in_a_thread_is_read_as_the_thread_is_opened() {
         thread_root_id: Some(root.clone()),
         reading: true,
     });
-    // A moment later the reply is read, and the root in the log says so.
-    let (cleared, _) = log_where(&mut signed.core, |upserted, _| {
+    // A moment later the reply is read, and the root in the chat says so.
+    let (cleared, _) = chat_where(&mut signed.core, |upserted, _| {
         upserted.iter().any(|row| row.id == root)
     })
     .await;
@@ -254,7 +254,7 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
     let shown = |change: &Change| {
         matches!(
             change,
-            Change::LogOpened(_) | Change::ThreadOpened(_) | Change::Typing { .. }
+            Change::ChatOpened(_) | Change::ThreadOpened(_) | Change::Typing { .. }
         )
     };
 
@@ -348,14 +348,14 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
             LATE,
         )
         .await;
-    // A reply comes meanwhile: kept, and shown nowhere — the root in the log
+    // A reply comes meanwhile: kept, and shown nowhere — the root in the chat
     // hears of it all the same.
     signed.app.with_world(|world| {
         world
             .answer(LENA, GENERAL, &root, "While it was closed".into())
             .expect("posted")
     });
-    log_where(&mut signed.core, |upserted, _| {
+    chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
             .any(|row| row.id == root && row.reply_count == before + 1)
@@ -387,8 +387,12 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
 #[tokio::test]
 async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_server_is_away() {
     let mut signed = signed_in().await;
-    let older =
-        |change: &Change| matches!(change, Change::LogPrepended(_) | Change::ThreadPrepended(_));
+    let older = |change: &Change| {
+        matches!(
+            change,
+            Change::ChatPrepended(_) | Change::ThreadPrepended(_)
+        )
+    };
 
     // No thread is shown: no page of replies is asked for.
     signed.core.ask(Command::LoadOlderReplies);
@@ -407,7 +411,7 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
         .expect("the note")
         .id
         .clone();
-    log_where(&mut signed.core, |upserted, _| {
+    chat_where(&mut signed.core, |upserted, _| {
         upserted.iter().any(|row| row.id == note)
     })
     .await;
@@ -416,7 +420,7 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
     });
     assert!(thread_opened(&mut signed.core).await.replies.is_empty());
     signed.core.ask(Command::LoadOlderReplies);
-    // A chat with nothing in it: there is nothing before its log.
+    // A conversation with nothing in it: there is nothing before its chat.
     signed.core.ask(Command::OpenDirect {
         partner_id: "olga".into(),
     });

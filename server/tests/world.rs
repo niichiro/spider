@@ -65,7 +65,7 @@ fn the_scope_belongs_to_the_workspace() {
         .list_conversations(&signed_in(TIMUR, "artek-lounge"))
         .expect("a member of the lounge");
     assert_eq!(timur.len(), 2);
-    // The chat's log ends with its newest message; replies to threads wait
+    // The conversation's messages end with its newest; replies to threads wait
     // in their threads and are not counted.
     let newest = world
         .messages

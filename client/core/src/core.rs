@@ -15,7 +15,7 @@ pub enum ConnectivityStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Log {
+pub struct Chat {
     pub conversation_id: String,
     /// Oldest first; what is still on its way comes at the end.
     pub messages: Vec<Message>,
@@ -100,7 +100,7 @@ pub enum Command {
     OpenDirect {
         partner_id: String,
     },
-    /// Whether the end of the log, or of the thread, is on screen: what lands there is read.
+    /// Whether the end of the chat, or of the thread, is on screen: what lands there is read.
     Reading {
         thread_root_id: Option<String>,
         reading: bool,
@@ -129,20 +129,20 @@ pub enum Change {
     /// A chat as it stands now, one that is new included.
     ConversationUpdated(Conversation),
     ConversationRemoved(String),
-    /// The log as it stands: it takes the place of what was shown.
-    LogOpened(Box<Log>),
-    LogChanged {
+    /// The chat as it stands: it takes the place of what was shown.
+    ChatOpened(Box<Chat>),
+    ChatChanged {
         upserted: Vec<Message>,
         removed: Vec<String>,
     },
-    LogPrepended(Box<Page>),
+    ChatPrepended(Box<Page>),
     ThreadOpened(Box<Thread>),
     ThreadChanged {
         upserted: Vec<Message>,
         removed: Vec<String>,
     },
     ThreadPrepended(Box<Page>),
-    /// The core let go of the thread the UI shows: its root is no longer in the log.
+    /// The core let go of the thread the UI shows: its root is no longer in the chat.
     ThreadClosed,
     /// Who is typing, as it stands now — not what changed.
     Typing {

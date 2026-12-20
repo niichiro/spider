@@ -9,7 +9,7 @@ import { StickyScroll } from "sticky-scroll.slint";
 import { TypingNotice } from "typing-notice.slint";
 
 // The message a thread hangs on, its replies and a composer that answers in
-// the thread, all on the same message component as the log.
+// the thread, all on the same message component as the chat.
 export component ThreadPanel inherits SidePanel {
     title: "Thread";
     subtitle: AppData.active-conversation.kind == ConversationKind.channel
@@ -21,10 +21,10 @@ export component ThreadPanel inherits SidePanel {
     // Another thread was opened: show its latest reply. What lands at the end
     // of it is read while the end is on screen.
     changed root-id => {
-        log.resume-following();
+        thread.resume-following();
         Actions.set-reading(root.root-id, true);
     }
-    private property <bool> end-on-screen: log.follow-tail;
+    private property <bool> end-on-screen: thread.follow-tail;
     changed end-on-screen => { Actions.set-reading(root.root-id, root.end-on-screen); }
 
     // The window leaves Escape to an open list, so it has to know about it;
@@ -40,13 +40,13 @@ export component ThreadPanel inherits SidePanel {
     close => { Actions.close-side-panel(); }
 
     // The messages of the thread, and under them the line of who is replying:
-    // outside the log, as in the chat, so that it never covers a reply.
+    // outside the thread, as in the chat, so that it never covers a reply.
     VerticalLayout {
         vertical-stretch: 1;
         padding: 0px;
         spacing: 0px;
 
-        log := StickyScroll {
+        thread := StickyScroll {
             vertical-stretch: 1;
             anchoring <=> AppData.thread-anchoring;
             has-older: AppData.thread-has-older;
@@ -56,7 +56,7 @@ export component ThreadPanel inherits SidePanel {
                 padding-bottom: 6px;
                 spacing: 0px;
 
-                if log.asking: Text {
+                if thread.asking: Text {
                     text: "Loading earlier replies…";
                     color: Theme.text-secondary;
                     font-size: Theme.font-small;
@@ -113,7 +113,7 @@ export component ThreadPanel inherits SidePanel {
             placeholder: "Reply…";
             thread-root: AppData.thread-root.id;
             send(text) => {
-                log.resume-following();
+                thread.resume-following();
                 Actions.send-message(AppData.active-conversation-id, AppData.thread-root.id, text);
             }
         }

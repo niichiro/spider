@@ -76,8 +76,8 @@ struct Viewer {
     members: HashMap<String, domain::Member>,
 }
 
-/// A log as the UI shows it: the messages the core kept, oldest first.
-struct Log {
+/// A chat as the UI shows it: the messages the core kept, oldest first.
+struct Chat {
     conversation_id: String,
     messages: Vec<domain::Message>,
     has_older: bool,
@@ -100,7 +100,7 @@ struct Client {
     mention_candidates: Vec<domain::Member>,
     mention_color: Color,
     conversations: Vec<domain::Conversation>,
-    log: Option<Log>,
+    chat: Option<Chat>,
     thread: Option<Thread>,
     relabel_timer: Option<slint::Timer>,
 }
@@ -117,7 +117,7 @@ pub fn build(options: Options) -> Result<AppWindow, StartError> {
         mention_candidates: Vec::new(),
         mention_color,
         conversations: Vec::new(),
-        log: None,
+        chat: None,
         thread: None,
         relabel_timer: None,
     }));
@@ -463,12 +463,12 @@ impl Client {
                 reaction.emoji == emoji && reaction.user_ids.iter().any(|who| who == &viewer.me.id)
             })
         };
-        let in_log = self.log.iter().flat_map(|log| log.messages.iter());
+        let in_chat = self.chat.iter().flat_map(|chat| chat.messages.iter());
         let in_thread = self
             .thread
             .iter()
             .flat_map(|thread| thread.replies.iter().chain(std::iter::once(&thread.root)));
-        let message = in_log
+        let message = in_chat
             .chain(in_thread)
             .find(|message| message.id == message_id);
         let Some(active) = message.map(|message| !mine(message)) else {
@@ -607,11 +607,11 @@ impl Client {
             Change::ConversationRemoved(id) => {
                 self.conversations.retain(|known| known.id != id);
                 let open = self
-                    .log
+                    .chat
                     .as_ref()
-                    .is_some_and(|log| log.conversation_id == id);
+                    .is_some_and(|chat| chat.conversation_id == id);
                 if open {
-                    self.log = None;
+                    self.chat = None;
                     self.models.messages.clear();
                     data.set_has_older(false);
                     data.set_active_conversation_id(SharedString::new());
@@ -626,16 +626,16 @@ impl Client {
                 }
                 self.show_conversations(&ui);
             }
-            Change::LogOpened(log) => self.log_opened(
+            Change::ChatOpened(chat) => self.chat_opened(
                 &ui,
-                Log {
-                    conversation_id: log.conversation_id,
-                    messages: log.messages,
-                    has_older: log.has_older,
+                Chat {
+                    conversation_id: chat.conversation_id,
+                    messages: chat.messages,
+                    has_older: chat.has_older,
                 },
             ),
-            Change::LogChanged { upserted, removed } => self.log_changed(&ui, upserted, removed),
-            Change::LogPrepended(page) => self.log_prepended(&ui, page.messages, page.has_older),
+            Change::ChatChanged { upserted, removed } => self.chat_changed(&ui, upserted, removed),
+            Change::ChatPrepended(page) => self.chat_prepended(&ui, page.messages, page.has_older),
             Change::ThreadOpened(thread) => self.thread_opened(
                 &ui,
                 Thread {
@@ -699,7 +699,7 @@ impl Client {
         self.viewer = None;
         self.mention_candidates.clear();
         self.conversations.clear();
-        self.log = None;
+        self.chat = None;
         self.thread = None;
         self.models.members.clear();
         self.models.channels.clear();
@@ -755,13 +755,13 @@ impl Client {
     }
 
     fn show_active_conversation(&self, ui: &AppWindow) {
-        let (Some(viewer), Some(log)) = (self.viewer.as_ref(), self.log.as_ref()) else {
+        let (Some(viewer), Some(chat)) = (self.viewer.as_ref(), self.chat.as_ref()) else {
             return;
         };
         let Some(conversation) = self
             .conversations
             .iter()
-            .find(|conversation| conversation.id == log.conversation_id)
+            .find(|conversation| conversation.id == chat.conversation_id)
         else {
             return;
         };
@@ -814,17 +814,17 @@ impl Client {
         .message(&thread.root, None)
     }
 
-    /// The chat that is open already stays as it is: its log is put in place,
+    /// The chat that is open already stays as it is: its messages are put in place,
     /// row by row, and the thread, the profile and the scroll stay.
-    fn log_opened(&mut self, ui: &AppWindow, log: Log) {
+    fn chat_opened(&mut self, ui: &AppWindow, chat: Chat) {
         let same_chat = self
-            .log
+            .chat
             .as_ref()
-            .is_some_and(|shown| shown.conversation_id == log.conversation_id);
-        self.mention_candidates = self.mention_candidates_of(&log.conversation_id);
-        let has_older = log.has_older;
-        self.log = Some(log);
-        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+            .is_some_and(|shown| shown.conversation_id == chat.conversation_id);
+        self.mention_candidates = self.mention_candidates_of(&chat.conversation_id);
+        let has_older = chat.has_older;
+        self.chat = Some(chat);
+        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
         if same_chat {
             update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
             get_app_data(ui).set_has_older(has_older);
@@ -832,7 +832,7 @@ impl Client {
             return;
         }
         self.models.messages.set_vec(rows);
-        // The thread beside the log belonged to the chat that was open.
+        // The thread beside the chat belonged to the conversation that was open.
         self.thread = None;
         self.models.thread_replies.clear();
 
@@ -846,31 +846,31 @@ impl Client {
         data.set_profile_open(false);
         // The id goes last: the chat view starts over when it changes.
         data.set_active_conversation_id(
-            self.log
-                .as_ref()
-                .map_or_else(SharedString::new, |log| log.conversation_id.clone().into()),
+            self.chat.as_ref().map_or_else(SharedString::new, |chat| {
+                chat.conversation_id.clone().into()
+            }),
         );
         self.show_active_conversation(ui);
     }
 
-    fn log_changed(
+    fn chat_changed(
         &mut self,
         ui: &AppWindow,
         upserted: Vec<domain::Message>,
         removed: Vec<String>,
     ) {
-        let Some(log) = self.log.as_mut() else {
+        let Some(chat) = self.chat.as_mut() else {
             return;
         };
-        let dirty = merge_messages(&mut log.messages, upserted, removed);
-        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        let dirty = merge_messages(&mut chat.messages, upserted, removed);
+        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
         update_rows(
             &self.models.messages,
             rows,
             |row| row.id.as_str(),
             Some(&dirty),
         );
-        // The root of the open thread is a message of the log as well.
+        // The root of the open thread is a message of the chat as well.
         if self
             .thread
             .as_ref()
@@ -880,16 +880,16 @@ impl Client {
         }
     }
 
-    fn log_prepended(&mut self, ui: &AppWindow, mut older: Vec<domain::Message>, has_older: bool) {
-        let Some(log) = self.log.as_mut() else {
+    fn chat_prepended(&mut self, ui: &AppWindow, mut older: Vec<domain::Message>, has_older: bool) {
+        let Some(chat) = self.chat.as_mut() else {
             return;
         };
-        // The log keeps what is on screen where it is while they are put on top.
+        // The chat keeps what is on screen where it is while they are put on top.
         get_app_data(ui).set_anchoring(true);
-        older.append(&mut log.messages);
-        log.messages = older;
-        log.has_older = has_older;
-        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        older.append(&mut chat.messages);
+        chat.messages = older;
+        chat.has_older = has_older;
+        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
         update_rows(
             &self.models.messages,
             rows,
@@ -930,7 +930,7 @@ impl Client {
         data.set_side_panel(SidePanel::Thread);
     }
 
-    /// The core let go of the thread — its root is no longer in the log. What
+    /// The core let go of the thread — its root is no longer in the chat. What
     /// was shown of it goes; the profile over it stays, as when the thread is
     /// closed by hand.
     fn thread_closed(&mut self, ui: &AppWindow) {
@@ -1006,7 +1006,7 @@ impl Client {
 
     pub(super) fn relabel(&mut self) {
         let ui = self.ui();
-        let rows = self.message_rows(self.log.as_ref().map(|log| &log.messages));
+        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
         update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
         let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
         update_rows(

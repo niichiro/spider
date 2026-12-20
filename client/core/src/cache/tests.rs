@@ -102,7 +102,7 @@ fn loaded(store: &mut Store, chat: &str) {
                 member::put(db, &person(other))?;
             }
             conversation::put(db, &channel(chat))?;
-            conversation::mark_log_loaded(db, chat, false)
+            conversation::mark_chat_loaded(db, chat, false)
         })
         .expect("a chat is put");
 }
@@ -173,12 +173,12 @@ fn whoever_left_the_workspace_is_gone_from_the_cache() {
 }
 
 #[test]
-fn what_a_chat_keeps_of_its_log_survives_what_the_server_tells_of_it_again() {
+fn what_a_chat_keeps_of_its_messages_survives_what_the_server_tells_of_it_again() {
     let mut store = store();
     loaded(&mut store, "general");
     store
         .write(|db| {
-            conversation::mark_log_loaded(db, "general", true)?;
+            conversation::mark_chat_loaded(db, "general", true)?;
             let mut told_again = channel("general");
             told_again.favorite = true;
             told_again.last_seq = 12;
@@ -222,7 +222,7 @@ fn a_chat_that_is_no_longer_listed_is_gone_with_what_it_held() {
     assert_eq!(store.read(conversation::all).expect("the chats").len(), 1);
     assert_eq!(
         ids(&store
-            .read(|db| message::log(db, "general"))
+            .read(|db| message::chat(db, "general"))
             .expect("the log")
             .0),
         ["m1"]
@@ -259,7 +259,7 @@ fn the_members_of_a_chat_come_in_the_order_of_the_server() {
 }
 
 #[test]
-fn the_log_is_oldest_first_with_what_is_on_its_way_at_the_end() {
+fn the_chat_is_oldest_first_with_what_is_on_its_way_at_the_end() {
     let mut store = store();
     loaded(&mut store, "general");
     store
@@ -271,14 +271,14 @@ fn the_log_is_oldest_first_with_what_is_on_its_way_at_the_end() {
             message::put(db, &unsent("sooner", "general", 10))
         })
         .expect("messages are put");
-    let (log, has_older) = store
-        .read(|db| message::log(db, "general"))
+    let (chat, has_older) = store
+        .read(|db| message::chat(db, "general"))
         .expect("the log");
-    assert_eq!(ids(&log), ["m1", "m2", "m3", "sooner", "later"]);
+    assert_eq!(ids(&chat), ["m1", "m2", "m3", "sooner", "later"]);
     assert!(!has_older);
-    assert_eq!(log[0].text, "Message m1");
-    assert_eq!(log[3].seq, None);
-    assert_eq!(log[3].delivery(ME), Some(crate::model::Delivery::Sending));
+    assert_eq!(chat[0].text, "Message m1");
+    assert_eq!(chat[3].seq, None);
+    assert_eq!(chat[3].delivery(ME), Some(crate::model::Delivery::Sending));
 }
 
 #[test]
@@ -306,12 +306,12 @@ fn the_queue_hands_out_the_oldest_first_and_skips_what_was_refused() {
         .write(|db| message::accept_message(db, &taken, "second"))
         .expect("the second is taken");
     assert_eq!(next(&store).as_deref(), Some("third"));
-    let (log, _) = store
-        .read(|db| message::log(db, "general"))
+    let (chat, _) = store
+        .read(|db| message::chat(db, "general"))
         .expect("the log");
-    assert_eq!(ids(&log), ["m9", "first", "third"]);
-    assert_eq!(log[1].delivery(ME), Some(crate::model::Delivery::Failed));
-    assert_eq!(log[0].delivery(ME), Some(crate::model::Delivery::Sent));
+    assert_eq!(ids(&chat), ["m9", "first", "third"]);
+    assert_eq!(chat[1].delivery(ME), Some(crate::model::Delivery::Failed));
+    assert_eq!(chat[0].delivery(ME), Some(crate::model::Delivery::Sent));
 }
 
 #[test]
@@ -335,10 +335,10 @@ fn what_the_server_made_of_a_message_takes_the_place_of_what_waited_for_it() {
             .expect("taken again"),
         None
     );
-    let (log, _) = store
-        .read(|db| message::log(db, "general"))
+    let (chat, _) = store
+        .read(|db| message::chat(db, "general"))
         .expect("the log");
-    assert_eq!(ids(&log), ["m1"]);
+    assert_eq!(ids(&chat), ["m1"]);
 }
 
 #[test]
@@ -460,18 +460,18 @@ fn trimming_leaves_the_last_page_and_tells_that_more_waits() {
     store.write(|db| message::trim(db)).expect("trimmed");
     store.write(|db| message::trim(db)).expect("trimmed again");
 
-    let (log, has_older) = store
-        .read(|db| message::log(db, "general"))
+    let (chat, has_older) = store
+        .read(|db| message::chat(db, "general"))
         .expect("the log");
-    assert_eq!(log.len(), PAGE + 1, "the last page and what is on its way");
-    assert_eq!(log[0].id, "g6");
-    assert_eq!(log.last().map(|message| message.id.as_str()), Some("mine"));
+    assert_eq!(chat.len(), PAGE + 1, "the last page and what is on its way");
+    assert_eq!(chat[0].id, "g6");
+    assert_eq!(chat.last().map(|message| message.id.as_str()), Some("mine"));
     assert!(has_older);
 
-    let (log, has_older) = store
-        .read(|db| message::log(db, "random"))
+    let (chat, has_older) = store
+        .read(|db| message::chat(db, "random"))
         .expect("the log");
-    assert_eq!(ids(&log), ["root"]);
+    assert_eq!(ids(&chat), ["root"]);
     assert!(!has_older);
     let Some((replies, has_older)) = store
         .read(|db| message::replies(db, "root"))
@@ -553,22 +553,22 @@ fn a_thread_is_only_asked_for_by_a_root_that_is_cached() {
 }
 
 #[test]
-fn a_chat_the_cache_does_not_know_holds_no_log_yet() {
+fn a_conversation_the_cache_does_not_know_holds_no_chat_yet() {
     let store = store();
     assert!(
         !store
             .read(|db| conversation::is_loaded(db, "nowhere"))
             .expect("asked")
     );
-    let (log, has_older) = store
-        .read(|db| message::log(db, "nowhere"))
+    let (chat, has_older) = store
+        .read(|db| message::chat(db, "nowhere"))
         .expect("an empty log");
-    assert!(log.is_empty());
+    assert!(chat.is_empty());
     assert!(!has_older);
 }
 
 #[test]
-fn clearing_a_log_keeps_what_came_after_the_page() {
+fn clearing_a_chat_keeps_what_came_after_the_page() {
     let mut store = store();
     loaded(&mut store, "general");
     store
@@ -579,10 +579,10 @@ fn clearing_a_log_keeps_what_came_after_the_page() {
         .expect("messages are put");
     // The page covers up to the first one: the second came later, and stays.
     store
-        .write(|db| message::clear_log(db, "general", 1))
+        .write(|db| message::clear_chat(db, "general", 1))
         .expect("cleared");
     let ids: Vec<String> = store
-        .read(|db| message::log(db, "general"))
+        .read(|db| message::chat(db, "general"))
         .expect("the log")
         .0
         .iter()
@@ -592,7 +592,7 @@ fn clearing_a_log_keeps_what_came_after_the_page() {
 }
 
 #[test]
-fn clearing_a_log_keeps_what_is_on_its_way() {
+fn clearing_a_chat_keeps_what_is_on_its_way() {
     let mut store = store();
     loaded(&mut store, "general");
     store
@@ -603,17 +603,17 @@ fn clearing_a_log_keeps_what_is_on_its_way() {
         })
         .expect("messages are put");
     store
-        .write(|db| message::clear_log(db, "general", u64::MAX))
+        .write(|db| message::clear_chat(db, "general", u64::MAX))
         .expect("cleared");
     assert_eq!(
         store
-            .read(|db| message::log(db, "general"))
+            .read(|db| message::chat(db, "general"))
             .expect("the log")
             .0
             .len(),
         1
     );
-    // The replies of the thread are not the log's to clear.
+    // The replies of the thread are not the chat's to clear.
     assert_eq!(
         store
             .read(|db| message::get(db, "r1"))
@@ -624,10 +624,10 @@ fn clearing_a_log_keeps_what_is_on_its_way() {
     store
         .write(|db| message::drop_accepted(db))
         .expect("forgotten");
-    let (log, _) = store
-        .read(|db| message::log(db, "general"))
+    let (chat, _) = store
+        .read(|db| message::chat(db, "general"))
         .expect("the log");
-    assert_eq!(ids(&log), ["mine"]);
+    assert_eq!(ids(&chat), ["mine"]);
 }
 
 #[test]
@@ -732,7 +732,7 @@ fn plan(store: &Store, statement: &str) -> Vec<String> {
         .expect("the statement is explained")
 }
 
-fn the_log_plan(store: &Store) -> Vec<String> {
+fn the_chat_plan(store: &Store) -> Vec<String> {
     let statement = message::ACCEPTED.replace(
         "{where_is}",
         "conversation_id = 'general' AND thread_root_id IS NULL",
@@ -741,8 +741,8 @@ fn the_log_plan(store: &Store) -> Vec<String> {
 }
 
 #[test]
-fn the_log_of_a_chat_comes_down_the_index_of_its_tail() {
-    let steps = the_log_plan(&store());
+fn the_chat_of_a_conversation_comes_down_the_index_of_its_tail() {
+    let steps = the_chat_plan(&store());
     assert!(
         steps
             .iter()

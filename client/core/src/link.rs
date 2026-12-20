@@ -63,6 +63,15 @@ impl Default for ServerLink {
     }
 }
 
+/// The link owns the task behind the stream: gone itself, it stops the stream.
+impl Drop for ServerLink {
+    fn drop(&mut self) {
+        if let Some(task) = self.standing.task() {
+            task.abort();
+        }
+    }
+}
+
 impl ServerLink {
     /// Says how long the wait is.
     pub(crate) fn went_offline(&mut self, emit: Tell<'_>) -> Duration {
@@ -201,7 +210,19 @@ impl Default for Backoff {
 mod tests {
     use std::time::Duration;
 
-    use super::Backoff;
+    use super::{Backoff, ServerLink};
+    use crate::Change;
+
+    #[tokio::test]
+    async fn a_link_that_is_gone_stops_the_task_of_its_stream() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let mut link = ServerLink::default();
+        link.opening_stream(task.abort_handle(), &|_: Change| {});
+        drop(link);
+        let ended = tokio::time::timeout(Duration::from_secs(2), task).await;
+        let cancelled = matches!(ended, Ok(Err(error)) if error.is_cancelled());
+        assert!(cancelled, "the task of the stream is stopped with the link");
+    }
 
     #[test]
     fn each_wait_is_twice_the_one_before_up_to_a_limit() {

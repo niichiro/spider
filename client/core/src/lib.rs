@@ -15,7 +15,7 @@ mod view;
 mod wire;
 
 pub use core::{Change, Command, ConnectivityStatus, Core, Password, RowOp};
-pub use engine::{Options, run, start};
+pub use engine::{Options, start};
 pub use error::Error;
 pub use mentions::{complete, query, suggestions};
 pub use presenter::{

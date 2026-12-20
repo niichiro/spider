@@ -2115,7 +2115,7 @@ fn newest_in(messages: &[Message]) -> u64 {
         .unwrap_or(0)
 }
 
-pub async fn run(
+async fn run(
     options: Options,
     mut commands: UnboundedReceiver<Command>,
     emit: &(dyn Fn(Change) + Sync),
@@ -2155,6 +2155,5 @@ pub async fn run(
             },
         }
     }
-    engine.link.stream_stopped();
     Ok(())
 }

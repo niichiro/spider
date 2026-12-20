@@ -2,8 +2,6 @@ use std::{collections::HashMap, time::Duration};
 
 use tokio::time::Instant;
 
-use crate::model::Member;
-
 /// How long what the UI shows may sit still before it counts as read.
 pub(crate) const READ_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) const TYPING_HEARTBEAT: Duration = Duration::from_secs(4);
@@ -94,17 +92,37 @@ struct Reading {
 #[derive(Default)]
 pub struct View {
     pub open: Option<Shown>,
+    /// A direct chat asked for and not named by the server yet.
+    opening_direct: Option<String>,
     /// Where the UI reads.
     reading: Vec<Reading>,
-    /// Who is typing in a place, in the order they started, and until when.
-    typing: HashMap<ChatOrThread, Vec<(Member, Instant)>>,
+    /// Who is typing in a place, by id, in the order they started, and until when.
+    typing: HashMap<ChatOrThread, Vec<(String, Instant)>>,
     my_typing: Option<MyTyping>,
 }
 
 impl View {
+    /// The member asked for a direct chat: it is opened once the server names it, unless they move first.
+    pub fn wants_direct(&mut self, partner_id: String) {
+        self.opening_direct = Some(partner_id);
+    }
+
+    /// The server named a direct chat: whether it is the one the member still waits for. The wait ends either way.
+    pub fn direct_came(&mut self, partner_id: Option<&str>) -> bool {
+        self.opening_direct
+            .take()
+            .is_some_and(|waited_for| Some(waited_for.as_str()) == partner_id)
+    }
+
+    /// The server would not name the direct chat: nothing is waited for any more.
+    pub fn direct_refused(&mut self) {
+        self.opening_direct = None;
+    }
+
     /// Gives where the others were told the member typed, to be told they stopped.
     pub fn moved_to(&mut self, open: Shown) -> Option<ChatOrThread> {
         self.open = Some(open);
+        self.opening_direct = None;
         self.stop_reading_elsewhere();
         self.stop_typing()
     }
@@ -114,6 +132,7 @@ impl View {
         if let Some(open) = &mut self.open {
             open.thread_root_id = None;
         }
+        self.opening_direct = None;
         self.stop_reading_elsewhere();
         self.stop_typing()
     }
@@ -175,29 +194,11 @@ impl View {
         self.reading.iter().filter_map(|at| at.mark_due).min()
     }
 
-    pub fn typing_came(&mut self, place: ChatOrThread, member: Member, until: Instant) {
+    pub fn typing_came(&mut self, place: ChatOrThread, member: String, until: Instant) {
         let typing = self.typing.entry(place).or_default();
-        match typing.iter_mut().find(|(who, _)| who.id == member.id) {
+        match typing.iter_mut().find(|(who, _)| *who == member) {
             Some(known) => known.1 = until,
             None => typing.push((member, until)),
-        }
-    }
-
-    /// The profile of one known to type somewhere; `None` of anybody else.
-    pub fn typing_who(&self, id: &str) -> Option<Member> {
-        self.typing
-            .values()
-            .flatten()
-            .find(|(who, _)| who.id == id)
-            .map(|(who, _)| who.clone())
-    }
-
-    /// One told of again is shown as they are now.
-    pub fn member_updated(&mut self, member: &Member) {
-        for (who, _) in self.typing.values_mut().flatten() {
-            if who.id == member.id {
-                *who = member.clone();
-            }
         }
     }
 
@@ -213,14 +214,14 @@ impl View {
         went_out
     }
 
-    /// Who is typing in the place now, in the order they started.
-    pub fn typing_in(&self, place: &ChatOrThread, now: Instant) -> Vec<Member> {
+    /// Who is typing in the place now, by id, in the order they started.
+    pub fn typing_in(&self, place: &ChatOrThread, now: Instant) -> Vec<String> {
         self.typing
             .get(place)
             .into_iter()
             .flatten()
             .filter(|(_, until)| *until > now)
-            .map(|(member, _)| member.clone())
+            .map(|(who, _)| who.clone())
             .collect()
     }
 
@@ -309,7 +310,6 @@ mod tests {
     use tokio::time::{Duration, Instant};
 
     use super::{READ_DEBOUNCE, Shown, TYPING_HEARTBEAT, TypingDue, TypingToTell, View};
-    use crate::model::Member;
 
     fn general() -> Shown {
         Shown {
@@ -325,15 +325,36 @@ mod tests {
         }
     }
 
-    fn person(id: &str) -> Member {
-        Member {
-            name: id.into(),
-            ..Member::placeholder(id)
-        }
+    fn who_types(typing: &[String]) -> Vec<&str> {
+        typing.iter().map(String::as_str).collect()
     }
 
-    fn who_types(typing: &[Member]) -> Vec<&str> {
-        typing.iter().map(|who| who.name.as_str()).collect()
+    #[test]
+    fn a_direct_chat_asked_for_is_opened_once_the_server_names_it() {
+        let mut view = View::default();
+        view.wants_direct("lena".into());
+        assert!(view.direct_came(Some("lena")));
+        // The wait ended with it: told of again, it opens nothing.
+        assert!(!view.direct_came(Some("lena")));
+    }
+
+    #[test]
+    fn a_direct_chat_asked_for_is_no_longer_waited_for_once_the_member_moved() {
+        let mut view = View::default();
+        view.wants_direct("lena".into());
+        view.moved_to(general());
+        assert!(!view.direct_came(Some("lena")));
+        view.wants_direct("lena".into());
+        view.thread_closed();
+        assert!(!view.direct_came(Some("lena")));
+    }
+
+    #[test]
+    fn a_direct_chat_the_server_would_not_name_is_waited_for_no_longer() {
+        let mut view = View::default();
+        view.wants_direct("lena".into());
+        view.direct_refused();
+        assert!(!view.direct_came(Some("lena")));
     }
 
     #[test]
@@ -430,8 +451,16 @@ mod tests {
         let now = Instant::now();
         let mut view = View::default();
         let place = general().chat();
-        view.typing_came(place.clone(), person("lena"), now + Duration::from_secs(6));
-        view.typing_came(place.clone(), person("timur"), now + Duration::from_secs(3));
+        view.typing_came(
+            place.clone(),
+            "lena".to_owned(),
+            now + Duration::from_secs(6),
+        );
+        view.typing_came(
+            place.clone(),
+            "timur".to_owned(),
+            now + Duration::from_secs(3),
+        );
         assert_eq!(who_types(&view.typing_in(&place, now)), ["lena", "timur"]);
 
         assert!(!view.drop_expired_typing(now + Duration::from_secs(2)));
@@ -446,21 +475,6 @@ mod tests {
                 .is_empty()
         );
         assert!(!view.drop_expired_typing(now + Duration::from_secs(8)));
-    }
-
-    #[test]
-    fn a_member_told_of_again_is_shown_as_they_are_now() {
-        let now = Instant::now();
-        let mut view = View::default();
-        let place = general().chat();
-        view.typing_came(place.clone(), person("lena"), now + Duration::from_secs(6));
-        assert_eq!(view.typing_who("timur"), None);
-
-        let mut chief = person("lena");
-        chief.title = "Chief of everything".into();
-        view.member_updated(&chief);
-        assert_eq!(view.typing_who("lena"), Some(chief.clone()));
-        assert_eq!(view.typing_in(&place, now), [chief]);
     }
 
     #[tokio::test(start_paused = true)]

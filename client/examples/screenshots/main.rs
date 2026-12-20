@@ -223,6 +223,7 @@ fn main() {
     let ui = spider::build(spider::Options {
         server: format!("http://{server}"),
         data_dir: data.path().to_path_buf(),
+        ..spider::Options::default()
     })
     .expect("the window to come up");
     // The folder outlives the window, which outlives the core.
@@ -284,8 +285,8 @@ fn stand_up() -> std::net::SocketAddr {
         .enable_all()
         .build()
         .expect("a runtime for the server");
-    let (server, app) = runtime.block_on(async {
-        spider_server::start_in_background(spider_server::Config::default())
+    let (server, app, _holds) = runtime.block_on(async {
+        spider_harness::start_in_background(spider_server::Config::default())
             .await
             .expect("the server starts")
     });
@@ -325,6 +326,26 @@ pub fn flood(channel: &str, lines: usize) {
                     format!("Line {number} of what came meanwhile"),
                 )
                 .expect("posted");
+        }
+    });
+}
+
+/// Taken out of the chat behind the client's back: what they send there is not taken.
+pub fn take_out_of(chat: &str, member: &str) {
+    let app = SERVER.get().expect("the server is up");
+    app.with_world(|world| {
+        for chat in world.conversations.iter_mut().filter(|one| one.id == chat) {
+            chat.member_ids.retain(|one| one != member);
+        }
+    });
+}
+
+/// Back in the chat behind the client's back: what they send there is taken again.
+pub fn put_back_in(chat: &str, member: &str) {
+    let app = SERVER.get().expect("the server is up");
+    app.with_world(|world| {
+        for chat in world.conversations.iter_mut().filter(|one| one.id == chat) {
+            chat.member_ids.push(member.to_owned());
         }
     });
 }
@@ -459,6 +480,9 @@ fn drag(ui: &AppWindow, from: Point, to: Point) {
 
 /// A color channel this far from the one looked for still counts as it.
 const COLOR_TOLERANCE: u8 = 3;
+/// The same for the stroke of an icon: thinner than a pixel, so its pixels
+/// are blends with the background. This admits the ones that are mostly the color.
+const STROKE_TOLERANCE: u8 = 64;
 
 /// `color` is `0xRRGGBB`.
 fn pixels_of(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region, color: u32) -> usize {
@@ -468,4 +492,28 @@ fn pixels_of(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region, color: u32) -
         .flatten()
         .filter(|pixel| near(pixel.r, r) && near(pixel.g, g) && near(pixel.b, b))
         .count()
+}
+
+/// The middle of what is drawn in `color` inside `region`: `None` when
+/// nothing of the color is there.
+fn ink_center(shot: &SharedPixelBuffer<Rgba8Pixel>, region: Region, color: u32) -> Option<Point> {
+    let (left0, top0, _, _) = region;
+    let (r, g, b) = ((color >> 16) as u8, (color >> 8) as u8, color as u8);
+    let near = |found: u8, wanted: u8| found.abs_diff(wanted) <= STROKE_TOLERANCE;
+    let mut left = u32::MAX;
+    let mut right = 0;
+    let mut top = u32::MAX;
+    let mut bottom = 0;
+    for (dy, row) in rows(shot, region).enumerate() {
+        for (dx, pixel) in row.iter().enumerate() {
+            if near(pixel.r, r) && near(pixel.g, g) && near(pixel.b, b) {
+                left = left.min(left0 + dx as u32);
+                right = right.max(left0 + dx as u32);
+                top = top.min(top0 + dy as u32);
+                bottom = bottom.max(top0 + dy as u32);
+            }
+        }
+    }
+    (right >= left && bottom >= top)
+        .then(|| ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0))
 }

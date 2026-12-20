@@ -8,8 +8,6 @@ build = "build.rs"
 [dependencies]
 # Only `main.rs` reports errors the loose way; the library keeps them typed.
 anyhow = "1"
-# The clock and the calendar as the UI reads them.
-jiff = { workspace = true }
 # The core keeps the cache and talks to the server, on a thread of its own;
 # the UI shows what it tells.
 spider-core = { path = "core" }
@@ -28,11 +26,18 @@ slint = { version = "1.19.1", default-features = false, features = [
 # Derives `Display` and `Error` for the library's typed errors.
 thiserror = { workspace = true }
 
+[features]
+# What only the tool that drives the UI needs (`examples/screenshots`); nothing of it is in the client.
+test-hooks = []
+
 [build-dependencies]
 slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
 
 [dev-dependencies]
+# The tool is a test of the client as far as cargo is concerned: it turns the feature on, and no working build has it.
+spider = { path = ".", features = ["test-hooks"] }
 # The screenshot tool stands in for the user, against the server in the process.
+spider-harness = { path = "../harness" }
 spider-server = { path = "../server" }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt"] }

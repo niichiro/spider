@@ -1,8 +1,11 @@
-use crate::PAGE;
+use rusqlite::Connection;
+use rusqlite_migration::{M, Migrations};
+
 use crate::cache::Account;
+use crate::core::PAGE;
 use crate::model::{Conversation, ConversationKind, Member, Message, Presence, Reaction, moment};
 
-use super::{Store, account, conversation, member, message, receipt};
+use super::{Cache, Store, account, conversation, member, message, receipt, schema};
 
 const ME: &str = "pavel";
 const OTHERS: [&str; 2] = ["lena", "timur"];
@@ -45,24 +48,24 @@ fn channel(id: &str) -> Conversation {
         partner_id: None,
         member_ids: [ME].into_iter().chain(OTHERS).map(String::from).collect(),
         is_private: false,
-        last_seq: 0,
+        last_server_sequence_id: 0,
         last_message_at: None,
         favorite: false,
         muted: false,
-        last_read_seq: 0,
+        last_read_server_sequence_id: 0,
         unread: 0,
         mentions: 0,
     }
 }
 
-fn said(id: &str, chat: &str, seq: u64, author: &str) -> Message {
+fn said(id: &str, chat: &str, number: u64, author: &str) -> Message {
     Message {
         id: id.into(),
         conversation_id: chat.into(),
         thread_root_id: None,
         author_id: author.into(),
-        seq: Some(seq),
-        created_at: moment(1000 * seq as i64),
+        server_sequence_id: Some(number),
+        created_at: moment(1000 * number as i64),
         text: format!("Message {id}"),
         edited: false,
         deleted: false,
@@ -77,8 +80,8 @@ fn said(id: &str, chat: &str, seq: u64, author: &str) -> Message {
     }
 }
 
-fn reply(id: &str, chat: &str, root: &str, seq: u64, author: &str) -> Message {
-    let mut message = said(id, chat, seq, author);
+fn reply(id: &str, chat: &str, root: &str, number: u64, author: &str) -> Message {
+    let mut message = said(id, chat, number, author);
     message.thread_root_id = Some(root.into());
     message
 }
@@ -86,7 +89,7 @@ fn reply(id: &str, chat: &str, root: &str, seq: u64, author: &str) -> Message {
 /// Written `at` milliseconds in.
 fn unsent(id: &str, chat: &str, at: u64) -> Message {
     let mut message = said(id, chat, 0, ME);
-    message.seq = None;
+    message.server_sequence_id = None;
     message.created_at = moment(at as i64);
     message
 }
@@ -113,7 +116,7 @@ fn the_account_of_a_cache_is_written_once_and_keeps_its_place() {
     store
         .write(|db| {
             account::ensure(db, "lena", "artek-lounge")?;
-            account::set_stream_seq(db, 41)?;
+            account::set_server_sequence_id(db, 41)?;
             account::set_open_conversation(db, Some("general"))?;
             account::set_workspace_name(db, "Artek")
         })
@@ -124,7 +127,7 @@ fn the_account_of_a_cache_is_written_once_and_keeps_its_place() {
             user_id: ME.into(),
             workspace_id: "artek-2026".into(),
             workspace_name: "Artek".into(),
-            stream_seq: 41,
+            server_sequence_id: 41,
             open_conversation_id: Some("general".into()),
         }
     );
@@ -181,7 +184,7 @@ fn what_a_chat_keeps_of_its_messages_survives_what_the_server_tells_of_it_again(
             conversation::mark_chat_loaded(db, "general", true)?;
             let mut told_again = channel("general");
             told_again.favorite = true;
-            told_again.last_seq = 12;
+            told_again.last_server_sequence_id = 12;
             conversation::put(db, &told_again)
         })
         .expect("the chat is told of again");
@@ -200,7 +203,7 @@ fn what_a_chat_keeps_of_its_messages_survives_what_the_server_tells_of_it_again(
         .expect("the chat")
         .expect("still there");
     assert!(told_again.favorite);
-    assert_eq!(told_again.last_seq, 12);
+    assert_eq!(told_again.last_server_sequence_id, 12);
     assert_eq!(told_again.member_ids, ["pavel", "lena", "timur"]);
 }
 
@@ -264,8 +267,8 @@ fn the_chat_is_oldest_first_with_what_is_on_its_way_at_the_end() {
     loaded(&mut store, "general");
     store
         .write(|db| {
-            for (id, seq) in [("m3", 3), ("m1", 1), ("m2", 2)] {
-                message::put(db, &said(id, "general", seq, "lena"))?;
+            for (id, number) in [("m3", 3), ("m1", 1), ("m2", 2)] {
+                message::put(db, &said(id, "general", number, "lena"))?;
             }
             message::put(db, &unsent("later", "general", 20))?;
             message::put(db, &unsent("sooner", "general", 10))
@@ -277,7 +280,7 @@ fn the_chat_is_oldest_first_with_what_is_on_its_way_at_the_end() {
     assert_eq!(ids(&chat), ["m1", "m2", "m3", "sooner", "later"]);
     assert!(!has_older);
     assert_eq!(chat[0].text, "Message m1");
-    assert_eq!(chat[3].seq, None);
+    assert_eq!(chat[3].server_sequence_id, None);
     assert_eq!(chat[3].delivery(ME), Some(crate::model::Delivery::Sending));
 }
 
@@ -387,7 +390,7 @@ fn a_deleted_message_keeps_its_place_without_its_text_and_its_reactions() {
     assert!(deleted.deleted);
     assert_eq!(deleted.text, "");
     assert!(deleted.reactions.is_empty());
-    assert_eq!(deleted.seq, Some(1));
+    assert_eq!(deleted.server_sequence_id, Some(1));
     assert!(
         store
             .write(|db| message::set_deleted(db, "m9"))
@@ -436,19 +439,19 @@ fn trimming_leaves_the_last_page_and_tells_that_more_waits() {
     store
         .write(|db| {
             let pages = PAGE as u64;
-            for seq in 1..=pages + 5 {
-                message::put(db, &said(&format!("g{seq}"), "general", seq, "lena"))?;
+            for number in 1..=pages + 5 {
+                message::put(db, &said(&format!("g{number}"), "general", number, "lena"))?;
             }
             // A thread with more replies than a page, and a reply whose root
             // is among the messages of `eng` that trimming takes away.
-            for seq in 1..=pages + 3 {
-                message::put(db, &said(&format!("e{seq}"), "eng", seq, "lena"))?;
+            for number in 1..=pages + 3 {
+                message::put(db, &said(&format!("e{number}"), "eng", number, "lena"))?;
             }
             message::put(db, &said("root", "random", 1, "lena"))?;
-            for seq in 1..=pages + 3 {
+            for number in 1..=pages + 3 {
                 message::put(
                     db,
-                    &reply(&format!("r{seq}"), "random", "root", seq + 1, "lena"),
+                    &reply(&format!("r{number}"), "random", "root", number + 1, "lena"),
                 )?;
             }
             message::put(db, &reply("orphan", "eng", "e1", 200, "lena"))?;
@@ -514,11 +517,20 @@ fn the_edges_of_what_is_cached_tell_where_a_page_starts_and_ends() {
                 .read(|db| what(db, "general", thread))
                 .expect("the edge")
         };
-    assert_eq!(edge(message::oldest_seq, None), Some(1));
-    assert_eq!(edge(message::newest_seq, None), Some(4));
-    assert_eq!(edge(message::oldest_seq, Some("m1")), Some(2));
-    assert_eq!(edge(message::newest_seq, Some("m1")), Some(7));
-    assert_eq!(edge(message::newest_seq, Some("nowhere")), None);
+    assert_eq!(edge(message::oldest_server_sequence_id, None), Some(1));
+    assert_eq!(edge(message::newest_server_sequence_id, None), Some(4));
+    assert_eq!(
+        edge(message::oldest_server_sequence_id, Some("m1")),
+        Some(2)
+    );
+    assert_eq!(
+        edge(message::newest_server_sequence_id, Some("m1")),
+        Some(7)
+    );
+    assert_eq!(
+        edge(message::newest_server_sequence_id, Some("nowhere")),
+        None
+    );
 }
 
 #[test]
@@ -784,4 +796,79 @@ fn the_queue_comes_down_the_index_of_what_is_on_its_way() {
         !steps.iter().any(|step| step.contains("TEMP B-TREE")),
         "the index is in the order of the queue: {steps:?}"
     );
+}
+
+/// What a cache held when the server counted the messages of each chat apart,
+/// and the events of each member apart.
+const AS_IT_WAS: &str = "
+    INSERT INTO account (id, user_id, workspace_id, workspace_name, stream_seq, open_conversation_id)
+        VALUES (1, 'pavel', 'artek-2026', 'Artek', 41, 'general');
+    INSERT INTO conversation (id, kind, name, topic, is_private, last_seq, last_read_seq,
+                              unread, mentions, tail_loaded)
+        VALUES ('general', 0, '#general', '', 0, 12, 9, 3, 1, 1);
+    INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms, text)
+        VALUES ('taken', 'general', 12, NULL, 'lena', 1000, 'Taken under the old numbers');
+    INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms, text,
+                         recipients)
+        VALUES ('waiting', 'general', NULL, NULL, 'pavel', 2000, 'Still to be sent', '[\"lena\"]');
+    INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms, text,
+                         recipients, failed)
+        VALUES ('refused', 'general', NULL, NULL, 'pavel', 3000, 'The server would not take it',
+                '[\"lena\"]', 1);
+    INSERT INTO read_receipt (conversation_id, thread_root_id, member_id, up_to_seq)
+        VALUES ('general', '', 'lena', 9);
+";
+
+#[test]
+fn a_cache_of_other_numbers_is_asked_for_anew_and_keeps_what_is_to_be_sent() {
+    let folder = tempfile::tempdir().expect("a folder of its own");
+    let path = folder.path().join("spider.sqlite");
+    {
+        let mut conn = Connection::open(&path).expect("the cache of the time opens");
+        Migrations::new(vec![M::up(schema::V1)])
+            .to_latest(&mut conn)
+            .expect("the cache as it was made then");
+        conn.execute_batch(AS_IT_WAS).expect("what it held");
+    }
+
+    let store = Store::open(&path, ME, "artek-2026").expect("the cache is brought up to date");
+
+    let account = store.account().expect("the account");
+    assert_eq!(
+        account.server_sequence_id, 0,
+        "the server is asked from a snapshot"
+    );
+    assert_eq!(account.open_conversation_id.as_deref(), Some("general"));
+    assert!(store.message("taken").expect("looked for").is_none());
+    let (messages, has_older) = store.chat("general").expect("the chat");
+    assert!(!has_older);
+    assert_eq!(ids(&messages), ["waiting", "refused"]);
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.server_sequence_id.is_none() && message.read_by.is_empty())
+    );
+    assert!(!messages[0].failed);
+    assert!(messages[1].failed);
+    assert_eq!(
+        store
+            .next_pending()
+            .expect("the next one")
+            .map(|message| message.id),
+        Some("waiting".into())
+    );
+    let chat = store
+        .conversation("general")
+        .expect("looked for")
+        .expect("the chat is still listed");
+    assert_eq!(
+        (
+            chat.last_server_sequence_id,
+            chat.last_read_server_sequence_id,
+            chat.unread,
+            chat.mentions
+        ),
+        (0, 0, 0, 0)
+    );
+    assert!(!store.chat_loaded("general").expect("looked for"));
 }

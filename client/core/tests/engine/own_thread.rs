@@ -5,7 +5,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 #[tokio::test]
 async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let data = tempfile::tempdir().expect("a folder of its own");
@@ -14,6 +14,7 @@ async fn the_core_runs_on_its_own_thread_and_hands_every_change_over_to_the_ui()
         Options {
             server: format!("http://{server}"),
             data_dir: data.path().to_path_buf(),
+            ..Options::default()
         },
         move |change| {
             let _ = told.send(change);
@@ -48,6 +49,7 @@ async fn a_core_that_cannot_go_on_tells_the_ui_so_and_nothing_more() {
         Options {
             server: "not an address".into(),
             data_dir: data.path().to_path_buf(),
+            ..Options::default()
         },
         move |change| {
             let _ = told.send(change);

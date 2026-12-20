@@ -106,36 +106,6 @@ component ThreadFooter inherits Rectangle {
     }
 }
 
-// A small labelled button, for the way out under a message that was not sent.
-component WayOut inherits Rectangle {
-    in property <string> caption;
-    callback clicked();
-
-    width: caption-text.preferred-width + 14px;
-    height: caption-text.preferred-height + 4px;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: tap.has-hover ? Theme.bg-sunken : Theme.bg;
-    animate background { duration: Theme.hover-duration; }
-
-    accessible-role: button;
-    accessible-label: root.caption;
-
-    tap := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    caption-text := Text {
-        x: 7px;
-        text: root.caption;
-        color: Theme.accent;
-        font-size: Theme.font-small;
-        accessible-role: none;
-    }
-}
-
 // The one message component, used in the chat, as the root of a thread and for
 // every thread reply.
 export component MessageItem inherits Rectangle {
@@ -163,9 +133,10 @@ export component MessageItem inherits Rectangle {
     private property <length> gutter-gap: 8px;
     // How far the hover toolbar stays from the right edge of the row.
     private property <length> toolbar-gap: 56px;
-    // Room kept clear at the right of my own messages for their status.
+    // Room kept clear at the right of my own messages for their status, the
+    // sign of one that was not sent included.
     private property <bool> not-sent: root.message.delivery == Delivery.failed;
-    private property <length> status-gap: root.message.delivery == Delivery.none || root.not-sent ? 0px : Theme.icon-size-large + 6px;
+    private property <length> status-gap: root.message.delivery == Delivery.none ? 0px : Theme.icon-size-large + 6px;
 
     // Hugs the content: left to the layout, a row would grow into spare space
     // and scatter a short chat over the whole height of the window.
@@ -293,22 +264,6 @@ export component MessageItem inherits Rectangle {
                     Rectangle { width: root.status-gap; }
                 }
 
-                if root.not-sent: HorizontalLayout {
-                    spacing: 8px;
-                    padding-top: 2px;
-                    alignment: start;
-
-                    Text {
-                        text: "Couldn’t send.";
-                        color: Theme.danger;
-                        font-size: Theme.font-small;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-                    WayOut { caption: "Retry"; clicked => { root.retry(root.message.id); } }
-                    WayOut { caption: "Discard"; clicked => { root.discard(root.message.id); } }
-                }
-
                 if root.message.reactions.length > 0: HorizontalLayout {
                     spacing: 4px;
                     padding-top: 3px;
@@ -351,6 +306,11 @@ export component MessageItem inherits Rectangle {
                 padding-right: 2px;
                 spacing: 0px;
 
+                if root.not-sent: IconButton {
+                    icon: Icons.x;
+                    label: "Discard";
+                    clicked => { root.discard(root.message.id); }
+                }
                 IconButton {
                     icon: Icons.smile;
                     label: "Add reaction";
@@ -375,7 +335,8 @@ export component MessageItem inherits Rectangle {
 
         // How far my own message got: a clock while it is on its way, one
         // check once the server has it, two once everybody read it. It sits
-        // by the byline, under the toolbar when that is up.
+        // by the byline, under the toolbar when that is up. A message that was
+        // not sent has a red sign there instead.
         if root.message.delivery != Delivery.none && !root.not-sent: Image {
             source: root.message.delivery == Delivery.sending ? Icons.clock
                 : root.message.delivery == Delivery.sent ? Icons.check : Icons.check-all;
@@ -387,6 +348,29 @@ export component MessageItem inherits Rectangle {
             accessible-role: text;
             accessible-label: root.message.delivery == Delivery.sending ? "Sending"
                 : root.message.delivery == Delivery.sent ? "Sent" : "Read";
+        }
+
+        // Clicked, the message goes again.
+        if root.not-sent: Rectangle {
+            x: parent.width - self.width - Theme.padding;
+            y: root.headroom + 1px;
+            width: Theme.icon-size-large;
+            height: Theme.icon-size-large;
+
+            accessible-role: button;
+            accessible-label: "Not sent. Send again";
+
+            Image {
+                source: Icons.alert-circle;
+                width: 100%;
+                height: 100%;
+                colorize: Theme.danger;
+                accessible-role: none;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.retry(root.message.id); }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axum::http::{Request, header::AUTHORIZATION};
 use tokio::time::Instant;
 use tower::{Layer, Service};
+use uuid::Uuid;
 
 use crate::error::Error;
 
@@ -16,6 +17,48 @@ pub struct AuthContext {
     pub user_id: String,
     pub workspace_id: String,
     pub access_token: String,
+}
+
+/// What the client stamps every request with: the run of the program that
+/// sends it, and where the request stands among the ones it sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestStamp {
+    pub session_id: Uuid,
+    pub client_sequence_id: u64,
+}
+
+/// What the client stamped a request with, when it did.
+pub fn stamp<T>(request: &tonic::Request<T>) -> Option<RequestStamp> {
+    request.extensions().get::<RequestStamp>().cloned()
+}
+
+/// The numbers that came from each run of the program: a number that never
+/// comes is worth a line in the log.
+#[derive(Default)]
+struct Numbers {
+    highest: Mutex<HashMap<Uuid, u64>>,
+}
+
+impl Numbers {
+    /// Notes the request; says how many of its numbers were skipped before it.
+    fn came(&self, stamp: &RequestStamp) -> u64 {
+        let mut highest = self.highest.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = highest.entry(stamp.session_id).or_default();
+        let skipped = stamp
+            .client_sequence_id
+            .saturating_sub(known.saturating_add(1));
+        *known = (*known).max(stamp.client_sequence_id);
+        skipped
+    }
+}
+
+/// The stamp of the request, when the client put a whole one on it.
+fn stamp_of<B>(request: &Request<B>) -> Option<RequestStamp> {
+    let said = |name: &str| request.headers().get(name)?.to_str().ok();
+    Some(RequestStamp {
+        session_id: Uuid::parse_str(said("client-session-id")?).ok()?,
+        client_sequence_id: said("client-sequence-id")?.parse().ok()?,
+    })
 }
 
 pub const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -65,11 +108,15 @@ impl Attempts {
 #[derive(Clone)]
 pub struct AuthLayer {
     sessions: Arc<Sessions>,
+    numbers: Arc<Numbers>,
 }
 
 impl AuthLayer {
     pub fn new(sessions: Arc<Sessions>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            numbers: Arc::default(),
+        }
     }
 }
 
@@ -80,6 +127,7 @@ impl<S> Layer<S> for AuthLayer {
         AuthService {
             inner,
             sessions: self.sessions.clone(),
+            numbers: self.numbers.clone(),
         }
     }
 }
@@ -88,6 +136,7 @@ impl<S> Layer<S> for AuthLayer {
 pub struct AuthService<S> {
     inner: S,
     sessions: Arc<Sessions>,
+    numbers: Arc<Numbers>,
 }
 
 impl<S, B> Service<Request<B>> for AuthService<S>
@@ -107,6 +156,26 @@ where
             bearer_token(&request).and_then(|token| self.sessions.authenticate(token))
         {
             request.extensions_mut().insert(context);
+        }
+        if let Some(stamp) = stamp_of(&request) {
+            let call = request.uri().path().to_owned();
+            let skipped = self.numbers.came(&stamp);
+            tracing::debug!(
+                call,
+                session_id = %stamp.session_id,
+                client_sequence_id = stamp.client_sequence_id,
+                skipped,
+                "a stamped call came"
+            );
+            if skipped > 0 {
+                tracing::info!(
+                    call,
+                    session_id = %stamp.session_id,
+                    client_sequence_id = stamp.client_sequence_id,
+                    "calls are missing before this one"
+                );
+            }
+            request.extensions_mut().insert(stamp);
         }
         self.inner.call(request)
     }

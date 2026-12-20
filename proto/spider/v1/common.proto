@@ -73,7 +73,7 @@ message ConversationState {
   bool favorite = 1;
   bool muted = 2;
   // The newest message of the chat the member has read.
-  uint64 last_read_seq = 3;
+  uint64 last_read_server_sequence_id = 3;
   uint32 unread_count = 4;
   uint32 mention_count = 5;
 }
@@ -88,9 +88,9 @@ message Conversation {
   string partner_id = 5;
   repeated string member_ids = 6;
   bool is_private = 7;
-  // Position of the newest message in the chat's log; replies to threads
-  // wait in their threads and are not counted.
-  uint64 last_seq = 8;
+  // The number of the newest message of the chat; replies to threads wait in
+  // their threads and are not counted.
+  uint64 last_server_sequence_id = 8;
   // When the newest message was created, in milliseconds since the Unix epoch;
   // zero for a chat without messages.
   int64 last_message_at_ms = 9;
@@ -109,8 +109,9 @@ message Message {
   // The message a reply hangs on; empty for a top-level message.
   string thread_root_id = 3;
   string author_id = 4;
-  // Position in the chat, from 1, never reused: what read cursors count.
-  uint64 seq = 5;
+  // The number of the message among all the server sends, from 1, never
+  // reused: what read cursors count.
+  uint64 server_sequence_id = 5;
   // When the server took the message, in milliseconds since the Unix epoch.
   int64 created_ms = 6;
   // When the author last edited it; zero if never.
@@ -129,7 +130,7 @@ message Message {
   // As seen by the caller.
   uint32 unread_replies = 14;
   // The newest reply of the thread the caller has read.
-  uint64 thread_last_read_seq = 15;
+  uint64 thread_last_read_server_sequence_id = 15;
   // The key the author sent the message under, so that the echo finds it.
   string client_message_id = 16;
   // Who the message is for; filled in for its author only.

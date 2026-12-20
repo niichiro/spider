@@ -1,20 +1,20 @@
 use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    cell::RefCell,
     rc::{Rc, Weak},
-    time::{Duration, Instant},
 };
 
-use jiff::Timestamp;
-use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use spider_core::{Change, Command, Core, Options, Password, start};
+#[cfg(feature = "test-hooks")]
+use std::time::Instant;
 
-use crate::mentions;
-use crate::model::{self as domain, Preference};
-use crate::presenter::{self, MessageView};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use spider_core::{
+    Change, Command, Core, MemberRow, MessageRow, Options, Password, RowOp, model::Preference,
+    start,
+};
+
 use crate::{
-    Actions, AppData, AppWindow, Conversation, ConversationKind, Emoji, Member, MentionCompletion,
-    Message, SidePanel, Theme, Workspace,
+    Actions, AppData, AppWindow, Conversation, Emoji, Member, MentionCompletion, Message,
+    SidePanel, Theme, Workspace,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -33,13 +33,17 @@ impl From<slint::PlatformError> for StartError {
 
 thread_local! {
     static CLIENT: RefCell<Weak<RefCell<Client>>> = const { RefCell::new(Weak::new()) };
-    /// When the UI last applied what the core told.
-    static LAST_CHANGE_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static LAST_CHANGE_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// For a tool that drives the UI and wants to look once it settled.
+#[cfg(feature = "test-hooks")]
 pub fn last_change_at() -> Option<Instant> {
-    LAST_CHANGE_AT.with(Cell::get)
+    LAST_CHANGE_AT.with(std::cell::Cell::get)
 }
 
 /// The core's end of the channel to the UI: called on the thread of the core.
@@ -53,12 +57,11 @@ fn apply_change(change: Change) {
         return;
     };
     client.borrow_mut().on_change(change);
+    #[cfg(feature = "test-hooks")]
     LAST_CHANGE_AT.with(|last| last.set(Some(Instant::now())));
 }
 
-const RELABEL_EVERY: Duration = Duration::from_secs(60);
-
-/// Handed to the globals once, then mutated in place.
+/// Handed to the globals once, then told of row by row.
 #[derive(Default)]
 struct Models {
     workspaces: Rc<VecModel<Workspace>>,
@@ -71,62 +74,41 @@ struct Models {
     thread_replies: Rc<VecModel<Message>>,
 }
 
-struct Viewer {
-    me: domain::Member,
-    members: HashMap<String, domain::Member>,
-}
-
-/// A chat as the UI shows it: the messages the core kept, oldest first.
-struct Chat {
-    conversation_id: String,
-    messages: Vec<domain::Message>,
-    has_older: bool,
-}
-
-struct Thread {
-    root: domain::Message,
-    replies: Vec<domain::Message>,
-    has_older: bool,
-}
-
 struct Client {
     /// Held weakly: the window is what keeps the client alive.
     window: slint::Weak<AppWindow>,
     core: Box<dyn Core>,
-    /// `None` while the sign-in screen is up.
-    viewer: Option<Viewer>,
     models: Models,
-    /// In the order the server lists them.
-    mention_candidates: Vec<domain::Member>,
-    mention_color: Color,
-    conversations: Vec<domain::Conversation>,
-    chat: Option<Chat>,
-    thread: Option<Thread>,
-    relabel_timer: Option<slint::Timer>,
+    /// The chat shown, by id: the view starts over when it changes.
+    chat_id: Option<String>,
+    /// The root of the thread shown beside the chat, by id.
+    thread_root_id: Option<String>,
+    /// Who a `@` can address in the open chat, in the order the core lists them.
+    mention_candidates: Vec<MemberRow>,
 }
 
-pub fn build(options: Options) -> Result<AppWindow, StartError> {
+pub fn build(mut options: Options) -> Result<AppWindow, StartError> {
     let ui = AppWindow::new()?;
-    let mention_color = ui.global::<Theme>().get_accent();
+    // The core sets mentions in the color of the theme.
+    options.mention_color = rgb(ui.global::<Theme>().get_accent());
     let core = start(options, queue_change)?;
     let client = Rc::new(RefCell::new(Client {
         window: ui.as_weak(),
         core,
-        viewer: None,
         models: Models::default(),
+        chat_id: None,
+        thread_root_id: None,
         mention_candidates: Vec::new(),
-        mention_color,
-        conversations: Vec::new(),
-        chat: None,
-        thread: None,
-        relabel_timer: None,
     }));
     CLIENT.with(|held| *held.borrow_mut() = Rc::downgrade(&client));
 
     let data = ui.global::<AppData>();
     {
         let client = client.borrow();
-        client.models.emoji.set_vec(presenter::quick_reactions());
+        client
+            .models
+            .emoji
+            .set_vec(rows_of(spider_core::quick_reactions()));
         data.set_workspaces(ModelRc::from(client.models.workspaces.clone()));
         data.set_quick_reactions(ModelRc::from(client.models.emoji.clone()));
         data.set_members(ModelRc::from(client.models.members.clone()));
@@ -268,94 +250,42 @@ pub fn build(options: Options) -> Result<AppWindow, StartError> {
         }
     });
 
-    let relabel = {
-        // Held weakly, as the window is: the client does not keep itself alive.
-        let client = Rc::downgrade(&client);
-        let relabel = slint::Timer::default();
-        relabel.start(slint::TimerMode::Repeated, RELABEL_EVERY, move || {
-            client
-                .upgrade()
-                .inspect(|client| client.borrow_mut().relabel());
-        });
-        relabel
-    };
-    client.borrow_mut().relabel_timer = Some(relabel);
-
     Ok(ui)
 }
 
+/// The color as the core marks a mention with it: `0xRRGGBB`.
+fn rgb(color: Color) -> u32 {
+    (u32::from(color.red()) << 16) | (u32::from(color.green()) << 8) | u32::from(color.blue())
+}
+
 fn completion(text: &str, name: &str) -> MentionCompletion {
-    let completion = mentions::complete(text, name);
+    let completion = spider_core::complete(text, name);
     MentionCompletion {
         text: completion.text.into(),
         caret: completion.caret as i32,
     }
 }
 
-/// Puts `rows` in `model` in place and in their order. A row that is still
-/// there is drawn again only when among `changed` (`None`: any).
-fn update_rows<T: Clone + PartialEq + 'static>(
-    model: &VecModel<T>,
-    rows: Vec<T>,
-    id: fn(&T) -> &str,
-    changed: Option<&HashSet<String>>,
-) {
-    let kept: HashSet<String> = rows.iter().map(|row| id(row).to_owned()).collect();
-    let mut at = 0;
-    for row in rows {
-        while model
-            .row_data(at)
-            .is_some_and(|old| !kept.contains(id(&old)))
-        {
-            model.remove(at);
-        }
-        match model.row_data(at) {
-            Some(old) if id(&old) == id(&row) => {
-                if changed.is_none_or(|changed| changed.contains(id(&row))) && old != row {
-                    model.set_row_data(at, row);
-                }
-            }
-            _ => {
-                model.insert(at, row);
+/// Does with a list what the core says of it, one row at a time: a row that
+/// came in is put where it goes, and one that went is taken out.
+fn shown<T: Clone + 'static>(model: &VecModel<T>, ops: &[RowOp<impl Into<T> + Clone>]) {
+    for op in ops {
+        match op {
+            RowOp::Insert { at, row } => model.insert(*at, row.clone().into()),
+            RowOp::Set { at, row } => model.set_row_data(*at, row.clone().into()),
+            RowOp::Remove { at } => {
+                model.remove(*at);
             }
         }
-        at += 1;
-    }
-    while at < model.row_count() {
-        model.remove(at);
     }
 }
 
-/// Returns the ids of the messages whose rows may look different now.
-fn merge_messages(
-    messages: &mut Vec<domain::Message>,
-    upserted: Vec<domain::Message>,
-    removed: Vec<String>,
-) -> HashSet<String> {
-    let mut dirty: HashSet<String> = upserted.iter().map(|message| message.id.clone()).collect();
-    for id in &removed {
-        if let Some(at) = messages.iter().position(|message| &message.id == id) {
-            messages.remove(at);
-            // What follows may now be folded into another one.
-            dirty.extend(messages.get(at).map(|next| next.id.clone()));
-        }
-    }
-    for message in upserted {
-        match messages.iter().position(|kept| kept.id == message.id) {
-            Some(at) => messages[at] = message,
-            None => messages.push(message),
-        }
-    }
-    messages.sort_by_key(sort_key);
-    dirty
+fn rows_of<T: Clone + 'static>(rows: Vec<impl Into<T>>) -> Vec<T> {
+    rows.into_iter().map(Into::into).collect()
 }
 
-fn sort_key(message: &domain::Message) -> (bool, u64, Timestamp) {
-    (
-        message.seq.is_none(),
-        message.seq.unwrap_or(0),
-        message.created_at,
-    )
+fn get_app_data(ui: &AppWindow) -> AppData<'_> {
+    ui.global::<AppData>()
 }
 
 impl Client {
@@ -382,20 +312,11 @@ impl Client {
         });
     }
 
-    /// Asks for the chat to be the open one, on its own: a thread that was open
+    /// Asks for the chat to be the open one, on its own: a thread that is open
     /// beside it gives way, and so does the profile over it.
     fn open_conversation(&mut self, conversation_id: &str) {
-        let ui = self.ui();
-        if self.thread.take().is_some() {
-            self.models.thread_replies.clear();
-            let data = get_app_data(&ui);
-            data.set_thread_root(Message::default());
-            data.set_thread_has_older(false);
-            data.set_thread_typing(SharedString::new());
-            if data.get_side_panel() == SidePanel::Thread {
-                data.set_side_panel(SidePanel::None);
-            }
-            data.set_profile_open(false);
+        if self.thread_root_id.is_some() {
+            get_app_data(&self.ui()).set_profile_open(false);
         }
         self.ask(Command::OpenConversation {
             id: conversation_id.to_owned(),
@@ -403,33 +324,22 @@ impl Client {
     }
 
     fn toggle_preference(&mut self, conversation_id: &str, preference: Preference) {
-        let Some(known) = self
-            .conversations
-            .iter()
-            .find(|conversation| conversation.id == conversation_id)
-        else {
-            return;
-        };
-        self.ask(Command::SetPreference {
+        self.ask(Command::TogglePreference {
             conversation_id: conversation_id.to_owned(),
             preference,
-            value: !known.preference(preference),
         });
     }
 
+    /// The text goes as the composer shows it: the core knows whom a `@` names.
     fn send_message(&mut self, conversation_id: &str, thread_root_id: &str, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
-        let text = match self.viewer.as_ref() {
-            Some(viewer) => mentions::tokenized(text, &viewer.members),
-            None => return,
-        };
         self.ask(Command::Send {
             conversation_id: conversation_id.to_owned(),
             thread_root_id: (!thread_root_id.is_empty()).then(|| thread_root_id.to_owned()),
-            text,
+            text: text.to_owned(),
         });
     }
 
@@ -455,77 +365,50 @@ impl Client {
     }
 
     fn toggle_reaction(&mut self, message_id: &str, emoji: &str) {
-        let Some(viewer) = self.viewer.as_ref() else {
-            return;
-        };
-        let mine = |message: &domain::Message| {
-            message.reactions.iter().any(|reaction| {
-                reaction.emoji == emoji && reaction.user_ids.iter().any(|who| who == &viewer.me.id)
-            })
-        };
-        let in_chat = self.chat.iter().flat_map(|chat| chat.messages.iter());
-        let in_thread = self
-            .thread
-            .iter()
-            .flat_map(|thread| thread.replies.iter().chain(std::iter::once(&thread.root)));
-        let message = in_chat
-            .chain(in_thread)
-            .find(|message| message.id == message_id);
-        let Some(active) = message.map(|message| !mine(message)) else {
-            return;
-        };
-        self.ask(Command::SetReaction {
+        self.ask(Command::ToggleReaction {
             message_id: message_id.to_owned(),
             emoji: emoji.to_owned(),
-            active,
         });
     }
 
     fn close_side_panel(&mut self) {
         let ui = self.ui();
         if get_app_data(&ui).get_side_panel() == SidePanel::Thread {
-            // The core reads and types there no more.
+            // The core is done with the thread; it says so, and what was shown of it goes.
             self.ask(Command::HideThread);
-            self.thread = None;
-            get_app_data(&ui).set_thread_typing(SharedString::new());
         }
         get_app_data(&ui).set_side_panel(SidePanel::None);
     }
 
+    /// The member as the list of members shows them.
     fn show_profile(&mut self, member_id: &str) {
-        let Some(viewer) = self.viewer.as_ref() else {
-            return;
-        };
-        let Some(member) = viewer.members.get(member_id) else {
+        let members = &self.models.members;
+        let member = (0..members.row_count()).find_map(|at| {
+            members
+                .row_data(at)
+                .filter(|member| member.id.as_str() == member_id)
+        });
+        let Some(member) = member else {
             return;
         };
         let ui = self.ui();
         let data = get_app_data(&ui);
-        data.set_profile_member(presenter::member(member, &viewer.me.id, Timestamp::now()));
+        data.set_profile_member(member);
         data.set_profile_open(true);
     }
 
+    /// Who a typed `@` may be naming, the best matches first.
     fn mention_suggestions(&self, text: &str) -> ModelRc<Member> {
-        let Some(viewer) = self.viewer.as_ref() else {
+        let Some(query) = spider_core::query(text) else {
             return ModelRc::default();
         };
-        let Some(query) = mentions::query(text) else {
-            return ModelRc::default();
-        };
-        let now = Timestamp::now();
-        let rows: Vec<Member> = mentions::suggestions(&self.mention_candidates, query.typed)
+        let rows: Vec<Member> = spider_core::suggestions(&self.mention_candidates, query.typed)
             .into_iter()
-            .map(|member| presenter::member(member, &viewer.me.id, now))
+            .map(|member| member.clone().into())
             .collect();
         ModelRc::from(Rc::new(VecModel::from(rows)))
     }
-}
 
-fn get_app_data(ui: &AppWindow) -> AppData<'_> {
-    ui.global::<AppData>()
-}
-
-impl Client {
     pub(super) fn on_change(&mut self, change: Change) {
         let ui = self.ui();
         let data = get_app_data(&ui);
@@ -533,136 +416,67 @@ impl Client {
             Change::Connectivity(status) => {
                 data.set_connectivity_status(Self::connectivity_status(status))
             }
-            Change::Workspaces(workspaces) => {
-                let rows: Vec<Workspace> = workspaces.iter().map(presenter::workspace).collect();
-                self.models.workspaces.set_vec(rows);
-            }
-            Change::SignedIn { me, workspace } => self.on_signed_in(&ui, me, workspace),
-            Change::SignedOut => self.on_signed_out(&ui),
-            Change::SignInFailed(error) => {
+            Change::Workspaces(rows) => self.models.workspaces.set_vec(rows_of(rows)),
+            Change::SignedIn { me, workspace } => {
+                data.set_workspace_name(workspace.into());
+                data.set_me(me.into());
                 data.set_signing_in(false);
-                data.set_sign_in_error(presenter::sign_in_error(&error).into());
+                data.set_sign_in_error(SharedString::new());
+                data.set_side_panel(SidePanel::None);
+                data.set_profile_open(false);
+                data.set_signed_in(true);
             }
-            Change::MemberList(members) => {
-                let Some(viewer) = self.viewer.as_mut() else {
-                    return;
-                };
-                viewer.members = members
-                    .iter()
-                    .map(|member| (member.id.clone(), member.clone()))
-                    .collect();
-                // The member is shown as the server lists them.
-                if let Some(me) = members.iter().find(|member| member.id == viewer.me.id) {
-                    viewer.me = me.clone();
-                    data.set_me(presenter::member(me, &me.id, Timestamp::now()));
+            Change::SignedOut => self.signed_out(&ui),
+            Change::SignInFailed { text, .. } => {
+                data.set_signing_in(false);
+                data.set_sign_in_error(text.into());
+            }
+            Change::Me(me) => data.set_me(me.into()),
+            Change::Members(ops) => shown(&self.models.members, &ops),
+            Change::Channels(ops) => shown(&self.models.channels, &ops),
+            Change::Directs(ops) => shown(&self.models.directs, &ops),
+            Change::Favorites(ops) => shown(&self.models.favorites, &ops),
+            Change::ActiveConversation(chat) => data.set_active_conversation(chat.into()),
+            Change::MentionCandidates(members) => self.mention_candidates = members,
+            Change::ChatOpened {
+                conversation_id,
+                ops,
+                has_older,
+            } => self.chat_opened(&ui, &conversation_id, &ops, has_older),
+            Change::ChatChanged(ops) => shown(&self.models.messages, &ops),
+            Change::ChatPrepended { ops, has_older } => {
+                // The chat keeps what is on screen where it is while the page is put on top.
+                data.set_anchoring(true);
+                shown(&self.models.messages, &ops);
+                data.set_has_older(has_older);
+            }
+            Change::ChatClosed => self.chat_closed(&ui),
+            Change::ThreadOpened {
+                root,
+                ops,
+                has_older,
+            } => self.thread_opened(&ui, root, &ops, has_older),
+            Change::ThreadChanged { root, ops } => {
+                shown(&self.models.thread_replies, &ops);
+                if let Some(root) = root {
+                    data.set_thread_root(root.into());
                 }
-                let me = viewer.me.clone();
-                let now = Timestamp::now();
-                let rows: Vec<Member> = members
-                    .iter()
-                    .map(|member| presenter::member(member, &me.id, now))
-                    .collect();
-                // In place, row by row: whoever is still there is not made anew.
-                update_rows(&self.models.members, rows, |row| row.id.as_str(), None);
-                self.show_conversations(&ui);
             }
-            Change::MemberUpdated(member) => {
-                let Some(viewer) = self.viewer.as_mut() else {
-                    return;
-                };
-                let row = presenter::member(&member, &viewer.me.id, Timestamp::now());
-                // The member is shown as the server tells of them.
-                if member.id == viewer.me.id {
-                    viewer.me = member.clone();
-                    data.set_me(presenter::member(&member, &viewer.me.id, Timestamp::now()));
-                }
-                viewer.members.insert(member.id.clone(), member);
-                let at = (0..self.models.members.row_count()).find(|at| {
-                    self.models
-                        .members
-                        .row_data(*at)
-                        .is_some_and(|old| old.id == row.id)
-                });
-                match at {
-                    Some(at) => self.models.members.set_row_data(at, row),
-                    None => self.models.members.push(row),
-                }
-                self.show_conversations(&ui);
-            }
-            Change::ConversationList(conversations) => {
-                self.conversations = conversations;
-                self.show_conversations(&ui);
-            }
-            Change::ConversationUpdated(conversation) => {
-                match self
-                    .conversations
-                    .iter_mut()
-                    .find(|known| known.id == conversation.id)
-                {
-                    Some(known) => *known = conversation,
-                    None => self.conversations.push(conversation),
-                }
-                self.show_conversations(&ui);
-            }
-            Change::ConversationRemoved(id) => {
-                self.conversations.retain(|known| known.id != id);
-                let open = self
-                    .chat
-                    .as_ref()
-                    .is_some_and(|chat| chat.conversation_id == id);
-                if open {
-                    self.chat = None;
-                    self.models.messages.clear();
-                    data.set_has_older(false);
-                    data.set_active_conversation_id(SharedString::new());
-                    data.set_active_conversation(Conversation::default());
-                }
-                if self
-                    .thread
-                    .as_ref()
-                    .is_some_and(|thread| thread.root.conversation_id == id)
-                {
-                    self.close_side_panel();
-                }
-                self.show_conversations(&ui);
-            }
-            Change::ChatOpened(chat) => self.chat_opened(
-                &ui,
-                Chat {
-                    conversation_id: chat.conversation_id,
-                    messages: chat.messages,
-                    has_older: chat.has_older,
-                },
-            ),
-            Change::ChatChanged { upserted, removed } => self.chat_changed(&ui, upserted, removed),
-            Change::ChatPrepended(page) => self.chat_prepended(&ui, page.messages, page.has_older),
-            Change::ThreadOpened(thread) => self.thread_opened(
-                &ui,
-                Thread {
-                    root: thread.root,
-                    replies: thread.replies,
-                    has_older: thread.has_older,
-                },
-            ),
-            Change::ThreadChanged { upserted, removed } => {
-                self.thread_changed(&ui, upserted, removed)
-            }
-            Change::ThreadPrepended(page) => {
-                self.thread_prepended(&ui, page.messages, page.has_older)
+            Change::ThreadPrepended { ops, has_older } => {
+                data.set_thread_anchoring(true);
+                shown(&self.models.thread_replies, &ops);
+                data.set_thread_has_older(has_older);
             }
             Change::ThreadClosed => self.thread_closed(&ui),
             Change::Typing {
                 thread_root_id,
-                members,
+                line,
             } => {
-                let told = self.thread.as_ref().is_some_and(|thread| {
-                    thread_root_id.as_deref() == Some(thread.root.id.as_str())
-                });
+                // Of a thread, only while that thread is the one shown.
+                let shown = thread_root_id.is_some() && thread_root_id == self.thread_root_id;
                 match thread_root_id {
-                    None => data.set_typing(presenter::typing_line(&members, "typing")),
-                    Some(_) if told => {
-                        data.set_thread_typing(presenter::typing_line(&members, "replying"))
-                    }
+                    None => data.set_typing(line.into()),
+                    Some(_) if shown => data.set_thread_typing(line.into()),
                     Some(_) => {}
                 }
             }
@@ -679,28 +493,11 @@ impl Client {
         }
     }
 
-    /// As far as the cache knows it: everybody, the chats and the open chat follow from the stream.
-    fn on_signed_in(&mut self, ui: &AppWindow, me: domain::Member, workspace: String) {
-        self.viewer = Some(Viewer {
-            me: me.clone(),
-            members: HashMap::new(),
-        });
-        let data = get_app_data(ui);
-        data.set_workspace_name(workspace.into());
-        data.set_me(presenter::member(&me, &me.id, Timestamp::now()));
-        data.set_signing_in(false);
-        data.set_sign_in_error(SharedString::new());
-        data.set_side_panel(SidePanel::None);
-        data.set_profile_open(false);
-        data.set_signed_in(true);
-    }
-
-    fn on_signed_out(&mut self, ui: &AppWindow) {
-        self.viewer = None;
+    /// Nothing of the workspace is shown any more.
+    fn signed_out(&mut self, ui: &AppWindow) {
+        self.chat_id = None;
+        self.thread_root_id = None;
         self.mention_candidates.clear();
-        self.conversations.clear();
-        self.chat = None;
-        self.thread = None;
         self.models.members.clear();
         self.models.channels.clear();
         self.models.directs.clear();
@@ -721,220 +518,83 @@ impl Client {
         data.set_signed_in(false);
     }
 
-    fn show_conversations(&mut self, ui: &AppWindow) {
-        let Some(viewer) = self.viewer.as_ref() else {
-            return;
-        };
-        let rows: Vec<Conversation> = self
-            .conversations
-            .iter()
-            .map(|conversation| presenter::conversation(conversation, &viewer.members))
-            .collect();
-        let of = |kept: fn(&Conversation) -> bool| -> Vec<Conversation> {
-            rows.iter().filter(|row| kept(row)).cloned().collect()
-        };
-        update_rows(
-            &self.models.channels,
-            of(|row| row.kind == ConversationKind::Channel),
-            |row| row.id.as_str(),
-            None,
-        );
-        update_rows(
-            &self.models.directs,
-            of(|row| row.kind == ConversationKind::Direct),
-            |row| row.id.as_str(),
-            None,
-        );
-        update_rows(
-            &self.models.favorites,
-            of(|row| row.favorite),
-            |row| row.id.as_str(),
-            None,
-        );
-        self.show_active_conversation(ui);
-    }
-
-    fn show_active_conversation(&self, ui: &AppWindow) {
-        let (Some(viewer), Some(chat)) = (self.viewer.as_ref(), self.chat.as_ref()) else {
-            return;
-        };
-        let Some(conversation) = self
-            .conversations
-            .iter()
-            .find(|conversation| conversation.id == chat.conversation_id)
-        else {
-            return;
-        };
-        get_app_data(ui)
-            .set_active_conversation(presenter::conversation(conversation, &viewer.members));
-    }
-
-    fn mention_candidates_of(&self, conversation_id: &str) -> Vec<domain::Member> {
-        let Some(viewer) = self.viewer.as_ref() else {
-            return Vec::new();
-        };
-        self.conversations
-            .iter()
-            .filter(|conversation| conversation.id == conversation_id)
-            .flat_map(|conversation| &conversation.member_ids)
-            .filter_map(|id| viewer.members.get(id).cloned())
-            .collect()
-    }
-
-    fn message_rows(&self, messages: Option<&Vec<domain::Message>>) -> Vec<Message> {
-        let (Some(viewer), Some(messages)) = (self.viewer.as_ref(), messages) else {
-            return Vec::new();
-        };
-        let view = MessageView::new(
-            &viewer.me,
-            &viewer.members,
-            Timestamp::now(),
-            self.mention_color,
-        );
-        messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| {
-                let previous = index.checked_sub(1).and_then(|before| messages.get(before));
-                view.message(message, previous)
-            })
-            .collect()
-    }
-
-    fn thread_root_row(&self) -> Message {
-        let (Some(viewer), Some(thread)) = (self.viewer.as_ref(), self.thread.as_ref()) else {
-            return Message::default();
-        };
-        MessageView::new(
-            &viewer.me,
-            &viewer.members,
-            Timestamp::now(),
-            self.mention_color,
-        )
-        .message(&thread.root, None)
-    }
-
-    /// The chat that is open already stays as it is: its messages are put in place,
-    /// row by row, and the thread, the profile and the scroll stay.
-    fn chat_opened(&mut self, ui: &AppWindow, chat: Chat) {
-        let same_chat = self
-            .chat
-            .as_ref()
-            .is_some_and(|shown| shown.conversation_id == chat.conversation_id);
-        self.mention_candidates = self.mention_candidates_of(&chat.conversation_id);
-        let has_older = chat.has_older;
-        self.chat = Some(chat);
-        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
+    /// The chat that is open already stays as it is: its rows are told of on
+    /// top of what is shown, and the thread, the profile and the scroll stay.
+    fn chat_opened(
+        &mut self,
+        ui: &AppWindow,
+        conversation_id: &str,
+        ops: &[RowOp<MessageRow>],
+        has_older: bool,
+    ) {
+        let same_chat = self.chat_id.as_deref() == Some(conversation_id);
+        self.chat_id = Some(conversation_id.to_owned());
+        // Of another chat the operations are counted from an empty list.
+        if !same_chat {
+            self.models.messages.clear();
+        }
+        shown(&self.models.messages, ops);
+        get_app_data(ui).set_has_older(has_older);
         if same_chat {
-            update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
-            get_app_data(ui).set_has_older(has_older);
-            self.show_active_conversation(ui);
             return;
         }
-        self.models.messages.set_vec(rows);
         // The thread beside the chat belonged to the conversation that was open.
-        self.thread = None;
+        self.thread_root_id = None;
         self.models.thread_replies.clear();
 
         let data = get_app_data(ui);
         data.set_thread_root(Message::default());
         data.set_thread_has_older(false);
-        data.set_has_older(has_older);
         data.set_typing(SharedString::new());
         data.set_thread_typing(SharedString::new());
         data.set_side_panel(SidePanel::None);
         data.set_profile_open(false);
         // The id goes last: the chat view starts over when it changes.
-        data.set_active_conversation_id(
-            self.chat.as_ref().map_or_else(SharedString::new, |chat| {
-                chat.conversation_id.clone().into()
-            }),
-        );
-        self.show_active_conversation(ui);
+        data.set_active_conversation_id(conversation_id.into());
     }
 
-    fn chat_changed(
+    /// The chat that was open is open no more, and nothing took its place.
+    fn chat_closed(&mut self, ui: &AppWindow) {
+        self.chat_id = None;
+        self.models.messages.clear();
+        self.thread_closed(ui);
+        let data = get_app_data(ui);
+        data.set_has_older(false);
+        data.set_typing(SharedString::new());
+        data.set_active_conversation_id(SharedString::new());
+        data.set_active_conversation(Conversation::default());
+    }
+
+    /// The thread that is there already stays as it is: its replies are told of
+    /// on top of what is shown, and whoever was typing goes on being said of.
+    fn thread_opened(
         &mut self,
         ui: &AppWindow,
-        upserted: Vec<domain::Message>,
-        removed: Vec<String>,
+        root: MessageRow,
+        ops: &[RowOp<MessageRow>],
+        has_older: bool,
     ) {
-        let Some(chat) = self.chat.as_mut() else {
-            return;
-        };
-        let dirty = merge_messages(&mut chat.messages, upserted, removed);
-        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
-        update_rows(
-            &self.models.messages,
-            rows,
-            |row| row.id.as_str(),
-            Some(&dirty),
-        );
-        // The root of the open thread is a message of the chat as well.
-        if self
-            .thread
-            .as_ref()
-            .is_some_and(|thread| dirty.contains(&thread.root.id))
-        {
-            get_app_data(ui).set_thread_root(self.thread_root_row());
+        let same_thread = self.thread_root_id.as_deref() == Some(root.id.as_str());
+        self.thread_root_id = Some(root.id.clone());
+        // Of another thread the operations are counted from an empty list.
+        if !same_thread {
+            self.models.thread_replies.clear();
         }
-    }
-
-    fn chat_prepended(&mut self, ui: &AppWindow, mut older: Vec<domain::Message>, has_older: bool) {
-        let Some(chat) = self.chat.as_mut() else {
-            return;
-        };
-        // The chat keeps what is on screen where it is while they are put on top.
-        get_app_data(ui).set_anchoring(true);
-        older.append(&mut chat.messages);
-        chat.messages = older;
-        chat.has_older = has_older;
-        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
-        update_rows(
-            &self.models.messages,
-            rows,
-            |row| row.id.as_str(),
-            Some(&HashSet::new()),
-        );
-        get_app_data(ui).set_has_older(has_older);
-    }
-
-    /// The thread that is there already stays as it is: its replies are put in
-    /// place, row by row, and whoever was typing goes on being said of.
-    fn thread_opened(&mut self, ui: &AppWindow, thread: Thread) {
-        let same_thread = self
-            .thread
-            .as_ref()
-            .is_some_and(|shown| shown.root.id == thread.root.id);
-        self.thread = Some(thread);
-        let root = self.thread_root_row();
-        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
+        shown(&self.models.thread_replies, ops);
         let data = get_app_data(ui);
-        let has_older = self.thread.as_ref().is_some_and(|thread| thread.has_older);
+        data.set_thread_root(root.into());
+        data.set_thread_has_older(has_older);
         if same_thread {
-            update_rows(
-                &self.models.thread_replies,
-                rows,
-                |row| row.id.as_str(),
-                None,
-            );
-            data.set_thread_root(root);
-            data.set_thread_has_older(has_older);
             return;
         }
-        self.models.thread_replies.set_vec(rows);
-
-        data.set_thread_root(root);
-        data.set_thread_has_older(has_older);
         data.set_thread_typing(SharedString::new());
         data.set_side_panel(SidePanel::Thread);
     }
 
-    /// The core let go of the thread — its root is no longer in the chat. What
-    /// was shown of it goes; the profile over it stays, as when the thread is
-    /// closed by hand.
+    /// What was shown of the thread goes; the profile over it stays, as when
+    /// the thread is closed by hand.
     fn thread_closed(&mut self, ui: &AppWindow) {
-        self.thread = None;
+        self.thread_root_id = None;
         self.models.thread_replies.clear();
         let data = get_app_data(ui);
         data.set_thread_root(Message::default());
@@ -942,81 +602,6 @@ impl Client {
         data.set_thread_typing(SharedString::new());
         if data.get_side_panel() == SidePanel::Thread {
             data.set_side_panel(SidePanel::None);
-        }
-    }
-
-    fn thread_changed(
-        &mut self,
-        ui: &AppWindow,
-        upserted: Vec<domain::Message>,
-        removed: Vec<String>,
-    ) {
-        let Some(thread) = self.thread.as_mut() else {
-            return;
-        };
-        let mut root_told = false;
-        let mut replies = Vec::new();
-        for message in upserted {
-            if message.id == thread.root.id {
-                thread.root = message;
-                root_told = true;
-            } else {
-                replies.push(message);
-            }
-        }
-        let gone: Vec<String> = removed
-            .into_iter()
-            .filter(|id| *id != thread.root.id)
-            .collect();
-        let dirty = merge_messages(&mut thread.replies, replies, gone);
-        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
-        update_rows(
-            &self.models.thread_replies,
-            rows,
-            |row| row.id.as_str(),
-            Some(&dirty),
-        );
-        if root_told {
-            get_app_data(ui).set_thread_root(self.thread_root_row());
-        }
-    }
-
-    fn thread_prepended(
-        &mut self,
-        ui: &AppWindow,
-        mut older: Vec<domain::Message>,
-        has_older: bool,
-    ) {
-        let Some(thread) = self.thread.as_mut() else {
-            return;
-        };
-        get_app_data(ui).set_thread_anchoring(true);
-        older.append(&mut thread.replies);
-        thread.replies = older;
-        thread.has_older = has_older;
-        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
-        update_rows(
-            &self.models.thread_replies,
-            rows,
-            |row| row.id.as_str(),
-            Some(&HashSet::new()),
-        );
-        get_app_data(ui).set_thread_has_older(has_older);
-    }
-
-    pub(super) fn relabel(&mut self) {
-        let ui = self.ui();
-        let rows = self.message_rows(self.chat.as_ref().map(|chat| &chat.messages));
-        update_rows(&self.models.messages, rows, |row| row.id.as_str(), None);
-        let rows = self.message_rows(self.thread.as_ref().map(|thread| &thread.replies));
-        update_rows(
-            &self.models.thread_replies,
-            rows,
-            |row| row.id.as_str(),
-            None,
-        );
-        if self.thread.is_some() {
-            get_app_data(&ui).set_thread_root(self.thread_root_row());
         }
     }
 }

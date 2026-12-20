@@ -3,6 +3,7 @@ mod opening;
 mod own_thread;
 mod reading;
 mod sending;
+mod shown;
 mod signing;
 mod stream;
 mod support;

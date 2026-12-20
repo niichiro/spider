@@ -1,6 +1,7 @@
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Conversation, Member, Message, Preference, SignInError, Workspace};
+use crate::model::{Preference, SignInError};
+use crate::presenter::{ConversationRow, MemberRow, MessageRow, WorkspaceRow};
 
 /// Asked without waiting; what comes of it is told over `tell`, from the thread of the core.
 pub trait Core {
@@ -12,29 +13,6 @@ pub enum ConnectivityStatus {
     Offline,
     Connecting,
     Online,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chat {
-    pub conversation_id: String,
-    /// Oldest first; what is still on its way comes at the end.
-    pub messages: Vec<Message>,
-    pub has_older: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Page {
-    /// Oldest first.
-    pub messages: Vec<Message>,
-    pub has_older: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Thread {
-    pub root: Message,
-    /// Oldest first.
-    pub replies: Vec<Message>,
-    pub has_older: bool,
 }
 
 /// Its `Debug` shows nothing of it.
@@ -75,6 +53,7 @@ pub enum Command {
     HideThread,
     LoadOlder,
     LoadOlderReplies,
+    /// The text as the composer shows it: mentions by name.
     Send {
         conversation_id: String,
         thread_root_id: Option<String>,
@@ -86,16 +65,14 @@ pub enum Command {
     Discard {
         message_id: String,
     },
-    /// `active` sets the reaction; it does not toggle it.
-    SetReaction {
+    /// Puts the member's reaction on a message that is shown, or takes it off.
+    ToggleReaction {
         message_id: String,
         emoji: String,
-        active: bool,
     },
-    SetPreference {
+    TogglePreference {
         conversation_id: String,
         preference: Preference,
-        value: bool,
     },
     OpenDirect {
         partner_id: String,
@@ -111,49 +88,88 @@ pub enum Command {
     },
 }
 
+/// What to do with one row of a list the UI shows. `at` counts in the list as
+/// it stands once the operations before it are applied: in one vector the
+/// removals come first, from the last row up, then the rest, from the first row down.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowOp<T> {
+    Insert { at: usize, row: T },
+    Set { at: usize, row: T },
+    Remove { at: usize },
+}
+
+/// What the core tells the UI. Every row is ready to be shown as it is: the
+/// UI puts it where the change says and decides nothing.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Connectivity(ConnectivityStatus),
-    Workspaces(Vec<Workspace>),
+    Workspaces(Vec<WorkspaceRow>),
     SignedIn {
-        me: Member,
+        me: MemberRow,
         workspace: String,
     },
     SignedOut,
-    SignInFailed(SignInError),
-    /// The whole list: it takes the place of whoever was known.
-    MemberList(Vec<Member>),
-    MemberUpdated(Member),
-    /// The whole list: it takes the place of whatever was known.
-    ConversationList(Vec<Conversation>),
-    /// A chat as it stands now, one that is new included.
-    ConversationUpdated(Conversation),
-    ConversationRemoved(String),
-    /// The chat as it stands: it takes the place of what was shown.
-    ChatOpened(Box<Chat>),
-    ChatChanged {
-        upserted: Vec<Message>,
-        removed: Vec<String>,
+    /// `text` is what the sign-in screen says of `reason`.
+    SignInFailed {
+        reason: SignInError,
+        text: String,
     },
-    ChatPrepended(Box<Page>),
-    ThreadOpened(Box<Thread>),
+    /// The member as the server tells of them now.
+    Me(MemberRow),
+    /// Everybody of the workspace, in the order the server lists them.
+    Members(Vec<RowOp<MemberRow>>),
+    Channels(Vec<RowOp<ConversationRow>>),
+    Directs(Vec<RowOp<ConversationRow>>),
+    Favorites(Vec<RowOp<ConversationRow>>),
+    /// The chat that is open, as its header shows it.
+    ActiveConversation(ConversationRow),
+    /// Who a `@` can address in the open chat, in the order the server lists them.
+    MentionCandidates(Vec<MemberRow>),
+    /// The open chat as the core holds it — another chat than before, or loaded
+    /// anew. Of another chat the operations are counted from an empty list; of
+    /// the chat that is open already, on top of what is shown.
+    ChatOpened {
+        conversation_id: String,
+        ops: Vec<RowOp<MessageRow>>,
+        has_older: bool,
+    },
+    ChatChanged(Vec<RowOp<MessageRow>>),
+    /// Rows older than what the open chat shows, put before them.
+    ChatPrepended {
+        ops: Vec<RowOp<MessageRow>>,
+        has_older: bool,
+    },
+    /// The chat that was open is open no more, and nothing took its place.
+    ChatClosed,
+    /// The thread beside the open chat as the core holds it — another thread
+    /// than before, or loaded anew; counted as [`Change::ChatOpened`] is.
+    ThreadOpened {
+        root: MessageRow,
+        ops: Vec<RowOp<MessageRow>>,
+        has_older: bool,
+    },
     ThreadChanged {
-        upserted: Vec<Message>,
-        removed: Vec<String>,
+        /// Set when the root stands differently now.
+        root: Option<MessageRow>,
+        ops: Vec<RowOp<MessageRow>>,
     },
-    ThreadPrepended(Box<Page>),
-    /// The core let go of the thread the UI shows: its root is no longer in the chat.
+    ThreadPrepended {
+        ops: Vec<RowOp<MessageRow>>,
+        has_older: bool,
+    },
+    /// What was shown of the thread goes: it was closed, another thread took
+    /// its place, or the chat moved on.
     ThreadClosed,
-    /// Who is typing, as it stands now — not what changed.
+    /// Who is typing, as it stands now: the line to show, empty when nobody is.
     Typing {
         thread_root_id: Option<String>,
-        members: Vec<Member>,
+        line: String,
     },
     /// The core can go no further; the client has to be started again.
     CoreFailed(String),
 }
 
-pub const PAGE: usize = 30;
+pub(crate) const PAGE: usize = 30;
 
 pub(crate) struct ToCore {
     pub(crate) commands: UnboundedSender<Command>,

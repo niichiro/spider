@@ -27,6 +27,8 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # The engine is tested against the real server, in the process.
+spider-harness = { path = "../../harness" }
+# Its world is played by hand, as the other members are.
 spider-server = { path = "../../server" }
 # What the core says of itself while it is tested against the server.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

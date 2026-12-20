@@ -39,7 +39,7 @@ message MarkReadRequest {
   // Set to mark the replies of that thread instead of the chat itself.
   string thread_root_id = 2;
   // Everything at or before this position counts as read.
-  uint64 up_to_seq = 3;
+  uint64 up_to_server_sequence_id = 3;
 }
 
 message MarkReadResponse {}

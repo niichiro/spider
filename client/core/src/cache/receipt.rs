@@ -12,15 +12,15 @@ pub(crate) fn put_mark(
     conversation_id: &str,
     thread_root_id: &str,
     member_id: &str,
-    up_to_seq: u64,
+    up_to_server_sequence_id: u64,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO read_receipt (conversation_id, thread_root_id, member_id, up_to_seq)
+        "INSERT INTO read_receipt (conversation_id, thread_root_id, member_id, up_to_server_sequence_id)
          SELECT ?1, ?2, ?3, ?4
          WHERE EXISTS (SELECT 1 FROM conversation WHERE id = ?1)
          ON CONFLICT (conversation_id, thread_root_id, member_id) DO UPDATE SET
-             up_to_seq = MAX(up_to_seq, excluded.up_to_seq)",
-        params![conversation_id, thread_root_id, member_id, up_to_seq as i64],
+             up_to_server_sequence_id = MAX(up_to_server_sequence_id, excluded.up_to_server_sequence_id)",
+        params![conversation_id, thread_root_id, member_id, up_to_server_sequence_id as i64],
     )?;
     Ok(())
 }
@@ -35,7 +35,7 @@ pub(crate) fn marks_of_chat(
     conversation_id: &str,
 ) -> rusqlite::Result<ReadMarks> {
     let mut stmt = conn.prepare(
-        "SELECT thread_root_id, member_id, up_to_seq FROM read_receipt WHERE conversation_id = ?1",
+        "SELECT thread_root_id, member_id, up_to_server_sequence_id FROM read_receipt WHERE conversation_id = ?1",
     )?;
     let marks = stmt
         .query_map([conversation_id], |row| {

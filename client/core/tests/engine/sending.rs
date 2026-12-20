@@ -2,15 +2,12 @@ use super::support::{
     ANSWER_AFTER, EARLY, GENERAL, HEARTBEAT, IDLE, LATE, LENA, LENA_EMAIL, MAIN, ME, PASSWORD,
     RANDOM, READ_AFTER, SignedIn, TYPING_AFTER, WHILE, WITH_LENA, chat_where, got, mine_got,
     nowhere, offline, online, opened, reply_taken, said_in, signed_in, the_one, thread_opened,
-    thread_where, typing_where,
+    thread_where, told, typing_where, until_chat,
 };
 use jiff::Timestamp;
-use spider_core::{
-    Api, Change, Command, ConnectivityStatus,
-    model::{Delivery, Message},
-};
+use spider_core::{Change, Command, ConnectivityStatus, MessageRow, model::Delivery};
+use spider_harness::Held;
 use spider_proto::spider::v1::{EventEnvelope, TypingEvent, event_envelope::Event};
-use spider_server::Held;
 use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_stream::StreamExt;
@@ -38,11 +35,11 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
     assert_eq!(removed, [key]);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text, "The receipts are in.");
-    assert_eq!(sent[0].delivery(ME), Some(Delivery::Sent));
+    assert_eq!(sent[0].delivery, Some(Delivery::Sent));
     // Lena types, reads and answers: each as it happens, not before.
     assert_eq!(
-        typing_where(&mut signed.core, None, |who| !who.is_empty()).await,
-        (None, vec![signed.lena.clone()])
+        typing_where(&mut signed.core, None, |line| !line.is_empty()).await,
+        (None, "Lena is typing…".to_owned())
     );
     assert!(
         sent_at.elapsed() >= TYPING_AFTER - EARLY,
@@ -51,7 +48,7 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
     chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
-            .any(|row| row.id == sent[0].id && row.delivery(ME) == Some(Delivery::Read))
+            .any(|row| row.id == sent[0].id && row.delivery == Some(Delivery::Read))
     })
     .await;
     assert!(
@@ -63,9 +60,9 @@ async fn a_message_goes_from_sending_to_sent_to_read_as_the_other_member_gets_to
     signed
         .core
         .until(|change| {
-            answered |= matches!(change, Change::ChatChanged { upserted, .. }
-                if upserted.iter().any(|row| row.author_id == LENA));
-            quiet |= matches!(change, Change::Typing { members, .. } if members.is_empty());
+            answered |= matches!(change, Change::ChatChanged(ops)
+                if told(ops).iter().any(|row| row.author_id == LENA));
+            quiet |= matches!(change, Change::Typing { line, .. } if line.is_empty());
             answered && quiet
         })
         .await;
@@ -132,7 +129,7 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
             |change| {
                 matches!(
                     change,
-                    Change::ChatChanged { .. } | Change::Connectivity(ConnectivityStatus::Online)
+                    Change::ChatChanged(_) | Change::Connectivity(ConnectivityStatus::Online)
                 )
             },
             Duration::from_secs(2),
@@ -144,7 +141,7 @@ async fn a_message_written_while_the_server_is_away_waits_and_goes_once_it_is_ba
     assert_eq!(removed, [key]);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text, text);
-    assert_eq!(sent[0].delivery(ME), Some(Delivery::Sent));
+    assert_eq!(sent[0].delivery, Some(Delivery::Sent));
     let said = said_in(GENERAL, &signed.app);
     assert_eq!(said.iter().filter(|row| row.text == text).count(), 1);
 }
@@ -168,10 +165,10 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
         .until(|change| {
             match change {
                 Change::Connectivity(ConnectivityStatus::Offline) => gone = true,
-                Change::ChatChanged { upserted, .. } => {
-                    mine |= upserted
+                Change::ChatChanged(ops) => {
+                    mine |= told(ops)
                         .iter()
-                        .any(|row| row.text == text && row.delivery(ME).is_some());
+                        .any(|row| row.text == text && row.delivery.is_some());
                 }
                 _ => {}
             }
@@ -186,9 +183,9 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
             |change| {
                 matches!(
                     change,
-                    Change::ChatChanged { upserted, .. }
-                        if upserted.iter().any(|row| {
-                            row.text == text && row.delivery(ME) == Some(Delivery::Failed)
+                    Change::ChatChanged(ops)
+                        if told(ops).iter().any(|row| {
+                            row.text == text && row.delivery == Some(Delivery::Failed)
                         })
                 )
             },
@@ -200,7 +197,7 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
     let (read, _) = chat_where(&mut signed.core, |upserted, _| {
         upserted
             .iter()
-            .any(|row| row.text == text && row.delivery(ME) == Some(Delivery::Read))
+            .any(|row| row.text == text && row.delivery == Some(Delivery::Read))
     })
     .await;
     assert_eq!(read.iter().filter(|row| row.text == text).count(), 1);
@@ -217,13 +214,10 @@ async fn a_message_sent_as_the_server_goes_waits_like_any_other_and_goes_once() 
 async fn the_others_are_told_of_the_typing_as_long_as_it_goes_on_and_of_its_end() {
     let mut signed = signed_in().await;
     // Lena, on a client of her own: the stream as the server gives it to her.
-    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
-    let hers = api
-        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+    let her_token = spider_harness::sign_in(signed.server, MAIN, LENA_EMAIL, PASSWORD)
         .await
         .expect("Lena signs in");
-    let mut events = api
-        .open_stream(&hers.access_token, 0)
+    let mut events = spider_harness::stream_of(signed.server, &her_token, 0)
         .await
         .expect("Lena's stream opens");
     signed.core.ask(Command::OpenConversation {
@@ -291,7 +285,7 @@ async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
     let of_the_chat = |change: &Change| {
         matches!(
             change,
-            Change::ChatChanged { .. } | Change::ChatOpened(_) | Change::CoreFailed(_)
+            Change::ChatChanged(_) | Change::ChatOpened { .. } | Change::CoreFailed(_)
         )
     };
     // No text, or none but space.
@@ -321,13 +315,10 @@ async fn nothing_is_sent_of_no_text_or_into_a_chat_the_member_is_not_in() {
 async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_member() {
     let mut signed = signed_in().await;
     // Lena, on a client of her own: the stream as the server gives it to her.
-    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
-    let hers = api
-        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+    let her_token = spider_harness::sign_in(signed.server, MAIN, LENA_EMAIL, PASSWORD)
         .await
         .expect("Lena signs in");
-    let mut events = api
-        .open_stream(&hers.access_token, 0)
+    let mut events = spider_harness::stream_of(signed.server, &her_token, 0)
         .await
         .expect("Lena's stream opens");
     signed.core.ask(Command::OpenConversation {
@@ -335,7 +326,7 @@ async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_memb
     });
     let chat = opened(&mut signed.core).await;
     let root = chat
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -393,13 +384,10 @@ async fn typing_that_stops_at_once_is_taken_back_at_once_and_moves_with_the_memb
 async fn typing_the_others_were_not_told_of_is_told_once_the_server_is_back() {
     let mut signed = signed_in().await;
     // Lena, on a client of her own.
-    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
-    let hers = api
-        .sign_in(MAIN, LENA_EMAIL, PASSWORD)
+    let her_token = spider_harness::sign_in(signed.server, MAIN, LENA_EMAIL, PASSWORD)
         .await
         .expect("Lena signs in");
-    let mut events = api
-        .open_stream(&hers.access_token, 0)
+    let mut events = spider_harness::stream_of(signed.server, &her_token, 0)
         .await
         .expect("Lena's stream opens");
     signed.core.ask(Command::OpenConversation {
@@ -460,7 +448,7 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     let mut signed = signed_in().await;
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -484,7 +472,7 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     let on_its_way = the_one(sending, Delivery::Sending).id;
     // What the stream says of the reply is waited for, so that nothing of
     // it is taken for what the dropping does.
-    let heard = |row: &Message| row.id == root && row.reply_count >= 1;
+    let heard = |row: &MessageRow| row.id == root && row.reply_count >= 1;
     let (went, removed) = reply_taken(&mut signed.core, &on_its_way, heard).await;
     assert_eq!(removed, [on_its_way]);
     // What else was told of in the same breath is not the reply's: it is found by what it says.
@@ -492,7 +480,7 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
         .iter()
         .find(|row| row.text == "Goes.")
         .expect("the reply the server took");
-    assert_eq!(taken.delivery(ME), Some(Delivery::Read));
+    assert_eq!(taken.delivery, Some(Delivery::Read));
     let taken = taken.id.clone();
     // The member is taken out of the chat behind the client's back: the next
     // reply is refused.
@@ -519,7 +507,7 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
     let of_the_thread = |change: &Change| {
         matches!(
             change,
-            Change::ThreadChanged { .. } | Change::ChatChanged { .. }
+            Change::ThreadChanged { .. } | Change::ChatChanged(_)
         )
     };
 
@@ -542,13 +530,13 @@ async fn a_discarded_message_is_taken_out_of_its_thread_and_what_the_server_took
         root_id: root.clone(),
     });
     let again = thread_opened(&mut signed.core).await;
-    let texts: Vec<_> = again.replies.iter().map(|row| row.text.as_str()).collect();
+    let texts: Vec<_> = again.rows.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(texts, ["Goes."]);
 }
 
 /// The answer to the member's own message is held by the server meanwhile.
-async fn send_held(signed: &mut SignedIn) -> Message {
-    signed.app.hold(Held::Message);
+async fn send_held(signed: &mut SignedIn) -> MessageRow {
+    signed.holds.hold(Held::Message);
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: None,
@@ -585,7 +573,7 @@ async fn a_message_that_comes_while_another_is_on_its_way_is_shown_without_waiti
     );
     assert!(removed.is_empty(), "{removed:?}");
     // Let go, the answer comes: the server took the member's message.
-    signed.app.release(Held::Message);
+    signed.holds.release(Held::Message);
     let (_, removed) = chat_where(&mut signed.core, |_, removed| removed.contains(&own.id)).await;
     assert_eq!(removed, [own.id]);
     signed.core.stop().await;
@@ -604,22 +592,14 @@ async fn a_chat_is_opened_while_a_message_is_on_its_way() {
         .expect("opened while the answer is held");
     assert_eq!(shown.conversation_id, RANDOM);
     // Back in the chat, the message is the server's by then or as the answer comes.
-    signed.app.release(Held::Message);
+    signed.holds.release(Held::Message);
     signed
         .core
         .ask(Command::OpenConversation { id: GENERAL.into() });
-    signed
-        .core
-        .until(|change| match change {
-            Change::ChatOpened(chat) => chat
-                .messages
-                .iter()
-                .any(|row| row.text == "On its way" && row.id != own.id),
-            Change::ChatChanged { upserted, removed } => {
-                removed.contains(&own.id) && upserted.iter().any(|row| row.text == "On its way")
-            }
-            _ => false,
-        })
-        .await;
+    until_chat(&mut signed.core, |came, _| {
+        came.iter()
+            .any(|row| row.text == "On its way" && row.id != own.id)
+    })
+    .await;
     signed.core.stop().await;
 }

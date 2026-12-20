@@ -6,18 +6,19 @@ import "spider/v1/common.proto";
 
 service Events {
   // Everything that happens to the caller, in order, for as long as the call
-  // lives. After `after_seq`, or from a snapshot when it is zero.
+  // lives. After `after_server_sequence_id`, or from a snapshot when it is zero.
   rpc StreamEvents(StreamEventsRequest) returns (stream EventEnvelope);
 }
 
 message StreamEventsRequest {
-  // The last position the caller applied; zero starts from a snapshot.
-  uint64 after_seq = 1;
+  // The last number the caller applied; zero starts from a snapshot.
+  uint64 after_server_sequence_id = 1;
 }
 
 message EventEnvelope {
-  // Position in the caller's stream, from 1, never reused.
-  uint64 seq = 1;
+  // The number of the event among all the server sends, from 1, never reused.
+  // A stream skips the numbers of what the caller is not told.
+  uint64 server_sequence_id = 1;
   oneof event {
     ReadyEvent ready = 2;
     ResyncRequiredEvent resync_required = 3;
@@ -66,7 +67,7 @@ message MessageDeletedEvent {
   string id = 1;
   string conversation_id = 2;
   string thread_root_id = 3;
-  uint64 seq = 4;
+  uint64 server_sequence_id = 4;
 }
 
 // Who reacts with which emoji is set, not toggled.
@@ -82,7 +83,7 @@ message ReadReceiptEvent {
   string conversation_id = 1;
   string thread_root_id = 2;
   string member_id = 3;
-  uint64 up_to_seq = 4;
+  uint64 up_to_server_sequence_id = 4;
 }
 
 message ConversationUpdatedEvent {

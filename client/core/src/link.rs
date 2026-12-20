@@ -117,6 +117,14 @@ impl ServerLink {
         };
     }
 
+    /// Ends the stream while the session stands: the member is in still, and nothing of the server is due.
+    pub(crate) fn close_stream(&mut self) {
+        if let Some(task) = self.standing.task() {
+            task.abort();
+        }
+        self.standing = Standing::SignedIn;
+    }
+
     /// When the server is tried again, if it is.
     pub(crate) fn retry_at(&self) -> Option<Instant> {
         match self.standing {

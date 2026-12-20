@@ -20,10 +20,14 @@ tokio-stream = "0.1"
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tonic-reflection = "0.14.10"
+# What the client stamps its requests with.
+uuid = "1"
 tower = "0.5"
 tracing = "0.1"
 
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+# The server of this process on a free port, as the tests need it.
+spider-harness = { path = "../harness" }
 tokio = { workspace = true, features = ["test-util"] }

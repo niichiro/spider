@@ -1,16 +1,11 @@
 use std::collections::HashMap;
-use std::ops::Range;
-use std::rc::Rc;
 
 use jiff::{SignedDuration, Timestamp};
 
-use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
-
 use crate::mentions;
-use crate::model::{self as domain, SignInError};
-use crate::{
-    AvatarData, Conversation, ConversationKind, Delivery, Emoji, Member, Message, Presence,
-    Reaction, Workspace,
+use crate::model::{
+    self as domain, Conversation, ConversationKind, Delivery, Member, Presence, Reaction,
+    SignInError, Workspace,
 };
 
 mod time;
@@ -47,17 +42,113 @@ const REPLY_AUTHORS_SHOWN: usize = 2;
 /// Shown like a mention, counted as none.
 const BROADCAST_MENTIONS: [&str; 2] = ["channel", "here"];
 
-const UNKNOWN_TINT: Color = Color::from_rgb_u8(0x9a, 0x9a, 0x9a);
+const UNKNOWN_TINT: u32 = 0x9a_9a_9a;
 
-fn color_from_rgb(rgb: u32) -> Color {
-    Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+/// What a deleted message says in place of its text.
+pub const DELETED: &str = "This message was deleted.";
+
+/// Initials and tint (`0xRRGGBB`) of an avatar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvatarRow {
+    pub initials: String,
+    pub tint: u32,
 }
 
-fn unknown_avatar() -> AvatarData {
-    AvatarData {
-        initials: "?".into(),
-        tint: UNKNOWN_TINT,
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceRow {
+    pub id: String,
+    pub name: String,
+    pub member_count: u32,
+}
+
+/// A member as a row shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    pub id: String,
+    pub name: String,
+    pub full_name: String,
+    pub title: String,
+    pub email: String,
+    /// Now, where the member is: "10:24 AM local time".
+    pub local_time: String,
+    pub presence: Presence,
+    pub is_me: bool,
+    pub avatar: AvatarRow,
+}
+
+/// A conversation as a row of the list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationRow {
+    pub id: String,
+    pub kind: ConversationKind,
+    /// A direct chat is named after its partner.
+    pub name: String,
+    pub topic: String,
+    /// Of a direct chat; empty for a channel.
+    pub partner_id: String,
+    pub member_count: usize,
+    pub unread: bool,
+    /// The mentions of a channel, or the unread messages of a direct chat; empty for none.
+    pub badge: String,
+    pub muted: bool,
+    pub favorite: bool,
+    pub is_private: bool,
+    /// Of the partner of a direct chat.
+    pub presence: Presence,
+    pub avatar: AvatarRow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionRow {
+    pub emoji: String,
+    /// What assistive tech reads out.
+    pub label: String,
+    pub count: usize,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmojiRow {
+    pub glyph: String,
+    pub label: String,
+}
+
+/// A message as one list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageRow {
+    pub id: String,
+    pub author_id: String,
+    /// "Unknown" of somebody the member does not know.
+    pub author_name: String,
+    pub author: AvatarRow,
+    pub time: String,
+    /// Day label the separators are placed by, e.g. "March 8".
+    pub date: String,
+    /// Markdown source; of a deleted message, what it says instead.
+    pub text: String,
+    /// The same with the mentions set in the color of links: what is shown when the renderer takes it.
+    pub marked_text: String,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Continues the previous message of the same author: avatar and byline are folded away.
+    pub compact: bool,
+    pub reply_count: u32,
+    /// The first of those who replied.
+    pub reply_authors: Vec<AvatarRow>,
+    pub reply_preview: String,
+    /// Replies in the thread not read yet.
+    pub unread_replies: u32,
+    pub reactions: Vec<ReactionRow>,
+    /// How far a message of the member's own got; `None` of anybody else's.
+    pub delivery: Option<Delivery>,
+}
+
+/// What a row is made from: who looks, whom they know, when, and in what color a mention is set.
+pub struct Presenter<'a> {
+    pub me: &'a Member,
+    pub members: &'a HashMap<String, Member>,
+    pub now: Timestamp,
+    pub mention_color: u32,
 }
 
 pub fn sign_in_error(error: &SignInError) -> String {
@@ -75,12 +166,12 @@ pub fn sign_in_error(error: &SignInError) -> String {
     }
 }
 
-pub fn quick_reactions() -> Vec<Emoji> {
+pub fn quick_reactions() -> Vec<EmojiRow> {
     QUICK_REACTIONS
         .iter()
-        .map(|(glyph, label)| Emoji {
-            glyph: (*glyph).into(),
-            label: (*label).into(),
+        .map(|(glyph, label)| EmojiRow {
+            glyph: (*glyph).to_owned(),
+            label: (*label).to_owned(),
         })
         .collect()
 }
@@ -92,126 +183,182 @@ fn reaction_label(emoji: &str) -> &'static str {
         .map_or("reaction", |(_, label)| label)
 }
 
-pub fn presence(presence: domain::Presence) -> Presence {
-    match presence {
-        domain::Presence::Active => Presence::Active,
-        domain::Presence::Away => Presence::Away,
-        domain::Presence::Offline => Presence::Offline,
+pub fn workspace(workspace: &Workspace) -> WorkspaceRow {
+    WorkspaceRow {
+        id: workspace.id.clone(),
+        name: workspace.name.clone(),
+        member_count: workspace.member_count,
     }
 }
 
-pub fn avatar(member: &domain::Member) -> AvatarData {
-    AvatarData {
-        initials: member.initials().into(),
-        tint: color_from_rgb(member.color),
-    }
-}
-
-pub fn workspace(workspace: &domain::Workspace) -> Workspace {
-    Workspace {
-        id: workspace.id.clone().into(),
-        name: workspace.name.clone().into(),
-        member_count: workspace.member_count as i32,
-    }
-}
-
-pub fn member(member: &domain::Member, me: &str, now: Timestamp) -> Member {
-    Member {
-        id: member.id.clone().into(),
-        name: member.name.clone().into(),
-        full_name: member.full_name.clone().into(),
-        title: member.title.clone().into(),
-        email: member.email.clone().into(),
-        local_time: format!("{} local time", time_of_day(now, member.utc_offset)).into(),
-        presence: presence(member.presence),
-        is_me: member.id == me,
-        avatar: avatar(member),
-    }
-}
-
-fn reaction(reaction: &domain::Reaction, me: &str) -> Reaction {
-    Reaction {
-        emoji: reaction.emoji.clone().into(),
-        label: reaction_label(&reaction.emoji).into(),
-        count: reaction.user_ids.len() as i32,
-        mine: reaction.user_ids.iter().any(|id| id == me),
-    }
-}
-
-pub fn badge_text(count: u32) -> SharedString {
+pub fn badge_text(count: u32) -> String {
     match count {
-        0 => SharedString::new(),
-        1..=BADGE_LIMIT => count.to_string().into(),
-        _ => format!("{BADGE_LIMIT}+").into(),
+        0 => String::new(),
+        1..=BADGE_LIMIT => count.to_string(),
+        _ => format!("{BADGE_LIMIT}+"),
     }
 }
 
 /// "Lena is typing…", "Lena and Timur are typing…"; from three on, how many are.
-pub fn typing_line(members: &[domain::Member], verb: &str) -> SharedString {
-    let line = match members {
-        [] => return SharedString::new(),
-        [one] => format!("{} is {verb}…", one.name),
-        [one, two] => format!("{} and {} are {verb}…", one.name, two.name),
+pub fn typing_line(names: &[&str], verb: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("{one} is {verb}…"),
+        [one, two] => format!("{one} and {two} are {verb}…"),
         _ => format!("Several people are {verb}…"),
-    };
-    line.into()
-}
-
-pub fn conversation(
-    conversation: &domain::Conversation,
-    members: &HashMap<String, domain::Member>,
-) -> Conversation {
-    let partner = conversation
-        .partner_id
-        .as_deref()
-        .and_then(|id| members.get(id));
-    // Slack counts the unread messages of a direct chat the way it counts the
-    // mentions of a channel; a channel with no mention is only set in bold.
-    let badge = match conversation.kind {
-        domain::ConversationKind::Channel => conversation.mentions,
-        domain::ConversationKind::Direct => conversation.unread,
-    };
-    Conversation {
-        id: conversation.id.clone().into(),
-        kind: match conversation.kind {
-            domain::ConversationKind::Channel => ConversationKind::Channel,
-            domain::ConversationKind::Direct => ConversationKind::Direct,
-        },
-        name: partner
-            .map_or_else(
-                || conversation.name.clone(),
-                |partner| partner.full_name.clone(),
-            )
-            .into(),
-        topic: partner
-            .map_or_else(
-                || conversation.topic.clone(),
-                |partner| partner.title.clone(),
-            )
-            .into(),
-        partner_id: conversation.partner_id.clone().unwrap_or_default().into(),
-        member_count: conversation.member_ids.len() as i32,
-        unread: conversation.unread > 0,
-        badge: badge_text(badge),
-        muted: conversation.muted,
-        favorite: conversation.favorite,
-        is_private: conversation.is_private,
-        presence: partner.map_or(Presence::Offline, |partner| presence(partner.presence)),
-        avatar: partner.map_or_else(unknown_avatar, avatar),
     }
 }
 
-/// Whatever the renderer rejects is still shown: first without the highlighting, then as plain text.
-fn styled_text(source: &str, marked: &str) -> StyledText {
-    StyledText::from_markdown(marked)
-        .or_else(|_| StyledText::from_markdown(source))
-        .unwrap_or_else(|_| StyledText::from_plain_text(source))
+fn avatar(member: &Member) -> AvatarRow {
+    AvatarRow {
+        initials: member.initials(),
+        tint: member.color,
+    }
+}
+
+fn unknown_avatar() -> AvatarRow {
+    AvatarRow {
+        initials: "?".into(),
+        tint: UNKNOWN_TINT,
+    }
+}
+
+impl<'a> Presenter<'a> {
+    /// As of now.
+    pub fn looking(
+        me: &'a Member,
+        members: &'a HashMap<String, Member>,
+        mention_color: u32,
+    ) -> Self {
+        Self {
+            me,
+            members,
+            now: Timestamp::now(),
+            mention_color,
+        }
+    }
+
+    pub fn member(&self, member: &Member) -> MemberRow {
+        MemberRow {
+            id: member.id.clone(),
+            name: member.name.clone(),
+            full_name: member.full_name.clone(),
+            title: member.title.clone(),
+            email: member.email.clone(),
+            local_time: format!("{} local time", time_of_day(self.now, member.utc_offset)),
+            presence: member.presence,
+            is_me: member.id == self.me.id,
+            avatar: avatar(member),
+        }
+    }
+
+    pub fn conversation(&self, conversation: &Conversation) -> ConversationRow {
+        let partner = conversation
+            .partner_id
+            .as_deref()
+            .and_then(|id| self.members.get(id));
+        // Slack counts the unread messages of a direct chat the way it counts the
+        // mentions of a channel; a channel with no mention is only set in bold.
+        let badge = match conversation.kind {
+            ConversationKind::Channel => conversation.mentions,
+            ConversationKind::Direct => conversation.unread,
+        };
+        ConversationRow {
+            id: conversation.id.clone(),
+            kind: conversation.kind,
+            name: partner.map_or_else(
+                || conversation.name.clone(),
+                |partner| partner.full_name.clone(),
+            ),
+            topic: partner.map_or_else(
+                || conversation.topic.clone(),
+                |partner| partner.title.clone(),
+            ),
+            partner_id: conversation.partner_id.clone().unwrap_or_default(),
+            member_count: conversation.member_ids.len(),
+            unread: conversation.unread > 0,
+            badge: badge_text(badge),
+            muted: conversation.muted,
+            favorite: conversation.favorite,
+            is_private: conversation.is_private,
+            presence: partner.map_or(Presence::Offline, |partner| partner.presence),
+            avatar: partner.map_or_else(unknown_avatar, avatar),
+        }
+    }
+
+    /// `previous` is the message shown right before this one in the same list.
+    pub fn message(
+        &self,
+        message: &domain::Message,
+        previous: Option<&domain::Message>,
+    ) -> MessageRow {
+        let offset = self.me.utc_offset;
+        let shown = mentions::shown(&message.text, self.members);
+        let date = day_label(message.created_at, offset, self.now);
+        let folded = previous.is_some_and(|previous| {
+            previous.author_id == message.author_id
+                && day_label(previous.created_at, offset, self.now) == date
+                && message.created_at.duration_since(previous.created_at) <= FOLD_WINDOW
+        });
+        let author = self.members.get(&message.author_id);
+
+        MessageRow {
+            id: message.id.clone(),
+            author_id: message.author_id.clone(),
+            author_name: author.map_or_else(|| "Unknown".into(), |author| author.name.clone()),
+            author: author.map_or_else(unknown_avatar, avatar),
+            time: time_of_day(message.created_at, offset),
+            date,
+            text: if message.deleted {
+                DELETED.into()
+            } else {
+                shown.text.clone()
+            },
+            marked_text: if message.deleted {
+                DELETED.into()
+            } else {
+                highlight_mentions(&shown, self.mention_color)
+            },
+            edited: message.edited,
+            deleted: message.deleted,
+            compact: folded,
+            reply_count: message.reply_count,
+            reply_authors: reply_authors(&message.reply_authors, self.members),
+            reply_preview: message.last_reply_at.map_or_else(String::new, |last| {
+                format!("Last reply {}", ago(last, offset, self.now))
+            }),
+            unread_replies: message.unread_replies,
+            reactions: message
+                .reactions
+                .iter()
+                .map(|entry| reaction(entry, &self.me.id))
+                .collect(),
+            delivery: message.delivery(&self.me.id),
+        }
+    }
+}
+
+fn reaction(reaction: &Reaction, me: &str) -> ReactionRow {
+    ReactionRow {
+        emoji: reaction.emoji.clone(),
+        label: reaction_label(&reaction.emoji).into(),
+        count: reaction.user_ids.len(),
+        mine: reaction.user_ids.iter().any(|id| id == me),
+    }
+}
+
+fn reply_authors(replied: &[String], members: &HashMap<String, Member>) -> Vec<AvatarRow> {
+    replied
+        .iter()
+        .filter_map(|id| members.get(id).map(avatar))
+        .take(REPLY_AUTHORS_SHOWN)
+        .collect()
 }
 
 /// What sits between backticks is left alone.
-fn highlight_mentions(shown: &mentions::Shown, color: Color) -> String {
+fn highlight_mentions(shown: &mentions::Shown, color: u32) -> String {
     let source = &shown.text;
-    let mut found: Vec<Range<usize>> = shown
+    let mut found: Vec<std::ops::Range<usize>> = shown
         .names
         .iter()
         .cloned()
@@ -245,107 +392,9 @@ fn highlight_mentions(shown: &mentions::Shown, color: Color) -> String {
     marked
 }
 
-fn color_hex(color: Color) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        color.red(),
-        color.green(),
-        color.blue()
-    )
+fn color_hex(color: u32) -> String {
+    format!("#{color:06x}")
 }
-
-pub struct MessageView<'a> {
-    me: &'a domain::Member,
-    members: &'a HashMap<String, domain::Member>,
-    now: Timestamp,
-    mention_color: Color,
-}
-
-impl<'a> MessageView<'a> {
-    pub fn new(
-        me: &'a domain::Member,
-        members: &'a HashMap<String, domain::Member>,
-        now: Timestamp,
-        mention_color: Color,
-    ) -> Self {
-        Self {
-            me,
-            members,
-            now,
-            mention_color,
-        }
-    }
-
-    /// `previous` is the message shown right before this one in the same list.
-    pub fn message(
-        &self,
-        message: &domain::Message,
-        previous: Option<&domain::Message>,
-    ) -> Message {
-        let offset = self.me.utc_offset;
-        let shown = mentions::shown(&message.text, self.members);
-        let date = day_label(message.created_at, offset, self.now);
-        let folded = previous.is_some_and(|previous| {
-            previous.author_id == message.author_id
-                && day_label(previous.created_at, offset, self.now) == date
-                && message.created_at.duration_since(previous.created_at) <= FOLD_WINDOW
-        });
-        let author = self.members.get(&message.author_id);
-
-        Message {
-            id: message.id.clone().into(),
-            author_id: message.author_id.clone().into(),
-            author_name: author
-                .map_or_else(|| "Unknown".into(), |author| author.name.clone().into()),
-            author: author.map_or_else(unknown_avatar, avatar),
-            time: time_of_day(message.created_at, offset).into(),
-            date: date.into(),
-            text: match message.deleted {
-                true => StyledText::from_plain_text(DELETED),
-                false => styled_text(&shown.text, &highlight_mentions(&shown, self.mention_color)),
-            },
-            edited: message.edited,
-            deleted: message.deleted,
-            compact: folded,
-            reply_count: message.reply_count as i32,
-            reply_authors: ModelRc::from(Rc::new(VecModel::from(reply_authors(
-                &message.reply_authors,
-                self.members,
-            )))),
-            reply_preview: message
-                .last_reply_at
-                .map_or_else(String::new, |last| {
-                    format!("Last reply {}", ago(last, offset, self.now))
-                })
-                .into(),
-            unread_replies: message.unread_replies as i32,
-            reactions: ModelRc::from(Rc::new(VecModel::from(
-                message
-                    .reactions
-                    .iter()
-                    .map(|entry| reaction(entry, &self.me.id))
-                    .collect::<Vec<_>>(),
-            ))),
-            delivery: match message.delivery(&self.me.id) {
-                None => Delivery::None,
-                Some(domain::Delivery::Sending) => Delivery::Sending,
-                Some(domain::Delivery::Sent) => Delivery::Sent,
-                Some(domain::Delivery::Read) => Delivery::Read,
-                Some(domain::Delivery::Failed) => Delivery::Failed,
-            },
-        }
-    }
-}
-
-fn reply_authors(replied: &[String], members: &HashMap<String, domain::Member>) -> Vec<AvatarData> {
-    replied
-        .iter()
-        .filter_map(|id| members.get(id).map(avatar))
-        .take(REPLY_AUTHORS_SHOWN)
-        .collect()
-}
-
-const DELETED: &str = "This message was deleted.";
 
 #[cfg(test)]
 mod tests {
@@ -353,7 +402,6 @@ mod tests {
 
     use super::*;
     use crate::model::Presence as DomainPresence;
-    use slint::Model;
 
     /// 2026-12-06 10:24:00 UTC.
     const NOW: Timestamp = Timestamp::constant(1_796_552_640, 0);
@@ -362,8 +410,8 @@ mod tests {
         NOW - minutes.minutes()
     }
 
-    fn member(id: &str, full_name: &str, utc_offset: i32) -> domain::Member {
-        domain::Member {
+    fn member(id: &str, full_name: &str, utc_offset: i32) -> Member {
+        Member {
             id: id.into(),
             name: full_name.split_whitespace().next().unwrap().into(),
             full_name: full_name.into(),
@@ -381,7 +429,7 @@ mod tests {
             conversation_id: "general".into(),
             thread_root_id: None,
             author_id: author.into(),
-            seq: Some(1),
+            server_sequence_id: Some(1),
             created_at: at,
             text: "Hello **world**".into(),
             edited: false,
@@ -398,12 +446,12 @@ mod tests {
     }
 
     fn chat(
-        kind: domain::ConversationKind,
+        kind: ConversationKind,
         partner_id: Option<&str>,
         unread: u32,
         mentions: u32,
-    ) -> domain::Conversation {
-        domain::Conversation {
+    ) -> Conversation {
+        Conversation {
             id: "chat".into(),
             kind,
             name: "Chat".into(),
@@ -411,17 +459,17 @@ mod tests {
             partner_id: partner_id.map(Into::into),
             member_ids: vec!["pavel".into(), "lena".into()],
             is_private: false,
-            last_seq: 0,
+            last_server_sequence_id: 0,
             last_message_at: None,
             favorite: false,
             muted: false,
-            last_read_seq: 0,
+            last_read_server_sequence_id: 0,
             unread,
             mentions,
         }
     }
 
-    fn members() -> HashMap<String, domain::Member> {
+    fn members() -> HashMap<String, Member> {
         HashMap::from([
             ("pavel".to_string(), member("pavel", "Pavel Sorokin", 3)),
             ("lena".to_string(), member("lena", "Lena Mironova", 3)),
@@ -430,17 +478,19 @@ mod tests {
     }
 
     /// That of links in the theme.
-    const MENTION: Color = Color::from_rgb_u8(0x12, 0x64, 0xa3);
+    const MENTION: u32 = 0x12_64_a3;
 
     fn marked(who: &str) -> String {
         format!("<font color=\"#1264a3\">{who}</font>")
     }
 
-    fn seen_by<'a>(
-        me: &'a domain::Member,
-        members: &'a HashMap<String, domain::Member>,
-    ) -> MessageView<'a> {
-        MessageView::new(me, members, NOW, MENTION)
+    fn seen_by<'a>(me: &'a Member, members: &'a HashMap<String, Member>) -> Presenter<'a> {
+        Presenter {
+            me,
+            members,
+            now: NOW,
+            mention_color: MENTION,
+        }
     }
 
     #[test]
@@ -467,7 +517,7 @@ mod tests {
 
         let mut root = message("m1", "pavel", minutes_ago(60));
         root.reactions
-            .push(domain::Reaction::new("🎉", &["pavel", "timur"]));
+            .push(Reaction::new("🎉", &["pavel", "timur"]));
         root.reply_count = 3;
         root.reply_authors = ["lena", "timur", "pavel"].map(Into::into).to_vec();
         root.last_reply_at = Some(minutes_ago(40));
@@ -479,7 +529,7 @@ mod tests {
         let initials: Vec<String> = row
             .reply_authors
             .iter()
-            .map(|author| author.initials.to_string())
+            .map(|author| author.initials.clone())
             .collect();
         assert_eq!(initials, ["LM", "TA"]);
         assert!(
@@ -487,28 +537,24 @@ mod tests {
             "{}",
             row.reply_preview
         );
-        let reaction = row.reactions.row_data(0).expect("one reaction");
+        let reaction = &row.reactions[0];
         assert_eq!(reaction.label, "party popper");
         assert_eq!((reaction.count, reaction.mine), (2, true));
 
         // Seen by Lena, the same reaction is not hers.
         let lena = seen_by(&members["lena"], &members);
-        let reaction = lena
-            .message(&root, None)
-            .reactions
-            .row_data(0)
-            .expect("one reaction");
+        let reaction = &lena.message(&root, None).reactions[0];
         assert!(!reaction.mine);
     }
 
     #[test]
     fn a_direct_chat_takes_its_partner_look() {
         let members = members();
-        let mut chat = chat(domain::ConversationKind::Direct, Some("lena"), 1, 0);
+        let mut chat = chat(ConversationKind::Direct, Some("lena"), 1, 0);
         chat.id = "dm-pavel-lena".into();
         chat.favorite = true;
 
-        let row = conversation(&chat, &members);
+        let row = seen_by(&members["pavel"], &members).conversation(&chat);
         assert_eq!(
             (row.kind, row.presence),
             (ConversationKind::Direct, Presence::Active)
@@ -518,19 +564,6 @@ mod tests {
         assert_eq!(
             (row.member_count, row.unread, row.badge.as_str()),
             (2, true, "1")
-        );
-    }
-
-    #[test]
-    fn markdown_is_parsed_and_bad_markup_still_shows() {
-        assert_ne!(
-            styled_text("**bold**", "**bold**"),
-            StyledText::from_plain_text("**bold**")
-        );
-        // Whatever the parser rejects must not panic or vanish.
-        let _ = styled_text(
-            "<font color=\"red\">unclosed",
-            "<font color=\"red\">unclosed",
         );
     }
 
@@ -569,18 +602,21 @@ mod tests {
         let members = members();
         let view = seen_by(&members["pavel"], &members);
         let mut gone = message("m1", "lena", minutes_ago(1));
-        gone.text = "A secret **was** here".into();
+        gone.text = "A secret **was** here <@lena>".into();
         gone.deleted = true;
 
         let row = view.message(&gone, None);
         assert!(row.deleted);
-        assert_eq!(row.text, StyledText::from_plain_text(DELETED));
+        assert_eq!(
+            (row.text.as_str(), row.marked_text.as_str()),
+            (DELETED, DELETED)
+        );
     }
 
-    fn badge_of(kind: domain::ConversationKind, unread: u32, mentions: u32) -> (bool, String) {
+    fn badge_of(kind: ConversationKind, unread: u32, mentions: u32) -> (bool, String) {
         let chat = chat(kind, None, unread, mentions);
-        let row = conversation(&chat, &members());
-        (row.unread, row.badge.to_string())
+        let row = seen_by(&Member::placeholder("pavel"), &members()).conversation(&chat);
+        (row.unread, row.badge)
     }
 
     #[test]
@@ -595,8 +631,8 @@ mod tests {
 
     #[test]
     fn a_direct_chat_badges_its_unread_and_a_channel_its_mentions() {
-        let direct = domain::ConversationKind::Direct;
-        let channel = domain::ConversationKind::Channel;
+        let direct = ConversationKind::Direct;
+        let channel = ConversationKind::Channel;
         assert_eq!(badge_of(direct, 3, 0), (true, "3".into()));
         assert_eq!(badge_of(direct, 12, 0), (true, "9+".into()));
         // A channel is set in bold for what is unread, and counted for mentions only.
@@ -606,29 +642,24 @@ mod tests {
         assert_eq!(badge_of(channel, 0, 0), (false, "".into()));
     }
 
-    fn line_of(ids: &[&str], verb: &str) -> String {
-        let members = members();
-        let who: Vec<domain::Member> = ids
-            .iter()
-            .filter_map(|id| members.get(*id).cloned())
-            .collect();
-        typing_line(&who, verb).to_string()
+    fn line_of(names: &[&str], verb: &str) -> String {
+        typing_line(names, verb)
     }
 
     #[test]
     fn who_is_typing_is_told_in_one_line() {
         assert_eq!(line_of(&[], "typing"), "");
-        assert_eq!(line_of(&["lena"], "typing"), "Lena is typing…");
+        assert_eq!(line_of(&["Lena"], "typing"), "Lena is typing…");
         assert_eq!(
-            line_of(&["lena", "timur"], "typing"),
+            line_of(&["Lena", "Timur"], "typing"),
             "Lena and Timur are typing…"
         );
         assert_eq!(
-            line_of(&["pavel", "lena", "timur"], "typing"),
+            line_of(&["Pavel", "Lena", "Timur"], "typing"),
             "Several people are typing…"
         );
         assert_eq!(
-            line_of(&["lena", "timur"], "replying"),
+            line_of(&["Lena", "Timur"], "replying"),
             "Lena and Timur are replying…"
         );
     }
@@ -641,19 +672,19 @@ mod tests {
         mine.recipients = vec!["lena".into()];
 
         // Still on its way; refused by the server; taken; read.
-        mine.seq = None;
-        assert_eq!(view.message(&mine, None).delivery, Delivery::Sending);
+        mine.server_sequence_id = None;
+        assert_eq!(view.message(&mine, None).delivery, Some(Delivery::Sending));
         mine.failed = true;
-        assert_eq!(view.message(&mine, None).delivery, Delivery::Failed);
+        assert_eq!(view.message(&mine, None).delivery, Some(Delivery::Failed));
         mine.failed = false;
-        mine.seq = Some(1);
-        assert_eq!(view.message(&mine, None).delivery, Delivery::Sent);
+        mine.server_sequence_id = Some(1);
+        assert_eq!(view.message(&mine, None).delivery, Some(Delivery::Sent));
         mine.read_by = vec!["lena".into()];
-        assert_eq!(view.message(&mine, None).delivery, Delivery::Read);
+        assert_eq!(view.message(&mine, None).delivery, Some(Delivery::Read));
 
         // Somebody else's message is not mine to follow.
         let theirs = message("m2", "lena", minutes_ago(4));
-        assert_eq!(view.message(&theirs, None).delivery, Delivery::None);
+        assert_eq!(view.message(&theirs, None).delivery, None);
     }
 
     #[test]
@@ -682,11 +713,12 @@ mod tests {
     #[test]
     fn a_member_is_shown_as_they_are_and_marked_as_the_member_when_they_are() {
         let lena = member("lena", "Lena Mironova", 3);
-        let away = domain::Member {
+        let away = Member {
             presence: DomainPresence::Away,
             ..lena.clone()
         };
-        let shown = super::member(&away, "pavel", NOW);
+        let nobody = HashMap::new();
+        let shown = seen_by(&member("pavel", "Pavel Sorokin", 0), &nobody).member(&away);
         assert_eq!(
             (
                 shown.id.as_str(),
@@ -697,19 +729,21 @@ mod tests {
         );
         assert_eq!(shown.presence, Presence::Away);
         assert!(!shown.is_me);
-        assert_eq!(shown.avatar.initials.as_str(), "LM");
-        assert_eq!(shown.avatar.tint, color_from_rgb(0x112233));
-        assert!(super::member(&lena, "lena", NOW).is_me);
+        assert_eq!(shown.avatar.initials, "LM");
+        assert_eq!(shown.avatar.tint, 0x112233);
+        // Where Lena is, three hours ahead of the moment of the test (10:24 UTC).
+        assert_eq!(shown.local_time, "1:24 PM local time");
+        assert!(seen_by(&lena, &nobody).member(&lena).is_me);
     }
 
     #[test]
     fn a_workspace_is_listed_by_its_name_with_how_many_are_in_it() {
-        let artek = domain::Workspace {
+        let artek = Workspace {
             id: "artek-2026".into(),
             name: "Artek 2026".into(),
             member_count: 9,
         };
-        let listed = super::workspace(&artek);
+        let listed = workspace(&artek);
         assert_eq!(
             (
                 listed.id.as_str(),
@@ -723,11 +757,28 @@ mod tests {
     #[test]
     fn a_reaction_is_named_for_assistive_tech_and_is_only_a_reaction_if_unknown() {
         let (known, label) = QUICK_REACTIONS[0];
-        let named = reaction(&domain::Reaction::new(known, &["lena"]), "pavel");
-        assert_eq!(named.label.as_str(), label);
+        let named = reaction(&Reaction::new(known, &["lena"]), "pavel");
+        assert_eq!(named.label, label);
         assert!(!named.mine);
-        let unknown = reaction(&domain::Reaction::new(":shrug:", &["pavel"]), "pavel");
-        assert_eq!(unknown.label.as_str(), "reaction");
+        let unknown = reaction(&Reaction::new(":shrug:", &["pavel"]), "pavel");
+        assert_eq!(unknown.label, "reaction");
         assert!(unknown.mine);
+    }
+
+    #[test]
+    fn a_message_shows_its_text_with_the_mentions_marked_and_its_time_where_the_member_is() {
+        let members = members();
+        let mut mine = message("m1", "lena", minutes_ago(3));
+        mine.text = "Thanks <@lena>, look".into();
+        let row = seen_by(&members["pavel"], &members).message(&mine, None);
+        assert_eq!(row.text, "Thanks @Lena, look");
+        assert_eq!(row.marked_text, format!("Thanks {}, look", marked("@Lena")));
+        // The member is three hours ahead of UTC, where it is 10:21.
+        assert_eq!((row.time.as_str(), row.date.as_str()), ("1:21 PM", "Today"));
+        assert_eq!(
+            (row.author_name.as_str(), row.author.initials.as_str()),
+            ("Lena", "LM")
+        );
+        assert_eq!(row.reply_preview, "");
     }
 }

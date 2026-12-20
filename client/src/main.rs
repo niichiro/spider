@@ -40,5 +40,6 @@ fn options() -> anyhow::Result<Options> {
     Ok(Options {
         server: server.unwrap_or_else(|| DEFAULT_SERVER.to_owned()),
         data_dir: spider_core::paths::data_dir(data_dir.as_deref())?,
+        ..Options::default()
     })
 }

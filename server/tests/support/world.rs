@@ -1,6 +1,7 @@
 use spider_proto::spider::v1::{Conversation, Message, event_envelope::Event};
-use spider_server::auth::AuthContext;
+use spider_server::auth::{AuthContext, RequestStamp};
 use spider_server::mock::World;
+use uuid::Uuid;
 
 pub const MAIN: &str = "artek-2026";
 pub const ME: &str = "pavel";
@@ -42,7 +43,7 @@ pub fn state(world: &World, viewer: &str, chat: &str) -> (bool, bool, u32, u32, 
         state.muted,
         state.unread_count,
         state.mention_count,
-        state.last_read_seq,
+        state.last_read_server_sequence_id,
     )
 }
 pub fn told(world: &World, member: &str) -> Vec<Event> {
@@ -76,4 +77,12 @@ pub fn say(world: &mut World, member: &str, chat: &str, thread: &str, text: &str
     world
         .answer(member, chat, thread, text.to_owned())
         .expect("the message is posted");
+}
+
+/// The stamp of a request: the `number`-th request of the `session`-th run of the program.
+pub fn stamped(session: u128, number: u64) -> RequestStamp {
+    RequestStamp {
+        session_id: Uuid::from_u128(session),
+        client_sequence_id: number,
+    }
 }

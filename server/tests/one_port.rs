@@ -6,7 +6,7 @@ use spider_server::Config;
 
 #[tokio::test]
 async fn http_and_grpc_share_one_port() {
-    let (addr, _app) = spider_server::start_in_background(Config::default())
+    let (addr, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
 

@@ -8,19 +8,19 @@ use spider_proto::spider::v1::{
     conversations_client::ConversationsClient, event_envelope::Event,
     messages_client::MessagesClient, users_client::UsersClient,
 };
-use spider_server::mock::DemoAccount;
+use spider_server::mock::{DemoAccount, demo_accounts};
 use spider_server::{App, Config};
 use tonic::{Code, Status};
 
 use support::{MAIN, PASSWORD};
-use support::{authorized, next, reason, server, sign_in_on, stream};
+use support::{authorized, next, reason, server, sign_in_on, stamped, stream};
 
 const LENA_EMAIL: &str = "lena@artek.example";
 const MY_EMAIL: &str = "pavel@artek.example";
 
 #[test]
 fn the_demo_accounts_are_listed_with_what_they_sign_in_with() {
-    let accounts = App::new(&Config::default()).demo_accounts();
+    let accounts = demo_accounts();
     assert_eq!(accounts.len(), 9);
     assert!(
         accounts.contains(&DemoAccount {
@@ -332,7 +332,7 @@ async fn a_member_too_far_behind_on_an_open_stream_is_told_to_start_over() {
                 0 => Presence::Away,
                 _ => Presence::Active,
             };
-            let _ = world.set_presence("lena", presence);
+            let _ = world.set_presence("lena", presence, None);
         }
     });
     let told = next(&mut his).await;
@@ -348,4 +348,44 @@ async fn a_member_too_far_behind_on_an_open_stream_is_told_to_start_over() {
         matches!(&ready.event, Some(Event::Ready(ready)) if ready.conversations.iter().any(|chat| chat.id == "general")),
         "{ready:?}"
     );
+}
+
+#[tokio::test]
+async fn what_a_request_is_stamped_with_reaches_the_world_over_the_wire() {
+    let server = server().await;
+    let pavel = sign_in_on(&server, MY_EMAIL, MAIN).await;
+    let mine = server.app.with_world(|world| {
+        world
+            .send(&pavel, "general", "", "once", "Mine to edit".to_owned())
+            .expect("posted")
+            .message
+    });
+    let mut messages = MessagesClient::connect(server.endpoint.clone())
+        .await
+        .expect("the server is reachable");
+    let edit = |text: &str| EditMessageRequest {
+        message_id: mine.id.clone(),
+        text: text.to_owned(),
+    };
+
+    // The later request comes first; the earlier one changes nothing.
+    messages
+        .edit_message(stamped(edit("What the later request says"), &pavel, 1, 7))
+        .await
+        .expect("edited")
+        .into_inner();
+    let told = messages
+        .edit_message(stamped(edit("What the earlier request said"), &pavel, 1, 5))
+        .await
+        .expect("answered")
+        .into_inner();
+    assert_eq!(told.text, "What the later request says");
+
+    // Without a stamp a request goes as before.
+    let told = messages
+        .edit_message(authorized(edit("Said by somebody else's tool"), &pavel))
+        .await
+        .expect("edited")
+        .into_inner();
+    assert_eq!(told.text, "Said by somebody else's tool");
 }

@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use spider_proto::failure::reason_of;
 use spider_proto::spider::v1::{
-    GetUserRequest, LeaveConversationRequest, ListConversationsRequest, ListMembersRequest,
-    Presence, PresenceChangedEvent, Reason, SendMessageRequest, SetTypingRequest, SignInRequest,
-    conversations_client::ConversationsClient, event_envelope::Event,
-    messages_client::MessagesClient, users_client::UsersClient,
+    EventEnvelope, GetUserRequest, LeaveConversationRequest, ListConversationsRequest,
+    ListMembersRequest, Presence, PresenceChangedEvent, Reason, SendMessageRequest,
+    SetTypingRequest, SignInRequest, conversations_client::ConversationsClient,
+    event_envelope::Event, messages_client::MessagesClient, users_client::UsersClient,
 };
 use spider_server::auth::{AuthContext, RefreshError, Sessions};
 use spider_server::error::Error;
@@ -197,7 +197,7 @@ fn started(app: &App, who: &AuthContext) -> u64 {
         matches!(ready.event, Some(Event::Ready(_))),
         "a stream from zero starts with the snapshot: {ready:?}"
     );
-    ready.seq
+    ready.server_sequence_id
 }
 
 /// What Pavel was told since `position`, which moves to the newest.
@@ -205,7 +205,7 @@ fn told(app: &App, position: &mut u64) -> Vec<Event> {
     let replay = app.events_after(ME, *position);
     assert!(!replay.lost, "nothing was missed");
     if let Some(newest) = replay.events.last() {
-        *position = newest.seq;
+        *position = newest.server_sequence_id;
     }
     replay
         .events
@@ -278,7 +278,7 @@ async fn the_partner_of_a_direct_chat_types_then_reads_then_answers() {
         panic!("Lena reads: {events:?}");
     };
     assert_eq!(receipt.member_id, LENA);
-    assert_eq!(receipt.up_to_seq, sent.seq);
+    assert_eq!(receipt.up_to_server_sequence_id, sent.server_sequence_id);
 
     // Four in: she answers, where the question was asked.
     after(HALF_SECOND + SECOND).await;
@@ -373,6 +373,8 @@ async fn nobody_is_played_who_is_at_the_keyboard() {
 #[tokio::test(start_paused = true)]
 async fn events_come_in_order_without_gaps() {
     let app = app();
+    // The history takes the numbers before anything that comes.
+    let history = app.with_world(|world| u64::try_from(world.messages.len()).unwrap_or(u64::MAX));
     let pavel = pavel(&app);
     let position = started(&app, &pavel);
     app.send_message(
@@ -387,17 +389,22 @@ async fn events_come_in_order_without_gaps() {
 
     let replay = app.events_after(ME, 0);
     assert!(!replay.lost);
-    let positions: Vec<u64> = replay.events.iter().map(|event| event.seq).collect();
-    assert_eq!(positions.first(), Some(&1));
-    assert!(positions.last().is_some_and(|last| last > &position));
-    assert!(positions.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+    let numbers: Vec<u64> = replay
+        .events
+        .iter()
+        .map(|event| event.server_sequence_id)
+        .collect();
+    assert_eq!(numbers.first(), Some(&(history + 1)));
+    assert!(numbers.last().is_some_and(|last| last > &position));
+    // In order; numbers of what others are told lie between his.
+    assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 // Each test binary takes a part of the support; the rest is another's.
 #[allow(dead_code)]
 mod support;
 use support::{MAIN, PASSWORD};
-use support::{authorized, next, reason, server, sign_in_on, stream};
+use support::{authorized, next, reason, server, sign_in_on, stream, up_to};
 
 #[tokio::test]
 async fn a_call_without_a_token_is_refused_with_a_reason() {
@@ -475,7 +482,11 @@ async fn a_stream_from_zero_starts_with_a_snapshot() {
     let Some(Event::Ready(ready)) = first.event else {
         panic!("the snapshot comes first: {first:?}");
     };
-    assert_eq!(first.seq, 1);
+    // The history took the numbers before it.
+    let history = server
+        .app
+        .with_world(|world| u64::try_from(world.messages.len()).unwrap_or(u64::MAX));
+    assert_eq!(first.server_sequence_id, history + 1);
     assert_eq!(ready.me.expect("me").id, ME);
     assert_eq!(ready.workspaces.len(), 2);
     assert_eq!(ready.members.len(), 9);
@@ -552,7 +563,7 @@ async fn a_stream_resumes_after_the_last_applied_position() {
             .expect("Lena is in the chat")
     });
     let missed = next(&mut events).await;
-    assert_eq!(missed.seq, ready.seq + 1);
+    assert!(missed.server_sequence_id > ready.server_sequence_id);
     let counter = next(&mut events).await;
     assert!(matches!(counter.event, Some(Event::ConversationUpdated(_))));
     assert!(
@@ -563,7 +574,7 @@ async fn a_stream_resumes_after_the_last_applied_position() {
     drop(events);
     gone(&server.app).await;
 
-    let mut again = stream(&server, &pavel, missed.seq).await;
+    let mut again = stream(&server, &pavel, missed.server_sequence_id).await;
     server.app.with_world(|world| {
         world
             .answer(LENA, "dm-pavel-lena", "", "Still there?".into())
@@ -572,7 +583,7 @@ async fn a_stream_resumes_after_the_last_applied_position() {
     // Nothing twice: what comes picks up where he left off — with what he
     // had not taken yet — up to the mark; then what is new follows.
     let replayed = next(&mut again).await;
-    assert_eq!(replayed.seq, missed.seq + 1);
+    assert!(replayed.server_sequence_id > missed.server_sequence_id);
     assert!(matches!(
         replayed.event,
         Some(Event::ConversationUpdated(_))
@@ -603,7 +614,7 @@ async fn a_stream_with_nothing_to_replay_still_says_it_is_caught_up() {
     drop(events);
     gone(&server.app).await;
 
-    let mut again = stream(&server, &pavel, ready.seq).await;
+    let mut again = stream(&server, &pavel, ready.server_sequence_id).await;
     // That he went away and came back is all that came before the mark.
     for _ in 0..2 {
         assert!(matches!(
@@ -648,6 +659,146 @@ async fn a_position_too_far_back_asks_to_start_over() {
     assert!(
         matches!(told.event, Some(Event::ResyncRequired(_))),
         "told to start over: {told:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_events_of_each_member_come_under_numbers_that_only_grow() {
+    let server = server().await;
+    let pavel = sign_in_on(&server, "pavel@artek.example", MAIN).await;
+    let lena = sign_in_on(&server, "lena@artek.example", MAIN).await;
+    let mut mine = stream(&server, &pavel, 0).await;
+    let mut hers = stream(&server, &lena, 0).await;
+    next(&mut mine).await;
+    next(&mut hers).await;
+    // What they are both told; what only Lena is told; what they are both told again.
+    server.app.with_world(|world| {
+        world
+            .answer("timur", "general", "", "To everybody.".into())
+            .expect("Timur is in #general");
+        world
+            .answer("timur", "dm-lena-timur", "", "To Lena alone.".into())
+            .expect("Timur is in the chat");
+        world
+            .answer("timur", "general", "", "To everybody again.".into())
+            .expect("Timur is in #general");
+    });
+    let mine = up_to(&mut mine, "general", "To everybody again.").await;
+    let hers = up_to(&mut hers, "general", "To everybody again.").await;
+
+    // One event, one number — whoever it is told to.
+    let number_of = |told: &[EventEnvelope], text: &str| {
+        told.iter().find_map(|envelope| match &envelope.event {
+            Some(Event::MessageNew(new))
+                if new
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| message.text == text) =>
+            {
+                Some(envelope.server_sequence_id)
+            }
+            _ => None,
+        })
+    };
+    for text in ["To everybody.", "To everybody again."] {
+        assert_eq!(
+            number_of(&mine, text),
+            number_of(&hers, text),
+            "{text} comes under one number"
+        );
+    }
+    // In a stream a number never comes twice, and never after a greater one.
+    for told in [&mine, &hers] {
+        let numbers: Vec<u64> = told.iter().map(|told| told.server_sequence_id).collect();
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] < pair[1]),
+            "the numbers go back: {numbers:?}"
+        );
+    }
+    // What he was not told took numbers of its own: his stream skips them.
+    let numbers: Vec<u64> = mine.iter().map(|told| told.server_sequence_id).collect();
+    assert!(
+        numbers.windows(2).any(|pair| pair[0] + 1 < pair[1]),
+        "his numbers have no gap: {numbers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_carries_the_number_of_the_event_that_tells_of_it() {
+    let server = server().await;
+    let pavel = sign_in_on(&server, "pavel@artek.example", MAIN).await;
+    let mut events = stream(&server, &pavel, 0).await;
+    let snapshot = next(&mut events).await.server_sequence_id;
+
+    let sent = MessagesClient::connect(server.endpoint.clone())
+        .await
+        .expect("the server is reachable")
+        .send_message(authorized(
+            SendMessageRequest {
+                conversation_id: "general".into(),
+                thread_root_id: String::new(),
+                client_message_id: "once".into(),
+                text: "Numbered once.".into(),
+            },
+            &pavel,
+        ))
+        .await
+        .expect("the message is taken")
+        .into_inner();
+    let told = next(&mut events).await;
+    let Some(Event::MessageNew(new)) = told.event else {
+        panic!("the message comes first: {told:?}");
+    };
+    assert_eq!(new.message.expect("the message"), sent);
+    assert_eq!(told.server_sequence_id, sent.server_sequence_id);
+    // The history took the numbers before it.
+    assert!(sent.server_sequence_id > snapshot);
+}
+
+#[tokio::test]
+async fn every_answer_says_the_number_the_server_got_to() {
+    let server = server().await;
+    let pavel = sign_in_on(&server, "pavel@artek.example", MAIN).await;
+    let lena = sign_in_on(&server, "lena@artek.example", MAIN).await;
+    let mut events = stream(&server, &pavel, 0).await;
+    let mut hers = stream(&server, &lena, 0).await;
+    next(&mut events).await;
+    next(&mut hers).await;
+    let mut messages = MessagesClient::connect(server.endpoint.clone())
+        .await
+        .expect("the server is reachable");
+
+    let answered = messages
+        .send_message(authorized(
+            SendMessageRequest {
+                conversation_id: "general".into(),
+                thread_root_id: String::new(),
+                client_message_id: "once".into(),
+                text: "Numbered once.".into(),
+            },
+            &pavel,
+        ))
+        .await
+        .expect("the message is taken");
+    let got_to: u64 = answered
+        .metadata()
+        .get("server-sequence-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .expect("the answer says how far the server got");
+    let sent = answered.into_inner();
+    assert!(got_to >= sent.server_sequence_id);
+
+    // The event of the call is numbered within what the answer says, and so
+    // is what the call brought the others to.
+    let told = next(&mut events).await;
+    assert_eq!(told.server_sequence_id, sent.server_sequence_id);
+    up_to(&mut hers, "general", "Numbered once.").await;
+    let counter = next(&mut hers).await;
+    assert!(
+        matches!(counter.event, Some(Event::ConversationUpdated(_)))
+            && counter.server_sequence_id <= got_to,
+        "what the call brought Lena to is numbered past the answer: {counter:?}"
     );
 }
 

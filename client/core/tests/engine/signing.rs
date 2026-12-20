@@ -1,14 +1,15 @@
 use super::support::{
     Door, GENERAL, LATE, LENA, MAIN, ME, MY_EMAIL, PASSWORD, Running, WITH_LENA, chat_where, ids,
-    kept_session, mine_got, nowhere, offline, online, opened, said_in, sign_in, signed_in,
-    signed_in_on, still_open,
+    kept_session, mine_got, nowhere, offline, online, only_the_cache_is_left, opened, refused_with,
+    said_in, sign_in, sign_in_refused, signed_in, signed_in_on, still_open, told,
 };
 use jiff::{SignedDuration, Timestamp};
 use spider_core::{
-    Api, Change, Command, ConnectivityStatus, Password,
+    Change, Command, ConnectivityStatus, Password,
     model::{Delivery, Preference, SignInError},
 };
-use spider_server::{Config, Held};
+use spider_harness::Held;
+use spider_server::Config;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -46,7 +47,7 @@ async fn a_member_signs_in_and_is_put_into_the_workspace() {
 
 #[tokio::test]
 async fn a_sign_in_that_is_turned_away_says_why_and_keeps_no_session() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let data = tempfile::tempdir().expect("a folder of its own");
@@ -57,10 +58,10 @@ async fn a_sign_in_that_is_turned_away_says_why_and_keeps_no_session() {
         email: MY_EMAIL.into(),
         password: Password::new("not-the-password".into()),
     });
-    assert_eq!(
-        core.next().await,
-        Change::SignInFailed(SignInError::InvalidCredentials)
-    );
+    assert!(refused_with(
+        &core.next().await,
+        SignInError::InvalidCredentials
+    ));
     core.hears_nothing_of(|_| true, Duration::from_millis(300))
         .await;
     assert!(!data.path().join("session.json").exists());
@@ -68,13 +69,13 @@ async fn a_sign_in_that_is_turned_away_says_why_and_keeps_no_session() {
 
 #[tokio::test]
 async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_session_alone() {
-    let (server, app) = spider_server::start_in_background(Config::default())
+    let (server, app, holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
     let data = tempfile::tempdir().expect("a folder of its own");
     // The server is looked for as the core starts; its answer waits until the member is in.
-    app.hold(Held::Workspaces);
+    holds.hold(Held::Workspaces);
     let mut core = Running::at(door.at, data.path()).await;
     assert_eq!(core.next().await, Change::SignedOut);
     assert_eq!(
@@ -89,7 +90,7 @@ async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_sessio
     let chat = opened(&mut core).await;
     assert_eq!(chat.conversation_id, GENERAL);
     // The lookup answers now: it was asked before the session there is, and nothing of it is heard in it.
-    app.release(Held::Workspaces);
+    holds.release(Held::Workspaces);
     let of_the_lookup =
         |change: &Change| matches!(change, Change::Workspaces(_) | Change::Connectivity(_));
     core.hears_nothing_of(of_the_lookup, LATE).await;
@@ -110,7 +111,7 @@ async fn a_lookup_of_the_server_that_answers_after_the_sign_in_leaves_the_sessio
 
 #[tokio::test]
 async fn a_sign_in_that_cannot_reach_the_server_says_so() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -128,17 +129,16 @@ async fn a_sign_in_that_cannot_reach_the_server_says_so() {
     );
     core.ask(sign_in());
     // The server is looked for on its own meanwhile: whether it answers is not what the sign-in says.
-    assert_eq!(
-        core.next_that(|change| matches!(change, Change::SignInFailed(_)))
-            .await,
-        Change::SignInFailed(SignInError::Offline)
-    );
+    assert!(refused_with(
+        &sign_in_refused(&mut core).await,
+        SignInError::Offline
+    ));
     assert!(!data.path().join("session.json").exists());
 }
 
 #[tokio::test]
 async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -148,10 +148,7 @@ async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
     // The member asks to be let in, and the server goes that very moment.
     door.opens_to(nowhere().await);
     core.ask(sign_in());
-    assert_eq!(
-        core.next().await,
-        Change::SignInFailed(SignInError::Offline)
-    );
+    assert!(refused_with(&core.next().await, SignInError::Offline));
     assert_eq!(
         core.next().await,
         Change::Connectivity(ConnectivityStatus::Offline)
@@ -172,31 +169,97 @@ async fn a_sign_in_that_finds_the_server_gone_says_so_and_looks_for_it_again() {
 }
 
 #[tokio::test]
-async fn signing_out_ends_the_session_on_the_server_and_forgets_it_on_the_disk() {
+async fn signing_out_ends_the_session_on_the_server_and_the_cache_stays_on_the_disk() {
     let mut signed = signed_in().await;
-    let token = spider_core::session::load(signed.data.path())
-        .expect("the folder is read")
-        .expect("the session was kept")
-        .access_token;
+    let token = kept_session(signed.data.path()).access_token;
     signed.core.ask(Command::SignOut);
-    assert_eq!(signed.core.next().await, Change::SignedOut);
+    signed
+        .core
+        .until(|change| *change == Change::SignedOut)
+        .await;
     online(&mut signed.core).await;
-    let left: Vec<_> = std::fs::read_dir(signed.data.path())
-        .expect("the folder is there")
-        .map(|entry| entry.expect("an entry").file_name())
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
-    let api = Api::new(&format!("http://{}", signed.server)).expect("the server is an address");
-    let refused = api
-        .open_stream(&token, 0)
+    only_the_cache_is_left(signed.data.path());
+    let refused = spider_harness::stream_of(signed.server, &token, 0)
         .await
         .expect_err("the session is over");
-    assert_eq!(refused.reason(), Some(spider_core::Reason::Unauthenticated));
+    assert_eq!(
+        spider_proto::failure::reason_of(&refused),
+        Some(spider_proto::spider::v1::Reason::Unauthenticated)
+    );
+}
+
+#[tokio::test]
+async fn signing_out_is_done_at_once_while_the_server_still_holds_its_answer() {
+    let mut signed = signed_in().await;
+    signed.holds.hold(Held::SignOut);
+    signed.core.ask(Command::SignOut);
+    signed
+        .core
+        .until(|change| *change == Change::SignedOut)
+        .await;
+    signed.holds.release(Held::SignOut);
+    online(&mut signed.core).await;
+    only_the_cache_is_left(signed.data.path());
+}
+
+#[tokio::test]
+async fn a_message_on_its_way_when_the_member_signs_out_is_taken_and_kept_for_the_next_time_in() {
+    let mut signed = signed_in().await;
+    let text = "Gone before the answer came";
+    signed.holds.hold(Held::Message);
+    signed.core.ask(Command::Send {
+        conversation_id: GENERAL.into(),
+        thread_root_id: None,
+        text: text.into(),
+    });
+    mine_got(&mut signed.core, Delivery::Sending).await;
+    signed.core.ask(Command::SignOut);
+    signed
+        .core
+        .until(|change| *change == Change::SignedOut)
+        .await;
+    // The screen of the sign-in is there, and nothing of the workspace is told of any more.
+    signed
+        .core
+        .hears_nothing_of(
+            |change| !matches!(change, Change::Connectivity(_)),
+            Duration::from_millis(300),
+        )
+        .await;
+    // In again at once: it waits for the message that is still with the server.
+    signed.core.ask(sign_in());
+    signed
+        .core
+        .hears_nothing_of(
+            |change| matches!(change, Change::SignedIn { .. }),
+            Duration::from_millis(300),
+        )
+        .await;
+    signed.holds.release(Held::Message);
+    signed
+        .core
+        .until(|change| matches!(change, Change::SignedIn { .. }))
+        .await;
+    // Taken by the server meanwhile: it stands as sent, and is not sent again.
+    let landed = opened(&mut signed.core).await;
+    let mine: Vec<_> = landed.rows.iter().filter(|row| row.text == text).collect();
+    assert_eq!(mine.len(), 1);
+    assert!(matches!(
+        mine[0].delivery,
+        Some(Delivery::Sent | Delivery::Read)
+    ));
+    assert_eq!(
+        said_in(GENERAL, &signed.app)
+            .iter()
+            .filter(|said| said.text == text)
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn a_sign_in_again_after_a_sign_out_lands_where_the_first_one_did() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -206,20 +269,24 @@ async fn a_sign_in_again_after_a_sign_out_lands_where_the_first_one_did() {
     core.ask(sign_in());
     let first = opened(&mut core).await;
     core.ask(Command::SignOut);
-    assert_eq!(core.next().await, Change::SignedOut);
+    core.until(|change| *change == Change::SignedOut).await;
     online(&mut core).await;
-    // The cache that was forgotten is made anew, and the member is put
-    // where they were.
+    // The cache that stayed is taken as it is, and the member is put where
+    // they were.
     core.ask(sign_in());
     let again = opened(&mut core).await;
     assert_eq!(again.conversation_id, first.conversation_id);
-    assert_eq!(ids(&again.messages), ids(&first.messages));
+    assert_eq!(ids(&again.rows), ids(&first.rows));
+    // A chat the cache never loaded is asked for once the stream is back;
+    // until then it is what the cache holds, which is nothing.
     core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
-    let with_lena = opened(&mut core).await;
-    assert_eq!(with_lena.conversation_id, WITH_LENA);
-    assert!(!with_lena.messages.is_empty());
+    core.until(|change| {
+        matches!(change, Change::ChatOpened { conversation_id, ops, .. }
+            if conversation_id == WITH_LENA && !told(ops).is_empty())
+    })
+    .await;
     core.stop().await;
 }
 
@@ -227,27 +294,31 @@ async fn a_sign_in_again_after_a_sign_out_lands_where_the_first_one_did() {
 async fn a_sign_in_asked_for_while_the_sign_out_is_on_its_way_is_made_once_the_member_is_out() {
     let mut signed = signed_in().await;
     // The sign-out is on its way meanwhile.
-    signed.app.hold(Held::SignOut);
+    signed.holds.hold(Held::SignOut);
     signed.core.ask(Command::SignOut);
     signed.core.ask(sign_in());
     signed.core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
-    signed.app.release(Held::SignOut);
-    assert_eq!(signed.core.next().await, Change::SignedOut);
+    signed.holds.release(Held::SignOut);
+    signed
+        .core
+        .until(|change| *change == Change::SignedOut)
+        .await;
     // In again, and in the chat that was asked for before that.
     online(&mut signed.core).await;
     signed
         .core
         .until(|change| {
-            matches!(change, Change::ChatOpened(chat) if chat.conversation_id == WITH_LENA && !chat.messages.is_empty())
+            matches!(change, Change::ChatOpened { conversation_id, ops, .. }
+                if conversation_id == WITH_LENA && !told(ops).is_empty())
         })
         .await;
 }
 
 #[tokio::test]
 async fn nothing_of_the_workspace_is_done_before_the_member_is_signed_in() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let data = tempfile::tempdir().expect("a folder of its own");
@@ -272,15 +343,13 @@ async fn nothing_of_the_workspace_is_done_before_the_member_is_signed_in() {
     core.ask(Command::Discard {
         message_id: "m1".into(),
     });
-    core.ask(Command::SetReaction {
+    core.ask(Command::ToggleReaction {
         message_id: "m1".into(),
         emoji: ":tada:".into(),
-        active: true,
     });
-    core.ask(Command::SetPreference {
+    core.ask(Command::TogglePreference {
         conversation_id: GENERAL.into(),
         preference: Preference::Muted,
-        value: true,
     });
     core.ask(Command::OpenDirect {
         partner_id: LENA.into(),
@@ -301,7 +370,7 @@ async fn nothing_of_the_workspace_is_done_before_the_member_is_signed_in() {
 
 #[tokio::test]
 async fn a_sign_in_the_server_refuses_is_said_with_the_reason_it_gave() {
-    let (server, app) = spider_server::start_in_background(Config::default())
+    let (server, app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let data = tempfile::tempdir().expect("a folder of its own");
@@ -321,41 +390,41 @@ async fn a_sign_in_the_server_refuses_is_said_with_the_reason_it_gave() {
         });
         core.next().await
     };
-    assert_eq!(
-        refused("nowhere", MY_EMAIL, "not-the-password").await,
-        Change::SignInFailed(SignInError::UnknownWorkspace)
-    );
+    assert!(refused_with(
+        &refused("nowhere", MY_EMAIL, "not-the-password").await,
+        SignInError::UnknownWorkspace
+    ));
     // An address that is no address: said so before the space is looked at.
-    assert_eq!(
-        refused(MAIN, "pavel-at-artek", PASSWORD).await,
-        Change::SignInFailed(SignInError::InvalidEmail)
-    );
+    assert!(refused_with(
+        &refused(MAIN, "pavel-at-artek", PASSWORD).await,
+        SignInError::InvalidEmail
+    ));
     // The password is right, the space is not theirs: said to whoever got
     // the password right, by the name the sign-in screen lists the space under.
-    assert_eq!(
-        refused(&lounge.id, MY_EMAIL, PASSWORD).await,
-        Change::SignInFailed(SignInError::NotMember {
+    assert!(refused_with(
+        &refused(&lounge.id, MY_EMAIL, PASSWORD).await,
+        SignInError::NotMember {
             email: MY_EMAIL.into(),
             workspace: lounge.name,
-        })
-    );
+        }
+    ));
     // With the password wrong, the same space says only that.
-    assert_eq!(
-        refused(&lounge.id, MY_EMAIL, "not-the-password").await,
-        Change::SignInFailed(SignInError::InvalidCredentials)
-    );
+    assert!(refused_with(
+        &refused(&lounge.id, MY_EMAIL, "not-the-password").await,
+        SignInError::InvalidCredentials
+    ));
     // Five wrong passwords for an address, and the right one is not looked
     // at any more.
     for _ in 0..4 {
-        assert_eq!(
-            refused(MAIN, MY_EMAIL, "not-the-password").await,
-            Change::SignInFailed(SignInError::InvalidCredentials)
-        );
+        assert!(refused_with(
+            &refused(MAIN, MY_EMAIL, "not-the-password").await,
+            SignInError::InvalidCredentials
+        ));
     }
-    assert_eq!(
-        refused(MAIN, MY_EMAIL, PASSWORD).await,
-        Change::SignInFailed(SignInError::TooManyAttempts)
-    );
+    assert!(refused_with(
+        &refused(MAIN, MY_EMAIL, PASSWORD).await,
+        SignInError::TooManyAttempts
+    ));
     assert!(!data.path().join("session.json").exists());
 }
 
@@ -430,7 +499,7 @@ async fn a_token_that_died_early_is_traded_in_and_the_call_goes_again() {
             |change| {
                 matches!(
                     change,
-                    Change::Connectivity(_) | Change::SignedOut | Change::SignInFailed(_)
+                    Change::Connectivity(_) | Change::SignedOut | Change::SignInFailed { .. }
                 )
             },
             Duration::from_millis(300),
@@ -463,7 +532,7 @@ async fn a_token_that_died_early_is_traded_in_and_the_call_goes_again() {
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::SignedOut | Change::SignInFailed(_)),
+            |change| matches!(change, Change::SignedOut | Change::SignInFailed { .. }),
             LATE,
         )
         .await;
@@ -476,14 +545,10 @@ async fn signing_out_while_the_server_is_away_ends_the_session_all_the_same() {
     offline(&mut signed.core).await;
     signed.core.ask(Command::SignOut);
     // Ended here and now, though the server could not be told: the sign-in
-    // screen is back, and nothing of the account is left on the disk.
+    // screen is back, and the session is gone from the disk.
     assert_eq!(signed.core.next().await, Change::SignedOut);
     offline(&mut signed.core).await;
-    let left: Vec<_> = std::fs::read_dir(signed.data.path())
-        .expect("the folder is there")
-        .map(|entry| entry.expect("an entry").file_name())
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    only_the_cache_is_left(signed.data.path());
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
         thread_root_id: None,

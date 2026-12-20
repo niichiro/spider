@@ -6,8 +6,8 @@ use spider_server::mock::{World, world::now};
 #[allow(dead_code)]
 mod support;
 use support::world::{
-    CHATS, DENIS, LENA, MAIN, MARINA, ME, TIMUR, me, post, root_of, say, seen, signed_in, state,
-    told,
+    CHATS, DENIS, LENA, MAIN, MARINA, ME, TIMUR, me, post, root_of, say, seen, signed_in, stamped,
+    state, told,
 };
 
 #[test]
@@ -21,7 +21,10 @@ fn the_chats_carry_the_lists_and_flags_of_the_user() {
     assert_eq!(eng.kind, i32::from(ConversationKind::Channel));
     assert!(eng.is_private);
     assert_eq!(eng.member_ids, ["pavel", "timur", "ilya"]);
-    assert_eq!(state(&world, ME, "eng"), (true, false, 0, 0, eng.last_seq));
+    assert_eq!(
+        state(&world, ME, "eng"),
+        (true, false, 0, 0, eng.last_server_sequence_id)
+    );
 
     // How Pavel left things: two chats starred, announcements muted.
     let favorites: Vec<&str> = mine
@@ -74,13 +77,14 @@ fn the_scope_belongs_to_the_workspace() {
         .max_by_key(|message| message.created_ms)
         .expect("design has messages");
     let design = seen(&world, ME, "design");
-    assert_eq!(design.last_seq, newest.seq);
+    assert_eq!(design.last_server_sequence_id, newest.server_sequence_id);
     assert_eq!(design.last_message_at_ms, newest.created_ms);
     assert!(
         world
             .messages
             .iter()
-            .any(|message| message.conversation_id == "design" && message.seq > design.last_seq),
+            .any(|message| message.conversation_id == "design"
+                && message.server_sequence_id > design.last_server_sequence_id),
         "a reply of the chat came after its newest message"
     );
 }
@@ -101,7 +105,7 @@ fn only_pavel_left_something_unread() {
                 chat.id
             );
             assert_eq!(
-                state.last_read_seq, chat.last_seq,
+                state.last_read_server_sequence_id, chat.last_server_sequence_id,
                 "{member} read {} to the end",
                 chat.id
             );
@@ -158,12 +162,12 @@ fn preferences_are_set_for_one_user_only() {
     let mut world = World::seeded(now());
     let set = |world: &mut World, user: &str, chat: &str, preference, value| {
         world
-            .set_preference(&signed_in(user, MAIN), chat, preference, value)
+            .set_preference(&signed_in(user, MAIN), chat, preference, value, None)
             .expect("a member of the chat")
     };
     set(&mut world, ME, "design", Preference::Favorite, true);
     set(&mut world, ME, "general", Preference::Muted, true);
-    let to_the_end = |world: &World, chat: &str| seen(world, ME, chat).last_seq;
+    let to_the_end = |world: &World, chat: &str| seen(world, ME, chat).last_server_sequence_id;
     assert_eq!(
         state(&world, ME, "design"),
         (true, false, 0, 0, to_the_end(&world, "design"))
@@ -184,7 +188,13 @@ fn preferences_are_set_for_one_user_only() {
     set(&mut world, ME, "design", Preference::Favorite, false);
     assert!(!state(&world, ME, "design").0);
     assert_eq!(
-        world.set_preference(&signed_in(DENIS, MAIN), "eng", Preference::Favorite, true),
+        world.set_preference(
+            &signed_in(DENIS, MAIN),
+            "eng",
+            Preference::Favorite,
+            true,
+            None
+        ),
         Err(Error::Forbidden)
     );
     // Pavel is told of each of his changes, Lena is not told of anything.
@@ -231,11 +241,14 @@ fn reading_a_chat_clears_what_was_unread() {
     let mut world = World::seeded(now());
     assert_eq!(state(&world, ME, "dm-pavel-lena").2, 1);
     world
-        .mark_read(ME, "dm-pavel-lena", "", u64::MAX)
+        .mark_read(ME, "dm-pavel-lena", "", u64::MAX, None)
         .expect("Pavel is in the chat");
     let (_, _, unread, mentions, last_read) = state(&world, ME, "dm-pavel-lena");
     assert_eq!((unread, mentions), (0, 0));
-    assert_eq!(last_read, seen(&world, ME, "dm-pavel-lena").last_seq);
+    assert_eq!(
+        last_read,
+        seen(&world, ME, "dm-pavel-lena").last_server_sequence_id
+    );
 
     // And he is told of it.
     let last = told(&world, ME).pop().expect("Pavel is told");
@@ -260,12 +273,12 @@ fn ten_new_messages_are_counted_as_ten() {
     }
     assert_eq!(state(&world, ME, "general").2, 10);
     world
-        .mark_read(ME, "general", "", u64::MAX)
+        .mark_read(ME, "general", "", u64::MAX, None)
         .expect("Pavel is in the chat");
     assert_eq!(state(&world, ME, "general").2, 0);
     // A cursor never moves back.
     world
-        .mark_read(ME, "general", "", 1)
+        .mark_read(ME, "general", "", 1, None)
         .expect("Pavel is in the chat");
     assert_eq!(state(&world, ME, "general").2, 0);
 }
@@ -277,18 +290,18 @@ fn a_channel_message_waits_for_the_last_member_to_read_it() {
     assert!(
         receipts_of(&world, ME)
             .iter()
-            .all(|(_, up_to)| *up_to < mine.seq)
+            .all(|(_, up_to)| *up_to < mine.server_sequence_id)
     );
 
     world
-        .mark_read(TIMUR, "eng", "", mine.seq)
+        .mark_read(TIMUR, "eng", "", mine.server_sequence_id, None)
         .expect("a member");
-    assert!(receipts_of(&world, ME).contains(&(TIMUR.to_owned(), mine.seq)));
-    assert!(!receipts_of(&world, ME).contains(&("ilya".to_owned(), mine.seq)));
+    assert!(receipts_of(&world, ME).contains(&(TIMUR.to_owned(), mine.server_sequence_id)));
+    assert!(!receipts_of(&world, ME).contains(&("ilya".to_owned(), mine.server_sequence_id)));
     world
-        .mark_read("ilya", "eng", "", mine.seq)
+        .mark_read("ilya", "eng", "", mine.server_sequence_id, None)
         .expect("a member");
-    assert!(receipts_of(&world, ME).contains(&("ilya".to_owned(), mine.seq)));
+    assert!(receipts_of(&world, ME).contains(&("ilya".to_owned(), mine.server_sequence_id)));
 }
 #[test]
 fn a_snapshot_speaks_only_of_the_workspace_it_is_asked_in() {
@@ -297,7 +310,7 @@ fn a_snapshot_speaks_only_of_the_workspace_it_is_asked_in() {
     let mut world = World::seeded(now());
     // Timur read the chat of the lounge, which Lena is in as well.
     world
-        .mark_read(TIMUR, IN_THE_LOUNGE, "", u64::MAX)
+        .mark_read(TIMUR, IN_THE_LOUNGE, "", u64::MAX, None)
         .expect("Timur is in the chat");
 
     // There it is told of. In the other workspace Lena is in the chat is
@@ -330,7 +343,9 @@ fn receipts_of(world: &World, member: &str) -> Vec<(String, u64)> {
     told(world, member)
         .into_iter()
         .filter_map(|event| match event {
-            Event::ReadReceipt(receipt) => Some((receipt.member_id, receipt.up_to_seq)),
+            Event::ReadReceipt(receipt) => {
+                Some((receipt.member_id, receipt.up_to_server_sequence_id))
+            }
             _ => None,
         })
         .collect()
@@ -403,14 +418,14 @@ fn reading_the_channel_leaves_the_thread_badged() {
     let random_before = state(&world, ME, "random");
 
     world
-        .mark_read(ME, "general", "", u64::MAX)
+        .mark_read(ME, "general", "", u64::MAX, None)
         .expect("a member");
     assert_eq!(world.unread_replies(ME, &root.id), 1);
     // The rest of the chat stays as it was.
     assert_eq!(state(&world, ME, "random"), random_before);
 
     world
-        .mark_read(ME, "general", &root.id, u64::MAX)
+        .mark_read(ME, "general", &root.id, u64::MAX, None)
         .expect("the thread of his message");
     assert_eq!(world.unread_replies(ME, &root.id), 0);
     assert_eq!(state(&world, ME, "random"), random_before);
@@ -429,11 +444,11 @@ fn a_reply_that_mentions_me_stays_a_mention_until_i_read_the_thread() {
     );
     assert_eq!(state(&world, ME, "general").3, before + 1);
     world
-        .mark_read(ME, "general", "", u64::MAX)
+        .mark_read(ME, "general", "", u64::MAX, None)
         .expect("a member");
     assert_eq!(state(&world, ME, "general").3, before + 1);
     world
-        .mark_read(ME, "general", &root.id, u64::MAX)
+        .mark_read(ME, "general", &root.id, u64::MAX, None)
         .expect("the thread of his message");
     assert_eq!(state(&world, ME, "general").3, before);
 }
@@ -442,7 +457,7 @@ fn a_thread_in_a_direct_chat_stays_out_of_the_chat_counter() {
     let mut world = World::seeded(now());
     let root = root_of(&world, "dm-pavel-lena", "Coffee at 15:00");
     world
-        .mark_read(ME, "dm-pavel-lena", "", u64::MAX)
+        .mark_read(ME, "dm-pavel-lena", "", u64::MAX, None)
         .expect("Pavel is in the chat");
     post(&mut world, "dm-pavel-lena", &root.id, "15:00 works for me.");
     say(
@@ -499,7 +514,7 @@ fn a_member_of_another_chat_may_not_read_it() {
         Err(Error::Forbidden)
     );
     assert_eq!(
-        world.mark_read(DENIS, "eng", "", u64::MAX),
+        world.mark_read(DENIS, "eng", "", u64::MAX, None),
         Err(Error::Forbidden)
     );
     assert_eq!(world.set_typing(DENIS, "eng", "", 0), Err(Error::Forbidden));
@@ -559,7 +574,7 @@ fn a_member_who_leaves_a_channel_is_told_it_is_gone_and_whoever_stays_how_it_sta
     };
     assert_eq!(not_his(&mut world), Err(Error::Forbidden));
     assert_eq!(
-        world.set_preference(&me(), "design", Preference::Favorite, true),
+        world.set_preference(&me(), "design", Preference::Favorite, true, None),
         Err(Error::Forbidden)
     );
     assert_eq!(
@@ -626,10 +641,10 @@ fn a_preference_is_set_once_and_unset_and_one_that_is_not_is_refused() {
     let mut world = World::seeded(now());
     assert!(!state(&world, ME, "general").0);
     world
-        .set_preference(&me(), "general", Preference::Favorite, true)
+        .set_preference(&me(), "general", Preference::Favorite, true, None)
         .expect("favourited");
     world
-        .set_preference(&me(), "general", Preference::Favorite, true)
+        .set_preference(&me(), "general", Preference::Favorite, true, None)
         .expect("favourited again");
     assert!(state(&world, ME, "general").0);
     assert_eq!(
@@ -644,11 +659,142 @@ fn a_preference_is_set_once_and_unset_and_one_that_is_not_is_refused() {
         "set once is enough"
     );
     world
-        .set_preference(&me(), "general", Preference::Favorite, false)
+        .set_preference(&me(), "general", Preference::Favorite, false, None)
         .expect("unfavourited");
     assert!(!state(&world, ME, "general").0);
     assert_eq!(
-        world.set_preference(&me(), "general", Preference::Unspecified, true),
+        world.set_preference(&me(), "general", Preference::Unspecified, true, None),
         Err(Error::InvalidArgument("unknown preference"))
     );
+}
+
+#[test]
+fn a_request_that_comes_late_with_a_smaller_number_changes_nothing() {
+    let mut world = World::seeded(now());
+    let mine = post(&mut world, "general", "", "Mine to edit");
+    let text = |world: &World| {
+        world
+            .presented_message(&mine.id, ME)
+            .expect("the message")
+            .text
+    };
+
+    world
+        .edit_message(
+            &me(),
+            &mine.id,
+            "What the later request says".to_owned(),
+            Some(&stamped(1, 7)),
+        )
+        .expect("edited");
+    world
+        .edit_message(
+            &me(),
+            &mine.id,
+            "What the earlier request said".to_owned(),
+            Some(&stamped(1, 5)),
+        )
+        .expect("answered");
+    assert_eq!(text(&world), "What the later request says");
+}
+
+#[test]
+fn a_request_of_a_number_that_was_applied_already_changes_nothing() {
+    let mut world = World::seeded(now());
+    let mine = post(&mut world, "general", "", "Mine to react to");
+    world
+        .set_reaction(LENA, &mine.id, "🔥", true, Some(&stamped(1, 5)))
+        .expect("set");
+    // What comes again under a number that was had is not a new wish.
+    world
+        .set_reaction(LENA, &mine.id, "🔥", false, Some(&stamped(1, 5)))
+        .expect("answered");
+    let reactions = &world
+        .presented_message(&mine.id, ME)
+        .expect("the message")
+        .reactions;
+    assert_eq!(
+        reactions
+            .iter()
+            .map(|reaction| reaction.emoji.as_str())
+            .collect::<Vec<_>>(),
+        ["🔥"]
+    );
+}
+
+#[test]
+fn requests_that_change_different_things_do_not_stand_in_each_others_way() {
+    let mut world = World::seeded(now());
+    let first = post(&mut world, "general", "", "The first");
+    let second = post(&mut world, "general", "", "The second");
+    world
+        .edit_message(
+            &me(),
+            &first.id,
+            "Edited under 7".to_owned(),
+            Some(&stamped(1, 7)),
+        )
+        .expect("edited");
+    // Smaller numbers, but of other things: all applied.
+    world
+        .set_reaction(LENA, &first.id, "🔥", true, Some(&stamped(1, 5)))
+        .expect("set");
+    world
+        .edit_message(
+            &me(),
+            &second.id,
+            "Edited under 3".to_owned(),
+            Some(&stamped(1, 3)),
+        )
+        .expect("edited");
+    let first = world.presented_message(&first.id, ME).expect("the first");
+    assert_eq!(first.text, "Edited under 7");
+    assert_eq!(first.reactions.len(), 1);
+    assert_eq!(
+        world
+            .presented_message(&second.id, ME)
+            .expect("the second")
+            .text,
+        "Edited under 3"
+    );
+}
+
+#[test]
+fn a_request_of_a_newer_session_wins_whatever_the_numbers() {
+    let mut world = World::seeded(now());
+    let mine = post(&mut world, "general", "", "Mine to edit");
+    let text = |world: &World| {
+        world
+            .presented_message(&mine.id, ME)
+            .expect("the message")
+            .text
+    };
+
+    world
+        .edit_message(
+            &me(),
+            &mine.id,
+            "The old session".to_owned(),
+            Some(&stamped(1, 500)),
+        )
+        .expect("edited");
+    // A new session counts from the start.
+    world
+        .edit_message(
+            &me(),
+            &mine.id,
+            "The new session".to_owned(),
+            Some(&stamped(2, 1)),
+        )
+        .expect("edited");
+    assert_eq!(text(&world), "The new session");
+    world
+        .edit_message(
+            &me(),
+            &mine.id,
+            "The old session, late".to_owned(),
+            Some(&stamped(1, 600)),
+        )
+        .expect("answered");
+    assert_eq!(text(&world), "The new session");
 }

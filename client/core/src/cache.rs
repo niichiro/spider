@@ -24,7 +24,7 @@ pub(crate) struct Account {
     pub workspace_id: String,
     pub workspace_name: String,
     /// The stream position everything up to which is in the cache.
-    pub stream_seq: u64,
+    pub server_sequence_id: u64,
     pub open_conversation_id: Option<String>,
 }
 
@@ -36,7 +36,7 @@ pub(crate) trait Cache {
 
     fn account(&self) -> Result<Account, Error>;
 
-    fn set_stream_seq(&self, seq: u64) -> Result<(), Error>;
+    fn set_server_sequence_id(&self, number: u64) -> Result<(), Error>;
 
     fn set_open_conversation(&self, conversation_id: Option<&str>) -> Result<(), Error>;
 
@@ -119,22 +119,23 @@ pub(crate) trait Cache {
         active: bool,
     ) -> Result<Option<Message>, Error>;
 
-    fn oldest_seq(
+    fn oldest_server_sequence_id(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error>;
 
-    fn newest_seq(
+    fn newest_server_sequence_id(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error>;
 
-    /// What the page covers goes, up to `up_to_seq`; what is still on its way and what came later stays.
-    fn clear_chat(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error>;
+    /// What the page covers goes, up to `up_to_server_sequence_id`; what is still on its way and what came later stays.
+    fn clear_chat(&self, conversation_id: &str, up_to_server_sequence_id: u64)
+    -> Result<(), Error>;
 
-    fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error>;
+    fn clear_replies(&self, root_id: &str, up_to_server_sequence_id: u64) -> Result<(), Error>;
 
     fn replies_loaded(&self, root_id: &str) -> Result<bool, Error>;
 
@@ -159,7 +160,7 @@ pub(crate) trait Cache {
         conversation_id: &str,
         thread_root_id: &str,
         member_id: &str,
-        up_to_seq: u64,
+        up_to_server_sequence_id: u64,
     ) -> Result<(), Error>;
 
     fn drop_read_marks(&self) -> Result<(), Error>;
@@ -245,8 +246,8 @@ impl Cache for Store {
         Ok(account::get(&self.conn)?)
     }
 
-    fn set_stream_seq(&self, seq: u64) -> Result<(), Error> {
-        Ok(account::set_stream_seq(&self.conn, seq)?)
+    fn set_server_sequence_id(&self, number: u64) -> Result<(), Error> {
+        Ok(account::set_server_sequence_id(&self.conn, number)?)
     }
 
     fn set_open_conversation(&self, conversation_id: Option<&str>) -> Result<(), Error> {
@@ -367,36 +368,48 @@ impl Cache for Store {
         Ok(message::react(&self.conn, id, emoji, member, active)?)
     }
 
-    fn oldest_seq(
+    fn oldest_server_sequence_id(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error> {
-        Ok(message::oldest_seq(
+        Ok(message::oldest_server_sequence_id(
             &self.conn,
             conversation_id,
             thread_root_id,
         )?)
     }
 
-    fn newest_seq(
+    fn newest_server_sequence_id(
         &self,
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<Option<u64>, Error> {
-        Ok(message::newest_seq(
+        Ok(message::newest_server_sequence_id(
             &self.conn,
             conversation_id,
             thread_root_id,
         )?)
     }
 
-    fn clear_chat(&self, conversation_id: &str, up_to_seq: u64) -> Result<(), Error> {
-        Ok(message::clear_chat(&self.conn, conversation_id, up_to_seq)?)
+    fn clear_chat(
+        &self,
+        conversation_id: &str,
+        up_to_server_sequence_id: u64,
+    ) -> Result<(), Error> {
+        Ok(message::clear_chat(
+            &self.conn,
+            conversation_id,
+            up_to_server_sequence_id,
+        )?)
     }
 
-    fn clear_replies(&self, root_id: &str, up_to_seq: u64) -> Result<(), Error> {
-        Ok(message::clear_replies(&self.conn, root_id, up_to_seq)?)
+    fn clear_replies(&self, root_id: &str, up_to_server_sequence_id: u64) -> Result<(), Error> {
+        Ok(message::clear_replies(
+            &self.conn,
+            root_id,
+            up_to_server_sequence_id,
+        )?)
     }
 
     fn replies_loaded(&self, root_id: &str) -> Result<bool, Error> {
@@ -436,14 +449,14 @@ impl Cache for Store {
         conversation_id: &str,
         thread_root_id: &str,
         member_id: &str,
-        up_to_seq: u64,
+        up_to_server_sequence_id: u64,
     ) -> Result<(), Error> {
         Ok(receipt::put_mark(
             &self.conn,
             conversation_id,
             thread_root_id,
             member_id,
-            up_to_seq,
+            up_to_server_sequence_id,
         )?)
     }
 

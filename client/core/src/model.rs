@@ -87,12 +87,12 @@ pub struct Conversation {
     pub member_ids: Vec<String>,
     pub is_private: bool,
     /// Of the newest message of the chat; thread replies are not counted.
-    pub last_seq: u64,
+    pub last_server_sequence_id: u64,
     pub last_message_at: Option<Timestamp>,
     // Everything from here on is as seen by the user the list was built for.
     pub favorite: bool,
     pub muted: bool,
-    pub last_read_seq: u64,
+    pub last_read_server_sequence_id: u64,
     pub unread: u32,
     pub mentions: u32,
 }
@@ -163,9 +163,9 @@ pub struct Message {
     pub conversation_id: String,
     pub thread_root_id: Option<String>,
     pub author_id: String,
-    /// Its position in the chat, from 1; `None` until the server has
+    /// Its number among all the server sends; `None` until the server has
     /// taken it.
-    pub seq: Option<u64>,
+    pub server_sequence_id: Option<u64>,
     /// When the server took it; for one on its way, when it was written.
     pub created_at: Timestamp,
     /// Markdown source.
@@ -202,7 +202,7 @@ impl Message {
             conversation_id: conversation_id.into(),
             thread_root_id,
             author_id: author.into(),
-            seq: None,
+            server_sequence_id: None,
             created_at,
             text,
             edited: false,
@@ -224,7 +224,7 @@ impl Message {
 
     /// As `viewer`'s own; `None` when it is somebody else's.
     pub fn delivery(&self, viewer: &str) -> Option<Delivery> {
-        (self.author_id == viewer).then(|| match self.seq {
+        (self.author_id == viewer).then(|| match self.server_sequence_id {
             None if self.failed => Delivery::Failed,
             None => Delivery::Sending,
             Some(_)
@@ -286,7 +286,7 @@ mod tests {
             conversation_id: "general".into(),
             thread_root_id: None,
             author_id: "lena".into(),
-            seq: None,
+            server_sequence_id: None,
             created_at: Timestamp::UNIX_EPOCH,
             text: "Hello".into(),
             edited: false,
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(mine.delivery("pavel"), None);
         assert_eq!(mine.delivery("lena"), Some(Delivery::Sending));
 
-        mine.seq = Some(3);
+        mine.server_sequence_id = Some(3);
         assert_eq!(mine.delivery("lena"), Some(Delivery::Sent));
         // It takes both of the people it is for.
         mine.read_by.push("pavel".into());
@@ -322,7 +322,7 @@ mod tests {
         let mut mine = message();
         mine.recipients.clear();
         assert_eq!(mine.delivery("lena"), Some(Delivery::Sending));
-        mine.seq = Some(1);
+        mine.server_sequence_id = Some(1);
         assert_eq!(mine.delivery("lena"), Some(Delivery::Read));
     }
 
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(mine.delivery("lena"), Some(Delivery::Sending));
         // What the server took is never refused.
         mine.failed = true;
-        mine.seq = Some(2);
+        mine.server_sequence_id = Some(2);
         assert_eq!(mine.delivery("lena"), Some(Delivery::Sent));
     }
 

@@ -40,11 +40,11 @@ pub(crate) fn conversation(from: &v1::Conversation) -> Conversation {
         partner_id: (!from.partner_id.is_empty()).then(|| from.partner_id.clone()),
         member_ids: from.member_ids.clone(),
         is_private: from.is_private,
-        last_seq: from.last_seq,
+        last_server_sequence_id: from.last_server_sequence_id,
         last_message_at: moment_or_none(from.last_message_at_ms),
         favorite: state.favorite,
         muted: state.muted,
-        last_read_seq: state.last_read_seq,
+        last_read_server_sequence_id: state.last_read_server_sequence_id,
         unread: state.unread_count,
         mentions: state.mention_count,
     }
@@ -57,7 +57,7 @@ pub(crate) fn message(from: &v1::Message) -> Message {
         thread_root_id: (!from.thread_root_id.is_empty()).then(|| from.thread_root_id.clone()),
         author_id: from.author_id.clone(),
         // What the server sends is taken; its position says where.
-        seq: Some(from.seq),
+        server_sequence_id: Some(from.server_sequence_id),
         created_at: moment(from.created_ms),
         text: from.text.clone(),
         edited: from.edited_ms > 0,
@@ -135,7 +135,7 @@ mod tests {
             partner_id: String::new(),
             member_ids: vec!["pavel".into()],
             is_private: false,
-            last_seq: 0,
+            last_server_sequence_id: 0,
             last_message_at_ms: 0,
             state: Some(ConversationState::default()),
         });
@@ -146,11 +146,11 @@ mod tests {
         let row = message(&Message {
             id: "m1".into(),
             conversation_id: "general".into(),
-            seq: 7,
+            server_sequence_id: 7,
             ..Default::default()
         });
         assert_eq!(row.thread_root_id, None);
-        assert_eq!(row.seq, Some(7));
+        assert_eq!(row.server_sequence_id, Some(7));
         assert_eq!(row.last_reply_at, None);
         assert!(!row.edited);
     }
@@ -162,7 +162,7 @@ mod tests {
             partner_id: "lena".into(),
             state: Some(ConversationState {
                 favorite: true,
-                last_read_seq: 4,
+                last_read_server_sequence_id: 4,
                 unread_count: 2,
                 ..Default::default()
             }),
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(chat.kind, ConversationKind::Direct);
         assert_eq!(chat.partner_id.as_deref(), Some("lena"));
         assert!(chat.favorite);
-        assert_eq!((chat.last_read_seq, chat.unread), (4, 2));
+        assert_eq!((chat.last_read_server_sequence_id, chat.unread), (4, 2));
 
         let reply = message(&Message {
             thread_root_id: "m1".into(),

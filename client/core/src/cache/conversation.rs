@@ -3,8 +3,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::cache::{count, to_bool, to_db_bool, whole};
 use crate::model::{Conversation, ConversationKind};
 
-const COLUMNS: &str = "id, kind, name, topic, partner_id, is_private, last_seq, last_message_ms, \
-     favorite, muted, last_read_seq, unread, mentions, tail_loaded, has_older";
+const COLUMNS: &str = "id, kind, name, topic, partner_id, is_private, last_server_sequence_id, last_message_ms, \
+     favorite, muted, last_read_server_sequence_id, unread, mentions, tail_loaded, has_older";
 
 pub(crate) fn all(conn: &Connection) -> rusqlite::Result<Vec<Conversation>> {
     let mut stmt = conn.prepare(&format!(
@@ -36,8 +36,8 @@ pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Conver
 
 pub(crate) fn put(conn: &Connection, conversation: &Conversation) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO conversation (id, kind, name, topic, partner_id, is_private, last_seq,
-            last_message_ms, favorite, muted, last_read_seq, unread, mentions)
+        "INSERT INTO conversation (id, kind, name, topic, partner_id, is_private, last_server_sequence_id,
+            last_message_ms, favorite, muted, last_read_server_sequence_id, unread, mentions)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind,
@@ -45,11 +45,11 @@ pub(crate) fn put(conn: &Connection, conversation: &Conversation) -> rusqlite::R
              topic = excluded.topic,
              partner_id = excluded.partner_id,
              is_private = excluded.is_private,
-             last_seq = excluded.last_seq,
+             last_server_sequence_id = excluded.last_server_sequence_id,
              last_message_ms = excluded.last_message_ms,
              favorite = excluded.favorite,
              muted = excluded.muted,
-             last_read_seq = excluded.last_read_seq,
+             last_read_server_sequence_id = excluded.last_read_server_sequence_id,
              unread = excluded.unread,
              mentions = excluded.mentions",
         params![
@@ -59,11 +59,11 @@ pub(crate) fn put(conn: &Connection, conversation: &Conversation) -> rusqlite::R
             conversation.topic,
             conversation.partner_id,
             to_db_bool(conversation.is_private),
-            conversation.last_seq as i64,
+            conversation.last_server_sequence_id as i64,
             conversation.last_message_at.map(|at| at.as_millisecond()),
             to_db_bool(conversation.favorite),
             to_db_bool(conversation.muted),
-            conversation.last_read_seq as i64,
+            conversation.last_read_server_sequence_id as i64,
             conversation.unread,
             conversation.mentions,
         ],
@@ -169,12 +169,12 @@ fn conversation_of(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         topic: row.get("topic")?,
         partner_id: row.get("partner_id")?,
         is_private: to_bool(row.get("is_private")?),
-        last_seq: whole(row.get("last_seq")?),
+        last_server_sequence_id: whole(row.get("last_server_sequence_id")?),
         last_message_at: last_message_ms.map(crate::model::moment),
         member_ids: Vec::new(),
         favorite: to_bool(row.get("favorite")?),
         muted: to_bool(row.get("muted")?),
-        last_read_seq: whole(row.get("last_read_seq")?),
+        last_read_server_sequence_id: whole(row.get("last_read_server_sequence_id")?),
         unread: count(row.get("unread")?),
         mentions: count(row.get("mentions")?),
     })

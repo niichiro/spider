@@ -1,4 +1,4 @@
-// A message the server has not taken has no `seq`: those are the queue of what is to be sent, oldest first.
+// A message the server has not taken has no `server_sequence_id`: those are the queue of what is to be sent, oldest first.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,7 +8,7 @@ use crate::model::{Message, moment, set_reaction};
 
 use super::{conversation, receipt};
 
-const COLUMNS: &str = "id, conversation_id, seq, thread_root_id, author_id, created_ms, \
+const COLUMNS: &str = "id, conversation_id, server_sequence_id, thread_root_id, author_id, created_ms, \
      edited, deleted, text, reply_count, reply_authors, last_reply_ms, unread_replies, \
      recipients, reactions, failed, has_older_replies";
 
@@ -64,14 +64,14 @@ pub(crate) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Messag
 fn upsert(conn: &Connection, message: &Message, gate: &str) -> rusqlite::Result<usize> {
     conn.execute(
         &format!(
-            "INSERT INTO message (id, conversation_id, seq, thread_root_id, author_id, created_ms,
+            "INSERT INTO message (id, conversation_id, server_sequence_id, thread_root_id, author_id, created_ms,
                 edited, deleted, text, reply_count, reply_authors, last_reply_ms, unread_replies,
                 recipients, reactions, failed, has_older_replies)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0
              {gate}
              ON CONFLICT (id) DO UPDATE SET
                  conversation_id = excluded.conversation_id,
-                 seq = excluded.seq,
+                 server_sequence_id = excluded.server_sequence_id,
                  thread_root_id = excluded.thread_root_id,
                  author_id = excluded.author_id,
                  created_ms = excluded.created_ms,
@@ -89,7 +89,7 @@ fn upsert(conn: &Connection, message: &Message, gate: &str) -> rusqlite::Result<
         params![
             message.id,
             message.conversation_id,
-            message.seq.map(|seq| seq as i64),
+            message.server_sequence_id.map(|number| number as i64),
             message.thread_root_id,
             message.author_id,
             message.created_at.as_millisecond(),
@@ -120,8 +120,8 @@ pub(crate) fn keep_new(conn: &Connection, message: &Message) -> rusqlite::Result
         None => "EXISTS (SELECT 1 FROM conversation WHERE id = ?2 AND tail_loaded = 1)",
         Some(_) => "EXISTS (SELECT 1 FROM message WHERE id = ?4 AND replies_loaded = 1)",
     };
-    let oldest = "SELECT MIN(seq) FROM message
-        WHERE conversation_id = ?2 AND thread_root_id IS ?4 AND seq IS NOT NULL";
+    let oldest = "SELECT MIN(server_sequence_id) FROM message
+        WHERE conversation_id = ?2 AND thread_root_id IS ?4 AND server_sequence_id IS NOT NULL";
     let gate = format!("WHERE {shown} AND (?3 IS NULL OR ?3 >= COALESCE(({oldest}), 0))");
     Ok(upsert(conn, message, &gate)? > 0)
 }
@@ -144,7 +144,7 @@ pub(crate) fn accept_message(
     let waited = (!sent_as.is_empty())
         .then(|| {
             conn.execute(
-                "DELETE FROM message WHERE id = ?1 AND seq IS NULL",
+                "DELETE FROM message WHERE id = ?1 AND server_sequence_id IS NULL",
                 [sent_as],
             )
         })
@@ -161,13 +161,16 @@ pub(crate) fn next_pending(conn: &Connection) -> rusqlite::Result<Option<Message
 
 pub(crate) fn set_failed(conn: &Connection, id: &str, failed: bool) -> rusqlite::Result<bool> {
     Ok(conn.execute(
-        "UPDATE message SET failed = ?2 WHERE id = ?1 AND seq IS NULL",
+        "UPDATE message SET failed = ?2 WHERE id = ?1 AND server_sequence_id IS NULL",
         params![id, to_db_bool(failed)],
     )? > 0)
 }
 
 pub(crate) fn discard_pending(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    Ok(conn.execute("DELETE FROM message WHERE id = ?1 AND seq IS NULL", [id])? > 0)
+    Ok(conn.execute(
+        "DELETE FROM message WHERE id = ?1 AND server_sequence_id IS NULL",
+        [id],
+    )? > 0)
 }
 
 /// The message as it stands now; `None` when the cache does not hold it.
@@ -198,50 +201,60 @@ pub(crate) fn react(
     Ok(Some(message))
 }
 
-pub(crate) fn oldest_seq(
+pub(crate) fn oldest_server_sequence_id(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
 ) -> rusqlite::Result<Option<u64>> {
-    edge_seq(conn, "MIN(seq)", conversation_id, thread_root_id)
+    edge_server_sequence_id(
+        conn,
+        "MIN(server_sequence_id)",
+        conversation_id,
+        thread_root_id,
+    )
 }
 
-pub(crate) fn newest_seq(
+pub(crate) fn newest_server_sequence_id(
     conn: &Connection,
     conversation_id: &str,
     thread_root_id: Option<&str>,
 ) -> rusqlite::Result<Option<u64>> {
-    edge_seq(conn, "MAX(seq)", conversation_id, thread_root_id)
+    edge_server_sequence_id(
+        conn,
+        "MAX(server_sequence_id)",
+        conversation_id,
+        thread_root_id,
+    )
 }
 
 /// SQLite counts to `i64`: what lies beyond is as good as everything.
-fn in_sql(seq: u64) -> i64 {
-    seq.min(i64::MAX as u64) as i64
+fn in_sql(number: u64) -> i64 {
+    number.min(i64::MAX as u64) as i64
 }
 
-/// Up to `up_to_seq`: what came later than the page stays.
+/// Up to `up_to_server_sequence_id`: what came later than the page stays.
 pub(crate) fn clear_chat(
     conn: &Connection,
     conversation_id: &str,
-    up_to_seq: u64,
+    up_to_server_sequence_id: u64,
 ) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM message
-         WHERE conversation_id = ?1 AND thread_root_id IS NULL AND seq IS NOT NULL AND seq <= ?2",
-        params![conversation_id, in_sql(up_to_seq)],
+         WHERE conversation_id = ?1 AND thread_root_id IS NULL AND server_sequence_id IS NOT NULL AND server_sequence_id <= ?2",
+        params![conversation_id, in_sql(up_to_server_sequence_id)],
     )?;
     Ok(())
 }
 
-/// Up to `up_to_seq`: what came later than the page stays.
+/// Up to `up_to_server_sequence_id`: what came later than the page stays.
 pub(crate) fn clear_replies(
     conn: &Connection,
     root_id: &str,
-    up_to_seq: u64,
+    up_to_server_sequence_id: u64,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "DELETE FROM message WHERE thread_root_id = ?1 AND seq IS NOT NULL AND seq <= ?2",
-        params![root_id, in_sql(up_to_seq)],
+        "DELETE FROM message WHERE thread_root_id = ?1 AND server_sequence_id IS NOT NULL AND server_sequence_id <= ?2",
+        params![root_id, in_sql(up_to_server_sequence_id)],
     )?;
     Ok(())
 }
@@ -274,8 +287,8 @@ pub(crate) fn own_messages(
 ) -> rusqlite::Result<Vec<Message>> {
     let mut stmt = conn.prepare(&sql("SELECT {COLUMNS} FROM message
          WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND author_id = ?3
-             AND seq IS NOT NULL
-         ORDER BY seq"))?;
+             AND server_sequence_id IS NOT NULL
+         ORDER BY server_sequence_id"))?;
     let mut own: Vec<Message> = stmt
         .query_map(params![conversation_id, thread_root_id, me], of_row)?
         .collect::<Result<_, _>>()?;
@@ -296,7 +309,10 @@ pub(crate) fn set_has_older_replies(
 }
 
 pub(crate) fn drop_accepted(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM message WHERE seq IS NOT NULL", [])?;
+    conn.execute(
+        "DELETE FROM message WHERE server_sequence_id IS NOT NULL",
+        [],
+    )?;
     Ok(())
 }
 
@@ -307,7 +323,7 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
         "UPDATE conversation SET has_older = 1
          WHERE id IN (
              SELECT conversation_id FROM message
-             WHERE thread_root_id IS NULL AND seq IS NOT NULL
+             WHERE thread_root_id IS NULL AND server_sequence_id IS NOT NULL
              GROUP BY conversation_id HAVING COUNT(*) > ?1)",
         [PAGE],
     )?;
@@ -316,9 +332,9 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
             SELECT id FROM (
                 SELECT id,
                        ROW_NUMBER() OVER (
-                           PARTITION BY conversation_id ORDER BY seq DESC) AS rank
+                           PARTITION BY conversation_id ORDER BY server_sequence_id DESC) AS rank
                 FROM message
-                WHERE thread_root_id IS NULL AND seq IS NOT NULL)
+                WHERE thread_root_id IS NULL AND server_sequence_id IS NOT NULL)
             WHERE rank > ?1)",
         [PAGE],
     )?;
@@ -326,7 +342,7 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
         "UPDATE message SET has_older_replies = 1
          WHERE id IN (
              SELECT thread_root_id FROM message
-             WHERE thread_root_id IS NOT NULL AND seq IS NOT NULL
+             WHERE thread_root_id IS NOT NULL AND server_sequence_id IS NOT NULL
              GROUP BY thread_root_id HAVING COUNT(*) > ?1)",
         [PAGE],
     )?;
@@ -335,9 +351,9 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
             SELECT id FROM (
                 SELECT id,
                        ROW_NUMBER() OVER (
-                           PARTITION BY thread_root_id ORDER BY seq DESC) AS rank
+                           PARTITION BY thread_root_id ORDER BY server_sequence_id DESC) AS rank
                 FROM message
-                WHERE thread_root_id IS NOT NULL AND seq IS NOT NULL)
+                WHERE thread_root_id IS NOT NULL AND server_sequence_id IS NOT NULL)
             WHERE rank > ?1)",
         [PAGE],
     )?;
@@ -352,15 +368,14 @@ pub(crate) fn trim(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-const PAGE: i64 = crate::PAGE as i64;
+const PAGE: i64 = crate::core::PAGE as i64;
 
-pub(super) const ACCEPTED: &str =
-    "SELECT {COLUMNS} FROM message WHERE {where_is} AND seq IS NOT NULL ORDER BY seq";
+pub(super) const ACCEPTED: &str = "SELECT {COLUMNS} FROM message WHERE {where_is} AND server_sequence_id IS NOT NULL ORDER BY server_sequence_id";
 pub(super) const PENDING: &str = "SELECT {COLUMNS} FROM message
-     WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND seq IS NULL
+     WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND server_sequence_id IS NULL
      ORDER BY created_ms, rowid";
 pub(super) const NEXT_PENDING: &str = "SELECT {COLUMNS} FROM message
-     WHERE seq IS NULL AND failed = 0
+     WHERE server_sequence_id IS NULL AND failed = 0
      ORDER BY created_ms, rowid LIMIT 1";
 
 pub(super) fn sql(statement: &str) -> String {
@@ -385,7 +400,7 @@ fn pending(
     Ok(messages)
 }
 
-fn edge_seq(
+fn edge_server_sequence_id(
     conn: &Connection,
     what: &str,
     conversation_id: &str,
@@ -394,7 +409,7 @@ fn edge_seq(
     conn.query_row(
         &format!(
             "SELECT {what} FROM message
-             WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND seq IS NOT NULL"
+             WHERE conversation_id = ?1 AND thread_root_id IS ?2 AND server_sequence_id IS NOT NULL"
         ),
         params![conversation_id, thread_root_id],
         |row| row.get::<_, Option<i64>>(0),
@@ -426,7 +441,7 @@ fn fill_read_by(conn: &Connection, messages: &mut [Message]) -> rusqlite::Result
     let reads = receipt::marks_of_chat(conn, &messages[0].conversation_id)?;
     for message in messages {
         let thread = message.thread_root_id.clone().unwrap_or_default();
-        let seq = message.seq.unwrap_or(0);
+        let number = message.server_sequence_id.unwrap_or(0);
         message.read_by = message
             .recipients
             .iter()
@@ -434,7 +449,7 @@ fn fill_read_by(conn: &Connection, messages: &mut [Message]) -> rusqlite::Result
                 reads
                     .get(&thread)
                     .and_then(|marks| marks.get(*member))
-                    .is_some_and(|up_to| *up_to >= seq)
+                    .is_some_and(|up_to| *up_to >= number)
             })
             .cloned()
             .collect();
@@ -449,7 +464,7 @@ fn of_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         conversation_id: row.get("conversation_id")?,
         thread_root_id: row.get("thread_root_id")?,
         author_id: row.get("author_id")?,
-        seq: row.get::<_, Option<i64>>("seq")?.map(whole),
+        server_sequence_id: row.get::<_, Option<i64>>("server_sequence_id")?.map(whole),
         created_at: moment(row.get("created_ms")?),
         text: row.get("text")?,
         edited: to_bool(row.get("edited")?),

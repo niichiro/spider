@@ -1,8 +1,10 @@
 use super::support::{
-    Door, GENERAL, LATE, MAIN, ME, MY_EMAIL, PASSWORD, RANDOM, Running, WITH_LENA, conversations,
-    ids, kept_session, members, online, opened, sign_in, signed_chats_of, signed_in,
+    Door, GENERAL, LATE, MAIN, ME, MY_EMAIL, OLGA, PASSWORD, RANDOM, Running, WITH_LENA, chat_gone,
+    chats_listed, ids, members, online, opened, sign_in, signed_chats_of, signed_in, takes_out,
+    tells_of,
 };
-use spider_core::{Change, Command, ConnectivityStatus, model::ConversationKind};
+use spider_core::{Change, Command, ConnectivityStatus, ConversationRow, model::ConversationKind};
+use spider_harness::Held;
 use spider_proto::spider::v1::{
     LeaveConversationRequest, SignInRequest, conversations_client::ConversationsClient,
 };
@@ -11,9 +13,53 @@ use spider_server::mock::world::ConversationKind as ServerConversationKind;
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 
+/// The guard of the intent to open a direct chat: the answer must not open it over a later move.
+#[tokio::test]
+async fn a_direct_chat_asked_for_is_not_opened_once_the_member_moved_elsewhere() {
+    let mut signed = signed_in().await;
+    // The server holds its word of the direct chat while the member goes elsewhere.
+    signed.holds.hold(Held::OpenDirect);
+    signed.core.ask(Command::OpenDirect {
+        partner_id: OLGA.into(),
+    });
+    signed
+        .core
+        .ask(Command::OpenConversation { id: RANDOM.into() });
+    signed
+        .core
+        .until(
+            |change| matches!(change, Change::ChatOpened { conversation_id, .. } if conversation_id == RANDOM),
+        )
+        .await;
+    signed.holds.release(Held::OpenDirect);
+    // The chat with Olga is new: it is told of in the list all the same.
+    let with_olga = |chat: &ConversationRow| chat.partner_id == OLGA;
+    signed
+        .core
+        .next_that(|change| tells_of(change, with_olga))
+        .await;
+    let with_olga = signed
+        .core
+        .on_screen
+        .directs
+        .iter()
+        .find(|chat| with_olga(chat))
+        .expect("the chat is listed")
+        .id
+        .clone();
+    // The member stays where they went.
+    signed
+        .core
+        .hears_nothing_of(
+            |change| matches!(change, Change::ChatOpened { conversation_id, .. } if conversation_id.as_str() == with_olga),
+            LATE,
+        )
+        .await;
+}
+
 #[tokio::test]
 async fn a_chat_asked_for_before_its_list_came_is_shown_once_it_is() {
-    let (server, _app) = spider_server::start_in_background(Config::default())
+    let (server, _app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -28,17 +74,17 @@ async fn a_chat_asked_for_before_its_list_came_is_shown_once_it_is() {
     // Nothing is held of it yet: an empty chat, and no word of an error.
     let early = opened(&mut core).await;
     assert_eq!(early.conversation_id, WITH_LENA);
-    assert!(early.messages.is_empty());
+    assert!(early.rows.is_empty());
     assert!(!early.has_older);
     let shown = opened(&mut core).await;
     assert_eq!(shown.conversation_id, WITH_LENA);
-    assert!(!shown.messages.is_empty());
+    assert!(!shown.rows.is_empty());
     core.stop().await;
 }
 
 #[tokio::test]
 async fn a_chat_that_is_not_there_to_open_is_left_for_the_first_channel() {
-    let (server, app) = spider_server::start_in_background(Config::default())
+    let (server, app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     let door = Door::to(server).await;
@@ -58,7 +104,7 @@ async fn a_chat_that_is_not_there_to_open_is_left_for_the_first_channel() {
         .expect("a channel");
     let landed = opened(&mut core).await;
     assert_eq!(landed.conversation_id, first.id);
-    assert!(!landed.messages.is_empty());
+    assert!(!landed.rows.is_empty());
     core.stop().await;
 }
 
@@ -100,17 +146,10 @@ async fn a_chat_the_member_is_taken_out_of_is_left_for_the_first_channel() {
         ))
         .await
         .expect("the member leaves the chat");
-    let gone = signed
-        .core
-        .until(|change| matches!(change, Change::ConversationRemoved(id) if id == RANDOM))
-        .await;
-    assert_eq!(
-        gone.last(),
-        Some(&Change::ConversationRemoved(RANDOM.into()))
-    );
+    chat_gone(&mut signed.core, RANDOM).await;
     let landed = opened(&mut signed.core).await;
     assert_eq!(landed.conversation_id, GENERAL);
-    assert!(!landed.messages.is_empty());
+    assert!(!landed.rows.is_empty());
     signed
         .core
         .hears_nothing_of(|change| matches!(change, Change::CoreFailed(_)), LATE)
@@ -124,16 +163,11 @@ async fn a_chat_the_member_is_taken_out_of_is_left_for_the_first_channel() {
         "the start begins with the member the session is of"
     );
     members(&mut again).await;
-    let chats = conversations(&mut again).await;
+    let chats = chats_listed(&mut again).await;
     assert!(!chats.iter().any(|chat| chat.id == RANDOM), "{chats:?}");
     assert_eq!(opened(&mut again).await.conversation_id, GENERAL);
     online(&mut again).await;
-    again
-        .hears_nothing_of(
-            |change| matches!(change, Change::ConversationRemoved(_)),
-            LATE,
-        )
-        .await;
+    again.hears_nothing_of(takes_out, LATE).await;
     again.stop().await;
 }
 
@@ -169,15 +203,12 @@ async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_st
             ))
             .await
             .expect("the member leaves the channel");
-        signed
-            .core
-            .until(|change| matches!(change, Change::ConversationRemoved(id) if *id == gone))
-            .await;
+        chat_gone(&mut signed.core, &gone).await;
     }
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::ChatOpened(_) | Change::CoreFailed(_)),
+            |change| matches!(change, Change::ChatOpened { .. } | Change::CoreFailed(_)),
             LATE,
         )
         .await;
@@ -190,7 +221,7 @@ async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_st
         "the start begins with the member the session is of"
     );
     members(&mut again).await;
-    let chats = conversations(&mut again).await;
+    let chats = chats_listed(&mut again).await;
     assert!(
         !chats
             .iter()
@@ -198,7 +229,7 @@ async fn a_member_out_of_every_channel_is_open_on_nothing_now_and_at_the_next_st
         "{chats:?}"
     );
     let unwanted =
-        |change: &Change| matches!(change, Change::ChatOpened(_) | Change::CoreFailed(_));
+        |change: &Change| matches!(change, Change::ChatOpened { .. } | Change::CoreFailed(_));
     // Up to the server being heard, and after it.
     let heard = again
         .until(|change| matches!(change, Change::Connectivity(ConnectivityStatus::Online)))
@@ -213,7 +244,7 @@ async fn a_cache_that_cannot_be_opened_is_made_anew_and_the_member_is_in_all_the
     let first = signed_in().await;
     first.core.stop().await;
     // Something else wrote over the cache while the client was not running.
-    let cache = kept_session(first.data.path()).cache_file(first.data.path());
+    let cache = first.data.path().join(format!("spider-{ME}@{MAIN}.sqlite"));
     for part in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{part}", cache.display()));
     }
@@ -244,10 +275,10 @@ async fn a_cache_that_cannot_be_opened_is_made_anew_and_the_member_is_in_all_the
         ),
         "known again as they were"
     );
-    assert_eq!(conversations(&mut again).await.len(), first.chats.len());
+    assert_eq!(chats_listed(&mut again).await.len(), first.chats.len());
     let chat = opened(&mut again).await;
     assert_eq!(chat.conversation_id, GENERAL);
-    assert_eq!(ids(&chat.messages), ids(&first.landing.messages));
+    assert_eq!(ids(&chat.rows), ids(&first.landing.rows));
     again.stop().await;
 }
 
@@ -274,12 +305,9 @@ async fn a_chat_that_goes_while_another_is_open_leaves_the_open_one_where_it_is(
         ))
         .await
         .expect("the member leaves the chat");
+    chat_gone(&mut signed.core, RANDOM).await;
     signed
         .core
-        .until(|change| matches!(change, Change::ConversationRemoved(id) if id == RANDOM))
-        .await;
-    signed
-        .core
-        .hears_nothing_of(|change| matches!(change, Change::ChatOpened(_)), LATE)
+        .hears_nothing_of(|change| matches!(change, Change::ChatOpened { .. }), LATE)
         .await;
 }

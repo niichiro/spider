@@ -3,14 +3,32 @@ use spider_proto::spider::v1::event_envelope::Event;
 
 use crate::cache::Cache;
 use crate::error::Error;
-use crate::model::{Conversation, Member, Message};
+use crate::model::{Conversation, Member, Message, Presence};
 use crate::view::{ChatOrThread, View};
-use crate::{Change, wire};
+use crate::wire;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Flow {
     GoOn,
     StartOver,
+}
+
+/// What an event says of the workspace as a whole, beyond what it does to the open chat.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// The whole list: it takes the place of whoever was known.
+    MemberList(Vec<Member>),
+    MemberUpdated(Member),
+    /// One is where they are now; who they are, the directory of members knows.
+    PresenceChanged {
+        member_id: String,
+        presence: Presence,
+    },
+    /// The whole list: it takes the place of whatever was known.
+    ConversationList(Vec<Conversation>),
+    /// A chat as it stands now, one that is new included.
+    ConversationUpdated(Conversation),
+    ConversationRemoved(String),
 }
 
 #[derive(Default)]
@@ -42,7 +60,7 @@ pub(crate) fn apply(
     me: &str,
     cache: &dyn Cache,
     envelope: &v1::EventEnvelope,
-    changes: &mut Vec<Change>,
+    changes: &mut Vec<Told>,
     touched: &mut Touched,
 ) -> Result<Flow, Error> {
     match envelope.event.as_ref() {
@@ -67,7 +85,7 @@ pub(crate) fn apply(
         Some(Event::ConversationUpdated(told)) => conversation_updated(cache, told, changes)?,
         Some(Event::ConversationRemoved(gone)) => {
             cache.remove_conversation(&gone.conversation_id)?;
-            changes.push(Change::ConversationRemoved(gone.conversation_id.clone()));
+            changes.push(Told::ConversationRemoved(gone.conversation_id.clone()));
         }
         Some(Event::Typing(typing)) => touched.typing.push((
             ChatOrThread {
@@ -78,15 +96,19 @@ pub(crate) fn apply(
             typing.member_id.clone(),
             typing.until_ms,
         )),
-        Some(Event::PresenceChanged(presence)) => {
-            cache.set_presence(&presence.member_id, wire::presence(presence.presence))?;
-            presence_changed(cache, &presence.member_id, changes)?;
+        Some(Event::PresenceChanged(told)) => {
+            let presence = wire::presence(told.presence);
+            cache.set_presence(&told.member_id, presence)?;
+            changes.push(Told::PresenceChanged {
+                member_id: told.member_id.clone(),
+                presence,
+            });
         }
         Some(Event::MemberUpdated(told)) => {
             if let Some(from) = &told.member {
                 let member = wire::member(from);
                 cache.keep_member(&member)?;
-                changes.push(Change::MemberUpdated(member));
+                changes.push(Told::MemberUpdated(member));
             }
         }
         None => {}
@@ -97,7 +119,7 @@ pub(crate) fn apply(
 fn ready(
     cache: &dyn Cache,
     ready: &v1::ReadyEvent,
-    changes: &mut Vec<Change>,
+    changes: &mut Vec<Told>,
     touched: &mut Touched,
 ) -> Result<(), Error> {
     let listed: Vec<Member> = ready.members.iter().map(wire::member).collect();
@@ -126,11 +148,11 @@ fn ready(
             &mark.conversation_id,
             &mark.thread_root_id,
             &mark.member_id,
-            mark.up_to_seq,
+            mark.up_to_server_sequence_id,
         )?;
     }
-    changes.push(Change::MemberList(members));
-    changes.push(Change::ConversationList(conversations));
+    changes.push(Told::MemberList(members));
+    changes.push(Told::ConversationList(conversations));
     touched.in_step = true;
     Ok(())
 }
@@ -162,7 +184,7 @@ fn message_new(
         // of what waited for it.
         let waited = cache
             .message(&from.client_message_id)?
-            .filter(|waited| waited.seq.is_none());
+            .filter(|waited| waited.server_sequence_id.is_none());
         if let Some(waited) = &waited {
             let gone = if waited.is_reply() {
                 &mut touched.thread_gone
@@ -221,7 +243,7 @@ fn read_receipt(
         &mark.conversation_id,
         &mark.thread_root_id,
         &mark.member_id,
-        mark.up_to_seq,
+        mark.up_to_server_sequence_id,
     )?;
     let thread = (!mark.thread_root_id.is_empty()).then(|| mark.thread_root_id.clone());
     let Some(place) = view
@@ -267,19 +289,12 @@ fn show_if_open(view: &View, row: &Message, touched: &mut Touched) {
 fn conversation_updated(
     cache: &dyn Cache,
     told: &v1::ConversationUpdatedEvent,
-    changes: &mut Vec<Change>,
+    changes: &mut Vec<Told>,
 ) -> Result<(), Error> {
     if let Some(from) = &told.conversation {
         let conversation = wire::conversation(from);
         cache.keep_conversation(&conversation)?;
-        changes.push(Change::ConversationUpdated(conversation));
-    }
-    Ok(())
-}
-
-fn presence_changed(cache: &dyn Cache, id: &str, changes: &mut Vec<Change>) -> Result<(), Error> {
-    if let Some(member) = cache.member(id)? {
-        changes.push(Change::MemberUpdated(member));
+        changes.push(Told::ConversationUpdated(conversation));
     }
     Ok(())
 }

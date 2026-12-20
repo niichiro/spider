@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range};
 
-use crate::model::Member;
+use crate::{model::Member, presenter::MemberRow};
 
 #[derive(Debug, PartialEq)]
 pub struct Query<'a> {
@@ -29,7 +29,7 @@ pub fn query(text: &str) -> Option<Query<'_>> {
 }
 
 /// Those whose short or full name begins with `typed`, whatever the case.
-pub fn suggestions<'a>(members: &'a [Member], typed: &str) -> Vec<&'a Member> {
+pub fn suggestions<'a>(members: &'a [MemberRow], typed: &str) -> Vec<&'a MemberRow> {
     members
         .iter()
         .filter(|member| starts_with(&member.name, typed) || starts_with(&member.full_name, typed))
@@ -194,6 +194,7 @@ fn starts_with(text: &str, head: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presenter::Presenter;
 
     fn member(id: &str, full_name: &str) -> Member {
         Member {
@@ -216,6 +217,19 @@ mod tests {
         ]
     }
 
+    /// The same, as the list of members shows them.
+    fn rows() -> Vec<MemberRow> {
+        let listed = members();
+        let known: HashMap<String, Member> = listed
+            .iter()
+            .cloned()
+            .map(|member| (member.id.clone(), member))
+            .collect();
+        let me = member("me", "Pavel Shtern");
+        let view = Presenter::looking(&me, &known, 0);
+        listed.iter().map(|member| view.member(member)).collect()
+    }
+
     #[test]
     fn a_mention_is_being_typed_while_the_text_ends_in_one() {
         let query = |before, typed| Some(Query { before, typed });
@@ -234,7 +248,7 @@ mod tests {
 
     #[test]
     fn suggestions_narrow_with_what_is_typed() {
-        let members = members();
+        let members = rows();
         let names = |typed: &str| {
             suggestions(&members, typed)
                 .into_iter()
@@ -264,7 +278,7 @@ mod tests {
         let text = "@lena hi @Lena, @lena! @timur";
         assert_eq!(found(text, "lena"), [0..5, 9..14, 16..21]);
         assert_eq!(found(text, "Lena"), [0..5, 9..14, 16..21]);
-        assert_eq!(found(text, "tim"), []);
+        assert!(found(text, "tim").is_empty());
         let whole = 23..29;
         assert_eq!(found(text, "timur"), [whole]);
         // Letters of any script are compared in that script.

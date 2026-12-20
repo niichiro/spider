@@ -4,10 +4,10 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
 pub(super) fn bring_to_date(conn: &mut Connection) -> Result<(), rusqlite_migration::Error> {
-    Migrations::new(vec![M::up(V1)]).to_latest(conn)
+    Migrations::new(vec![M::up(V1), M::up(V2)]).to_latest(conn)
 }
 
-const V1: &str = r#"
+pub(super) const V1: &str = r#"
 -- Whose cache this is, and how far it got.
 CREATE TABLE account (
     id                   INTEGER PRIMARY KEY CHECK (id = 1),
@@ -111,4 +111,23 @@ CREATE TABLE read_receipt (
     up_to_seq       INTEGER NOT NULL,
     PRIMARY KEY (conversation_id, thread_root_id, member_id)
 ) WITHOUT ROWID;
+"#;
+
+const V2: &str = r#"
+-- The server numbers all it sends from one counter: the numbers mean the same in every table.
+ALTER TABLE account RENAME COLUMN stream_seq TO server_sequence_id;
+ALTER TABLE conversation RENAME COLUMN last_seq TO last_server_sequence_id;
+ALTER TABLE conversation RENAME COLUMN last_read_seq TO last_read_server_sequence_id;
+ALTER TABLE message RENAME COLUMN seq TO server_sequence_id;
+ALTER TABLE read_receipt RENAME COLUMN up_to_seq TO up_to_server_sequence_id;
+
+-- The old numbers counted in each chat apart, and for each member apart: they
+-- cannot be told over. What was numbered is let go — the server sends it again
+-- from a snapshot — while what is still on its way is the member's and stays.
+DELETE FROM message WHERE server_sequence_id IS NOT NULL;
+DELETE FROM read_receipt;
+UPDATE conversation
+   SET last_server_sequence_id = 0, last_read_server_sequence_id = 0,
+       unread = 0, mentions = 0, tail_loaded = 0, has_older = 0;
+UPDATE account SET server_sequence_id = 0;
 "#;

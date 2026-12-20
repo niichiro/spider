@@ -1,9 +1,10 @@
 mod app;
-mod mentions;
-mod presenter;
+mod rows;
 
-pub use app::{StartError, build, last_change_at};
-pub use spider_core::{Options, model};
+#[cfg(feature = "test-hooks")]
+pub use app::last_change_at;
+pub use app::{StartError, build};
+pub use spider_core::Options;
 
 slint::include_modules!();
 

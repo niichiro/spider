@@ -1,5 +1,6 @@
 use std::error::Error as _;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -15,6 +16,7 @@ use tonic::Status;
 use tonic::codec::Streaming;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
+use uuid::Uuid;
 
 use crate::error::AdapterError;
 use crate::model::{Conversation, Member, Message, Preference, Workspace, moment};
@@ -99,11 +101,11 @@ pub(crate) trait Remote: Send + Sync + 'static {
 
     fn sign_out(&self, token: &str) -> impl Future<Output = Result<(), Failure>> + Send;
 
-    /// From `after_seq` on, in order, until the server ends it.
+    /// From `after_server_sequence_id` on, in order, until the server ends it.
     fn event_stream(
         &self,
         token: &str,
-        after_seq: u64,
+        after_server_sequence_id: u64,
     ) -> impl Future<
         Output = Result<impl Stream<Item = Result<EventEnvelope, Failure>> + Send, Failure>,
     > + Send;
@@ -171,7 +173,7 @@ pub(crate) trait Remote: Send + Sync + 'static {
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
-        up_to_seq: u64,
+        up_to_server_sequence_id: u64,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
@@ -181,9 +183,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
 pub struct Api {
     channel: Channel,
+    /// The run of the program that sends the requests — not the session of the member.
+    session_id: Uuid,
+    /// How many requests went before; the next one takes the number after them.
+    client_sequence_id: AtomicU64,
 }
 
 impl Api {
@@ -196,7 +201,35 @@ impl Api {
             .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
             .connect_lazy();
-        Ok(Self { channel })
+        Ok(Self {
+            channel,
+            session_id: Uuid::new_v4(),
+            client_sequence_id: AtomicU64::new(0),
+        })
+    }
+
+    /// The request as the client sends it: it says what run of the program
+    /// sends it and how many of its requests came before. With the token of the
+    /// member when they have one: a token that is no header value goes without,
+    /// and the server then says it opens nothing.
+    fn stamped<T>(&self, token: Option<&str>, message: T) -> Request<T> {
+        let mut request = Request::new(message);
+        let metadata = request.metadata_mut();
+        if let Some(value) =
+            token.and_then(|token| MetadataValue::try_from(format!("Bearer {token}")).ok())
+        {
+            metadata.insert("authorization", value);
+        }
+        let number = self.client_sequence_id.fetch_add(1, Ordering::Relaxed) + 1;
+        // A uuid and a number are always header values; were one not, the server is merely not told.
+        if let (Ok(run), Ok(number)) = (
+            MetadataValue::try_from(self.session_id.to_string()),
+            MetadataValue::try_from(number.to_string()),
+        ) {
+            metadata.insert("client-session-id", run);
+            metadata.insert("client-sequence-id", number);
+        }
+        request
     }
 
     pub async fn sign_in(
@@ -211,15 +244,17 @@ impl Api {
             password: password.to_owned(),
         };
         Ok(AuthClient::new(self.channel.clone())
-            .sign_in(request)
-            .await?
+            .sign_in(self.stamped(None, request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
     pub async fn list_workspaces(&self) -> Result<Vec<v1::Workspace>, Failure> {
         Ok(AuthClient::new(self.channel.clone())
-            .list_workspaces(v1::ListWorkspacesRequest {})
-            .await?
+            .list_workspaces(self.stamped(None, v1::ListWorkspacesRequest {}))
+            .await
+            .map(got_to)?
             .into_inner()
             .workspaces)
     }
@@ -230,23 +265,30 @@ impl Api {
             .refresh(v1::RefreshRequest {
                 refresh_token: refresh_token.to_owned(),
             })
-            .await?
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
     pub async fn sign_out(&self, token: &str) -> Result<(), Failure> {
         AuthClient::new(self.channel.clone())
-            .sign_out(authorized(token, v1::SignOutRequest {}))
-            .await?;
+            .sign_out(self.stamped(Some(token), v1::SignOutRequest {}))
+            .await
+            .map(got_to)?;
         Ok(())
     }
 
     pub async fn open_stream(
         &self,
         token: &str,
-        after_seq: u64,
+        after_server_sequence_id: u64,
     ) -> Result<Streaming<v1::EventEnvelope>, Failure> {
-        let request = authorized(token, v1::StreamEventsRequest { after_seq });
+        let request = self.stamped(
+            Some(token),
+            v1::StreamEventsRequest {
+                after_server_sequence_id,
+            },
+        );
         Ok(EventsClient::new(self.channel.clone())
             .stream_events(request)
             .await?
@@ -260,8 +302,9 @@ impl Api {
     ) -> Result<v1::Message, Failure> {
         Ok(self
             .messages_client()
-            .send_message(authorized(token, request))
-            .await?
+            .send_message(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
@@ -272,8 +315,9 @@ impl Api {
     ) -> Result<v1::ListMessagesResponse, Failure> {
         Ok(self
             .messages_client()
-            .list_messages(authorized(token, request))
-            .await?
+            .list_messages(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
@@ -284,8 +328,9 @@ impl Api {
     ) -> Result<v1::ListRepliesResponse, Failure> {
         Ok(self
             .messages_client()
-            .list_replies(authorized(token, request))
-            .await?
+            .list_replies(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
@@ -295,8 +340,9 @@ impl Api {
         request: v1::SetReactionRequest,
     ) -> Result<(), Failure> {
         self.messages_client()
-            .set_reaction(authorized(token, request))
-            .await?;
+            .set_reaction(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?;
         Ok(())
     }
 
@@ -306,8 +352,9 @@ impl Api {
         request: v1::SetTypingRequest,
     ) -> Result<(), Failure> {
         self.messages_client()
-            .set_typing(authorized(token, request))
-            .await?;
+            .set_typing(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?;
         Ok(())
     }
 
@@ -318,8 +365,9 @@ impl Api {
     ) -> Result<v1::Conversation, Failure> {
         Ok(self
             .conversations_client()
-            .set_preference(authorized(token, request))
-            .await?
+            .set_preference(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
@@ -330,8 +378,9 @@ impl Api {
     ) -> Result<v1::Conversation, Failure> {
         Ok(self
             .conversations_client()
-            .open_direct(authorized(token, request))
-            .await?
+            .open_direct(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?
             .into_inner())
     }
 
@@ -341,8 +390,9 @@ impl Api {
         request: v1::MarkReadRequest,
     ) -> Result<(), Failure> {
         self.conversations_client()
-            .mark_read(authorized(token, request))
-            .await?;
+            .mark_read(self.stamped(Some(token), request))
+            .await
+            .map(got_to)?;
         Ok(())
     }
 
@@ -398,11 +448,11 @@ impl Remote for Api {
     async fn event_stream(
         &self,
         token: &str,
-        after_seq: u64,
+        after_server_sequence_id: u64,
     ) -> Result<impl Stream<Item = Result<v1::EventEnvelope, Failure>> + Send, Failure> {
         use tokio_stream::StreamExt as _;
 
-        let events = self.open_stream(token, after_seq).await?;
+        let events = self.open_stream(token, after_server_sequence_id).await?;
         Ok(events.map(|next| next.map_err(Failure::from)))
     }
 
@@ -430,7 +480,7 @@ impl Remote for Api {
                 token,
                 v1::ListMessagesRequest {
                     conversation_id: conversation_id.to_owned(),
-                    before_seq: before,
+                    before_server_sequence_id: before,
                     limit,
                 },
             )
@@ -454,7 +504,7 @@ impl Remote for Api {
                 token,
                 v1::ListRepliesRequest {
                     root_id: root_id.to_owned(),
-                    before_seq: before,
+                    before_server_sequence_id: before,
                     limit,
                 },
             )
@@ -538,7 +588,7 @@ impl Remote for Api {
         token: &str,
         conversation_id: &str,
         thread_root_id: Option<&str>,
-        up_to_seq: u64,
+        up_to_server_sequence_id: u64,
     ) -> Result<(), Failure> {
         Api::mark_read(
             self,
@@ -546,20 +596,30 @@ impl Remote for Api {
             v1::MarkReadRequest {
                 conversation_id: conversation_id.to_owned(),
                 thread_root_id: thread_root_id.unwrap_or_default().to_owned(),
-                up_to_seq,
+                up_to_server_sequence_id,
             },
         )
         .await
     }
 }
 
-fn authorized<T>(token: &str, message: T) -> Request<T> {
-    let mut request = Request::new(message);
-    // A token that is no header value goes without: the server then says it opens nothing.
-    if let Ok(value) = MetadataValue::try_from(format!("Bearer {token}")) {
-        request.metadata_mut().insert("authorization", value);
+/// The header of every answer: how far the server got when it made it.
+const GOT_TO: &str = "server-sequence-id";
+
+/// The answer, with how far the server got by it said in the log.
+fn got_to<T>(answer: tonic::Response<T>) -> tonic::Response<T> {
+    let number = answer
+        .metadata()
+        .get(GOT_TO)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if let Some(number) = number {
+        tracing::debug!(
+            server_sequence_id = number,
+            "the server got this far by its answer"
+        );
     }
-    request
+    answer
 }
 
 impl From<Status> for Failure {
@@ -588,10 +648,10 @@ fn is_transient(status: &Status, reason: Option<Reason>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use spider_proto::spider::v1;
     use tonic::{Code, Status};
 
-    use super::{Api, Remote};
-    use crate::{Failure, Reason};
+    use super::{Api, Failure, Reason, Remote};
 
     #[test]
     fn an_address_that_is_no_address_is_not_an_api() {
@@ -602,10 +662,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_request_says_what_run_of_the_program_sends_it_and_how_many_came_before() {
+        let api = Api::new("http://127.0.0.1:1").expect("an address");
+        let requests = [
+            api.stamped(Some("sat_one"), v1::SignOutRequest {}),
+            api.stamped(None, v1::SignOutRequest {}),
+            api.stamped(Some("sat_two"), v1::SignOutRequest {}),
+        ];
+        let headers = requests.each_ref().map(|request| {
+            let header = |name: &str| {
+                request
+                    .metadata()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            (
+                header("client-session-id"),
+                header("client-sequence-id"),
+                header("authorization"),
+            )
+        });
+
+        let run = headers[0]
+            .0
+            .clone()
+            .expect("the run of the program is said");
+        assert!(
+            headers
+                .iter()
+                .all(|(said, ..)| said.as_deref() == Some(run.as_str())),
+            "one run sends them all: {headers:?}"
+        );
+        let numbers: Vec<u64> = headers
+            .iter()
+            .map(|(_, number, _)| {
+                number
+                    .as_deref()
+                    .and_then(|number| number.parse().ok())
+                    .expect("the number of the request is said")
+            })
+            .collect();
+        assert_eq!(numbers, [1, 2, 3]);
+        assert_eq!(headers[0].2.as_deref(), Some("Bearer sat_one"));
+        assert_eq!(
+            headers[1].2, None,
+            "a call without a token goes without one"
+        );
+    }
+
+    #[tokio::test]
     async fn a_token_that_is_no_header_value_goes_without_and_the_server_says_so() {
-        let (address, _app) = spider_server::start_in_background(spider_server::Config::default())
-            .await
-            .expect("the server starts");
+        let (address, _app, _holds) =
+            spider_harness::start_in_background(spider_server::Config::default())
+                .await
+                .expect("the server starts");
         let api = Api::new(&format!("http://{address}")).expect("an address");
         let failure = api
             .chat("sat_\n", "general", 0, 1)

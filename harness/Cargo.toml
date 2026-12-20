@@ -1,0 +1,19 @@
+[package]
+name = "spider-harness"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+
+[dependencies]
+# The answers that are held back wait in a layer over the router of the server.
+axum = "0.8.9"
+spider-proto = { path = "../proto" }
+spider-server = { path = "../server" }
+tokio = { workspace = true, features = ["net", "rt"] }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tower = "0.5"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

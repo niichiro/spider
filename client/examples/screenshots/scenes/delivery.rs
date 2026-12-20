@@ -10,10 +10,14 @@ use super::kit::{
     actions, channel, data, direct, expect, expect_header, last_message, open_chat, open_thread,
     plain, show_profile, sign_in,
 };
-use super::{ACCENT, HIGHLIGHT, LENA_BADGE, STATUS_EDGE, THREAD_BADGE, TYPING_NOTICE, WHITE};
+use super::{
+    ACCENT, CHAT_AREA, DANGER, HIGHLIGHT, LENA_BADGE, STATUS_EDGE, THREAD_BADGE, TOOLBAR_DISCARD_X,
+    TYPING_NOTICE, WHITE,
+};
 use crate::{
-    PAVEL_EMAIL, Scene, Timing, WIDE, dark_pixels, flood, hold_server, once, pixels_of, resync,
-    scene, scene_shown, steps, window_size,
+    PAVEL_EMAIL, Scene, Timing, WIDE, click, dark_pixels, flood, hold_server, hover, ink_center,
+    once, pixels_of, press_escape, put_back_in, resync, scene, scene_shown, steps, take_out_of,
+    window_size,
 };
 
 /// What the server does on its own once given time, so a scene waits for what
@@ -23,6 +27,11 @@ pub(super) fn scenes() -> Vec<Scene> {
     // single check came.
     let checks_before = Rc::new(Cell::new(0));
     let single_check = Rc::new(Cell::new(0));
+    // Where the sign of the message that was not sent is on the picture: the
+    // scenes that click by it read it there.
+    let sign = Rc::new(Cell::new((0.0, 0.0)));
+    // The rows of the chat before one of them was discarded.
+    let rows_before = Rc::new(Cell::new(0));
     // Longer than the actors ever need for a message.
     const WITHIN: Duration = Duration::from_secs(12);
     // What was on screen before the chat that is open was asked for again.
@@ -609,8 +618,178 @@ pub(super) fn scenes() -> Vec<Scene> {
                 )
             },
         ),
+        // The server would not take it: a red sign sits where the checks would,
+        // and nothing else in the chat is red.
+        once(
+            scene_shown(
+                "55-not-sent-sign",
+                |ui| {
+                    press_escape(ui);
+                    take_out_of("general", "pavel");
+                    actions(ui).invoke_send_message(
+                        "general".into(),
+                        "".into(),
+                        "Anybody there?".into(),
+                    );
+                },
+                |ui| {
+                    expect(!data(ui).get_profile_open(), "the profile is still open")?;
+                    let last = last_message(ui);
+                    expect(
+                        last.delivery == Delivery::Failed,
+                        "a message the server would not take is not shown as not sent",
+                    )?;
+                    expect(
+                        last.text == plain("Anybody there?"),
+                        "another message is the last one",
+                    )
+                },
+                {
+                    let sign = sign.clone();
+                    move |shot| {
+                        let center = ink_center(shot, CHAT_AREA, DANGER)
+                            .ok_or("the sign of a message that was not sent is not on screen")?;
+                        expect(
+                            center.0 > STATUS_EDGE.0 as f32,
+                            "something in the chat is red but the sign",
+                        )?;
+                        sign.set(center);
+                        Ok(())
+                    }
+                },
+                Timing::Settled,
+            ),
+            WITHIN,
+            |ui| {
+                expect(
+                    last_message(ui).delivery == Delivery::Failed,
+                    "the message is not shown as not sent",
+                )
+            },
+        ),
+        // Clicked on its sign, the message goes again and is taken.
+        once(
+            scene_shown(
+                "56-not-sent-again-taken",
+                {
+                    let sign = sign.clone();
+                    move |ui| {
+                        put_back_in("general", "pavel");
+                        click(ui, sign.get());
+                    }
+                },
+                |ui| {
+                    let last = last_message(ui);
+                    expect(
+                        last.text == plain("Anybody there?"),
+                        "another message is the last one",
+                    )?;
+                    expect(
+                        last.delivery == Delivery::Sent,
+                        "a message sent again from its sign is not shown as sent",
+                    )
+                },
+                |shot| {
+                    expect(
+                        ink_center(shot, CHAT_AREA, DANGER).is_none(),
+                        "the sign stayed on a message that was sent",
+                    )
+                },
+                Timing::Settled,
+            ),
+            WITHIN,
+            |ui| {
+                expect(
+                    last_message(ui).delivery == Delivery::Sent,
+                    "the message was not taken again",
+                )
+            },
+        ),
+        // A second one the server would not take, for the toolbar over it.
+        once(
+            scene_shown(
+                "57-not-sent-twice",
+                |ui| {
+                    take_out_of("general", "pavel");
+                    actions(ui).invoke_send_message(
+                        "general".into(),
+                        "".into(),
+                        "Still there?".into(),
+                    );
+                },
+                {
+                    let rows_before = rows_before.clone();
+                    move |ui| {
+                        let last = last_message(ui);
+                        expect(
+                            last.text == plain("Still there?"),
+                            "another message is the last one",
+                        )?;
+                        expect(
+                            last.delivery == Delivery::Failed,
+                            "the second message is not shown as not sent",
+                        )?;
+                        rows_before.set(data(ui).get_messages().row_count());
+                        Ok(())
+                    }
+                },
+                {
+                    let sign = sign.clone();
+                    move |shot| {
+                        let center = ink_center(shot, STATUS_EDGE, DANGER)
+                            .ok_or("the sign of the second message is not on screen")?;
+                        sign.set(center);
+                        Ok(())
+                    }
+                },
+                Timing::Settled,
+            ),
+            WITHIN,
+            |ui| {
+                expect(
+                    last_message(ui).delivery == Delivery::Failed,
+                    "the second message is not shown as not sent",
+                )
+            },
+        ),
+        // "Discard" is in the toolbar over the message, ahead of the two every
+        // message has: the row is gone, and the sign with it.
+        steps(
+            scene_shown(
+                "58-not-sent-discarded",
+                {
+                    let sign = sign.clone();
+                    move |ui| hover(ui, (TOOLBAR_DISCARD_X, sign.get().1 - 5.0))
+                },
+                {
+                    let rows_before = rows_before.clone();
+                    move |ui| {
+                        let rows = data(ui).get_messages().row_count();
+                        expect(
+                            rows + 1 == rows_before.get(),
+                            "the discarded message is still in the chat",
+                        )?;
+                        expect(
+                            last_message(ui).text == plain("Anybody there?"),
+                            "another message went with the discarded one",
+                        )
+                    }
+                },
+                |shot| {
+                    expect(
+                        ink_center(shot, CHAT_AREA, DANGER).is_none(),
+                        "the sign stayed on a discarded message",
+                    )
+                },
+                Timing::Settled,
+            ),
+            {
+                let sign = sign.clone();
+                move |ui| click(ui, (TOOLBAR_DISCARD_X, sign.get().1 - 5.0))
+            },
+        ),
         scene(
-            "55-signed-out",
+            "59-signed-out",
             |ui| {
                 ui.window().set_size(window_size(WIDE));
                 actions(ui).invoke_sign_out();

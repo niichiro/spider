@@ -1,15 +1,71 @@
 use super::support::{
-    GENERAL, LATE, LENA, ME, RANDOM, WITH_LENA, chat_where, conversation_of, fill, got, ids,
-    nowhere, offline, online, opened, prepended, reply_taken, said_ids, said_in, signed_in,
-    the_one, thread_opened, thread_prepended, thread_where, typing_where,
+    GENERAL, LATE, LENA, ME, PAGE, RANDOM, WITH_LENA, chat_where, conversation_of, fill, got, ids,
+    is_a_list, nowhere, offline, online, opened, prepended, reply_taken, said_ids, said_in,
+    sign_in, signed_in, tells_of, the_one, thread_opened, thread_prepended, thread_where, told,
+    typing_where, until_chat,
 };
-use spider_core::{
-    Change, Command, PAGE,
-    model::{Delivery, Message},
-};
+use spider_core::{Change, Command, MessageRow, model::Delivery};
 use spider_server::App;
 use spider_server::mock::world::now as server_now;
 use std::time::Duration;
+
+#[tokio::test]
+async fn an_answer_that_comes_into_a_chat_opened_as_the_member_got_back_in_is_read() {
+    let mut signed = signed_in().await;
+    signed.core.ask(Command::SignOut);
+    signed
+        .core
+        .until(|change| *change == Change::SignedOut)
+        .await;
+    online(&mut signed.core).await;
+    // In again, and into another chat at once, as the UI asks for it.
+    signed.core.ask(sign_in());
+    signed.core.ask(Command::OpenConversation {
+        id: WITH_LENA.into(),
+    });
+    signed
+        .core
+        .until(|change| {
+            matches!(change, Change::ChatOpened { conversation_id, ops, .. }
+                if conversation_id == WITH_LENA && !told(ops).is_empty())
+        })
+        .await;
+    signed.core.ask(Command::Reading {
+        thread_root_id: None,
+        reading: true,
+    });
+    signed.app.with_world(|world| {
+        world
+            .answer(LENA, WITH_LENA, "", "On it.".into())
+            .expect("answered")
+    });
+    // The chat is open: the answer is shown as it comes, and read at once — the sidebar
+    // never comes to say there is something to read in the chat, and the server is told it is read.
+    until_chat(&mut signed.core, |came, _| {
+        came.iter()
+            .any(|row| row.author_id == LENA && row.text == "On it.")
+    })
+    .await;
+    signed
+        .core
+        .hears_nothing_of(
+            |change| {
+                tells_of(change, |chat| {
+                    chat.id == WITH_LENA && (chat.unread || !chat.badge.is_empty())
+                })
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+    let unread = signed.app.with_world(|world| {
+        world
+            .conversation_view(world.conversation(WITH_LENA).expect("the chat"), ME)
+            .state
+            .expect("the state as the member sees it")
+            .unread_count
+    });
+    assert_eq!(unread, 0, "the answer was read");
+}
 
 #[tokio::test]
 async fn the_open_chat_shows_its_last_page_and_earlier_pages_on_demand() {
@@ -22,18 +78,18 @@ async fn the_open_chat_shows_its_last_page_and_earlier_pages_on_demand() {
         .ask(Command::OpenConversation { id: RANDOM.into() });
     let chat = opened(&mut signed.core).await;
     assert_eq!(chat.conversation_id, RANDOM);
-    assert_eq!(chat.messages.len(), PAGE, "{:#?}", chat);
+    assert_eq!(chat.rows.len(), PAGE, "{:#?}", chat);
     assert_eq!(
-        ids(&chat.messages),
+        ids(&chat.rows),
         said_ids(&all[all.len() - PAGE..]),
         "the newest page, oldest first"
     );
     assert!(chat.has_older);
     signed.core.ask(Command::LoadOlder);
     let page = prepended(&mut signed.core).await;
-    assert_eq!(page.messages.len(), PAGE);
+    assert_eq!(page.rows.len(), PAGE);
     assert_eq!(
-        ids(&page.messages),
+        ids(&page.rows),
         said_ids(&all[all.len() - PAGE * 2..all.len() - PAGE]),
         "the page before it"
     );
@@ -58,11 +114,13 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
         .expect("answered");
 
     // The reply is of a thread the cache holds nothing of, there being no chat
-    // loaded: the chat is told of all the same, and the core goes on.
+    // loaded: it is kept all the same, and the core goes on — the chat is opened,
+    // and the thread with the reply in it.
     signed
         .core
-        .next_that(
-            |change| matches!(change, Change::ConversationUpdated(chat) if chat.id == RANDOM),
+        .hears_nothing_of(
+            |change| matches!(change, Change::CoreFailed(_)),
+            Duration::from_millis(300),
         )
         .await;
     signed
@@ -70,7 +128,7 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
         .ask(Command::OpenConversation { id: RANDOM.into() });
     let seen = signed
         .core
-        .until(|change| matches!(change, Change::ChatOpened(_)))
+        .until(|change| matches!(change, Change::ChatOpened { .. }))
         .await;
     assert!(
         !seen
@@ -78,6 +136,12 @@ async fn a_reply_in_a_thread_of_a_chat_that_is_not_open_does_not_stop_the_core()
             .any(|change| matches!(change, Change::CoreFailed(_))),
         "{seen:?}"
     );
+    signed.core.ask(Command::ShowThread {
+        root_id: root.clone(),
+    });
+    let thread = thread_opened(&mut signed.core).await;
+    let texts: Vec<_> = thread.rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(texts, ["On it."], "the reply was kept");
 }
 
 #[tokio::test]
@@ -88,7 +152,8 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
         .iter()
         .find(|chat| chat.id == WITH_LENA)
         .expect("the chat with Lena");
-    assert!(chat.unread > 0, "the seed leaves something to read");
+    assert!(chat.unread, "the seed leaves something to read");
+    assert!(!chat.badge.is_empty(), "and says how much");
     signed.core.ask(Command::OpenConversation {
         id: WITH_LENA.into(),
     });
@@ -97,7 +162,7 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::ConversationUpdated(chat) if chat.id == WITH_LENA),
+            |change| tells_of(change, |chat| chat.id == WITH_LENA),
             Duration::from_secs(1),
         )
         .await;
@@ -105,7 +170,8 @@ async fn what_the_member_sees_of_a_chat_is_marked_read_a_moment_later() {
         thread_root_id: None,
         reading: true,
     });
-    assert_eq!(conversation_of(&mut signed.core, WITH_LENA).await.unread, 0);
+    let read = conversation_of(&mut signed.core, WITH_LENA).await;
+    assert!(!read.unread && read.badge.is_empty(), "{read:?}");
     let unread = signed.app.with_world(|world| {
         world
             .conversation_view(world.conversation(WITH_LENA).expect("the chat"), ME)
@@ -121,7 +187,7 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     let mut signed = signed_in().await;
     let chat = signed.landing.clone();
     let root = chat
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -145,16 +211,16 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     });
     let thread = thread_opened(&mut signed.core).await;
     assert_eq!(thread.root.id, root);
-    assert_eq!(thread.replies.len(), PAGE);
+    assert_eq!(thread.rows.len(), PAGE);
     assert_eq!(
-        ids(&thread.replies),
+        ids(&thread.rows),
         said_ids(&theirs[theirs.len() - PAGE..]),
         "the newest page, oldest first"
     );
     assert!(thread.has_older);
     signed.core.ask(Command::LoadOlderReplies);
     let page = thread_prepended(&mut signed.core).await;
-    assert_eq!(page.messages.len(), 5, "what was before the page");
+    assert_eq!(page.rows.len(), 5, "what was before the page");
     assert!(!page.has_older);
     signed.core.ask(Command::Send {
         conversation_id: GENERAL.into(),
@@ -169,7 +235,7 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
     let key = the_one(sending, Delivery::Sending).id;
     // The root hears of the reply: one more than the server listed before it.
     let replies = theirs.len() as u32 + 1;
-    let heard = |row: &Message| row.id == root && row.reply_count >= replies;
+    let heard = |row: &MessageRow| row.id == root && row.reply_count >= replies;
     let (sent, removed) = reply_taken(&mut signed.core, &key, heard).await;
     assert_eq!(removed, [key]);
     // What else was told of in the same breath is not the reply's: it is found by what it says.
@@ -177,15 +243,15 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
         .iter()
         .find(|row| row.text == "On it.")
         .expect("the reply the server took");
-    assert_eq!(sent_as.delivery(ME), Some(Delivery::Sent));
+    assert_eq!(sent_as.delivery, Some(Delivery::Sent));
     signed.app.with_world(|world| {
         world
             .set_typing(LENA, GENERAL, &root, server_now() + 6000)
             .expect("Lena types")
     });
     assert_eq!(
-        typing_where(&mut signed.core, Some(&root), |who| !who.is_empty()).await,
-        (Some(root.clone()), vec![signed.lena.clone()])
+        typing_where(&mut signed.core, Some(&root), |line| !line.is_empty()).await,
+        (Some(root.clone()), "Lena is replying…".to_owned())
     );
     signed.app.with_world(|world| {
         world
@@ -193,8 +259,8 @@ async fn a_thread_is_brought_as_it_is_opened_and_a_reply_in_it_goes_the_way_of_a
             .expect("she stopped")
     });
     assert_eq!(
-        typing_where(&mut signed.core, Some(&root), |who| who.is_empty()).await,
-        (Some(root), vec![])
+        typing_where(&mut signed.core, Some(&root), |line| line.is_empty()).await,
+        (Some(root), String::new())
     );
 }
 
@@ -203,7 +269,7 @@ async fn a_reply_that_waited_in_a_thread_is_read_as_the_thread_is_opened() {
     let mut signed = signed_in().await;
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -246,7 +312,7 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
     let mut signed = signed_in().await;
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -254,7 +320,7 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
     let shown = |change: &Change| {
         matches!(
             change,
-            Change::ChatOpened(_) | Change::ThreadOpened(_) | Change::Typing { .. }
+            Change::ChatOpened { .. } | Change::ThreadOpened { .. } | Change::Typing { .. }
         )
     };
 
@@ -296,7 +362,7 @@ async fn what_is_open_is_not_opened_again_and_a_thread_is_shown_only_from_a_root
     signed
         .core
         .hears_nothing_of(
-            |change| matches!(change, Change::ThreadOpened(_)),
+            |change| matches!(change, Change::ThreadOpened { .. }),
             Duration::from_millis(500),
         )
         .await;
@@ -307,14 +373,14 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
     let mut signed = signed_in().await;
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
         .clone();
     let before = signed
         .landing
-        .messages
+        .rows
         .last()
         .map(|row| row.reply_count)
         .unwrap_or_default();
@@ -326,12 +392,18 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
     // queue is the UI closing it.
     typing_where(&mut signed.core, Some(&root), |_| true).await;
     signed.core.ask(Command::HideThread);
+    // What was shown of the thread goes, and who types in the chat is said of anew: nobody.
+    assert_eq!(signed.core.next().await, Change::ThreadClosed);
     assert_eq!(
         signed.core.next().await,
         Change::Typing {
             thread_root_id: None,
-            members: Vec::new()
+            line: String::new()
         }
+    );
+    assert!(
+        signed.core.on_screen.thread.is_empty(),
+        "and the UI shows none of it"
     );
     signed
         .core
@@ -367,7 +439,7 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
             |change| {
                 matches!(
                     change,
-                    Change::ThreadChanged { .. } | Change::ThreadOpened(_)
+                    Change::ThreadChanged { .. } | Change::ThreadOpened { .. }
                 )
             },
             LATE,
@@ -380,7 +452,7 @@ async fn a_hidden_thread_is_shown_no_longer_though_its_replies_keep_coming() {
         root_id: root.clone(),
     });
     let again = thread_opened(&mut signed.core).await;
-    let texts: Vec<_> = again.replies.iter().map(|row| row.text.as_str()).collect();
+    let texts: Vec<_> = again.rows.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(texts[texts.len() - 1..], ["While it was closed"]);
 }
 
@@ -390,7 +462,7 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
     let older = |change: &Change| {
         matches!(
             change,
-            Change::ChatPrepended(_) | Change::ThreadPrepended(_)
+            Change::ChatPrepended { .. } | Change::ThreadPrepended { .. }
         )
     };
 
@@ -418,13 +490,13 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
     signed.core.ask(Command::ShowThread {
         root_id: note.clone(),
     });
-    assert!(thread_opened(&mut signed.core).await.replies.is_empty());
+    assert!(thread_opened(&mut signed.core).await.rows.is_empty());
     signed.core.ask(Command::LoadOlderReplies);
     // A conversation with nothing in it: there is nothing before its chat.
     signed.core.ask(Command::OpenDirect {
         partner_id: "olga".into(),
     });
-    assert!(opened(&mut signed.core).await.messages.is_empty());
+    assert!(opened(&mut signed.core).await.rows.is_empty());
     signed.core.ask(Command::LoadOlder);
     signed
         .core
@@ -435,7 +507,7 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
     // and nothing is said of it.
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -452,7 +524,7 @@ async fn an_older_page_is_not_asked_for_where_nothing_is_cached_or_while_the_ser
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),
     });
-    assert_eq!(thread_opened(&mut signed.core).await.replies.len(), 1);
+    assert_eq!(thread_opened(&mut signed.core).await.rows.len(), 1);
     signed.door.opens_to(nowhere().await);
     offline(&mut signed.core).await;
     signed.core.ask(Command::LoadOlder);
@@ -491,17 +563,12 @@ async fn what_was_read_while_the_server_was_away_is_told_of_once_it_is_back() {
         thread_root_id: None,
         reading: true,
     });
-    signed
-        .core
-        .hears_nothing_of(
-            |change| matches!(change, Change::ConversationUpdated(_)),
-            LATE,
-        )
-        .await;
+    signed.core.hears_nothing_of(is_a_list, LATE).await;
     assert!(unread(&signed.app) > 0, "the server was not told");
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
-    assert_eq!(conversation_of(&mut signed.core, WITH_LENA).await.unread, 0);
+    let read = conversation_of(&mut signed.core, WITH_LENA).await;
+    assert!(!read.unread && read.badge.is_empty(), "{read:?}");
     assert_eq!(unread(&signed.app), 0);
 }
 
@@ -510,7 +577,7 @@ async fn a_thread_opened_while_the_server_was_away_is_brought_once_it_is_back() 
     let mut signed = signed_in().await;
     let root = signed
         .landing
-        .messages
+        .rows
         .last()
         .expect("a message to hang a thread on")
         .id
@@ -528,11 +595,11 @@ async fn a_thread_opened_while_the_server_was_away_is_brought_once_it_is_back() 
     signed.core.ask(Command::ShowThread {
         root_id: root.clone(),
     });
-    assert!(thread_opened(&mut signed.core).await.replies.is_empty());
+    assert!(thread_opened(&mut signed.core).await.rows.is_empty());
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     let brought = thread_opened(&mut signed.core).await;
-    let texts: Vec<_> = brought.replies.iter().map(|row| row.text.clone()).collect();
+    let texts: Vec<_> = brought.rows.iter().map(|row| row.text.clone()).collect();
     assert_eq!(texts, ["First", "Second"]);
 }
 
@@ -547,10 +614,10 @@ async fn a_chat_opened_while_the_server_was_away_shows_what_is_kept_and_the_rest
     });
     let kept = opened(&mut signed.core).await;
     assert_eq!(kept.conversation_id, WITH_LENA);
-    assert!(kept.messages.is_empty());
+    assert!(kept.rows.is_empty());
     signed.door.opens_to(signed.server);
     online(&mut signed.core).await;
     let brought = opened(&mut signed.core).await;
     assert_eq!(brought.conversation_id, WITH_LENA);
-    assert!(!brought.messages.is_empty());
+    assert!(!brought.rows.is_empty());
 }

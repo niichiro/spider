@@ -5,8 +5,7 @@ use spider_proto::spider::v1::{
     ReadReceiptEvent, ReadyEvent, ResyncRequiredEvent, Workspace, event_envelope::Event,
 };
 
-use super::{Flow, Touched, apply};
-use crate::Change;
+use super::{Flow, Told, Touched, apply};
 use crate::cache::Cache;
 use crate::cache::{Store, account, conversation, member, message, receipt};
 use crate::model::{Message as Kept, Preference, Presence as KeptPresence};
@@ -17,29 +16,29 @@ use jiff::Timestamp;
 const ME: &str = "pavel";
 const LENA: &str = "lena";
 
-fn envelope(seq: u64, event: Event) -> EventEnvelope {
+fn envelope(number: u64, event: Event) -> EventEnvelope {
     EventEnvelope {
-        seq,
+        server_sequence_id: number,
         event: Some(event),
     }
 }
 
-fn said(id: &str, chat: &str, seq: u64, author: &str) -> Message {
+fn said(id: &str, chat: &str, number: u64, author: &str) -> Message {
     Message {
         id: id.into(),
         conversation_id: chat.into(),
         author_id: author.into(),
-        seq,
+        server_sequence_id: number,
         created_ms: 1_000,
         text: format!("Message {id}"),
         ..Default::default()
     }
 }
 
-fn reply(id: &str, chat: &str, root: &str, seq: u64, author: &str) -> Message {
+fn reply(id: &str, chat: &str, root: &str, number: u64, author: &str) -> Message {
     Message {
         thread_root_id: root.into(),
-        ..said(id, chat, seq, author)
+        ..said(id, chat, number, author)
     }
 }
 
@@ -109,7 +108,7 @@ fn applied(
     store: &mut Store,
     view: &View,
     events: Vec<EventEnvelope>,
-) -> (Vec<Change>, Touched, Flow) {
+) -> (Vec<Told>, Touched, Flow) {
     let mut changes = Vec::new();
     let mut touched = Touched::default();
     let mut flow = Flow::GoOn;
@@ -196,7 +195,7 @@ fn a_message_older_than_what_the_chat_or_the_thread_keeps_is_not_kept() {
     assert_eq!(store.read(|db| message::get(db, "m1")).expect("read"), None);
     assert_eq!(
         store
-            .read(|db| message::oldest_seq(db, "general", None))
+            .read(|db| message::oldest_server_sequence_id(db, "general", None))
             .expect("the oldest"),
         Some(2),
         "so the page before it still starts where it did"
@@ -274,11 +273,11 @@ fn a_reply_to_a_thread_the_cache_does_not_hold_is_not_kept() {
     let view = opened(&mut store);
     // The thread is of a conversation whose messages are not there, and of a
     // root older than the page.
-    for (at, root, seq) in [("random", "old", 3), ("general", "older", 4)] {
+    for (at, root, number) in [("random", "old", 3), ("general", "older", 4)] {
         let (changes, touched, flow) = applied(
             &mut store,
             &view,
-            vec![envelope(seq, came(reply("r1", at, root, seq, LENA)))],
+            vec![envelope(number, came(reply("r1", at, root, number, LENA)))],
         );
         assert!(changes.is_empty() && touched.chat.is_empty() && touched.thread.is_empty());
         assert_eq!(flow, Flow::GoOn);
@@ -343,7 +342,7 @@ fn an_update_or_a_deletion_changes_only_what_the_cache_holds() {
     assert_eq!(rows(&touched.chat), ["m1"]);
     let row = kept(&store, "m1");
     assert!(row.deleted);
-    assert_eq!(row.seq, Some(1));
+    assert_eq!(row.server_sequence_id, Some(1));
 }
 
 #[test]
@@ -395,12 +394,12 @@ fn a_mark_moves_my_messages_of_its_place_only() {
             message::set_replies_loaded(db, "root")
         })
         .expect("my messages");
-    let mark = |thread: &str, up_to_seq: u64| {
+    let mark = |thread: &str, up_to_server_sequence_id: u64| {
         Event::ReadReceipt(ReadReceiptEvent {
             conversation_id: "general".into(),
             thread_root_id: thread.into(),
             member_id: LENA.into(),
-            up_to_seq,
+            up_to_server_sequence_id,
         })
     };
 
@@ -439,7 +438,7 @@ fn what_came_twice_in_one_batch_is_told_of_once_as_it_stands_last() {
     let mark = ReadReceiptEvent {
         conversation_id: "general".into(),
         member_id: LENA.into(),
-        up_to_seq: 3,
+        up_to_server_sequence_id: 3,
         ..Default::default()
     };
 
@@ -482,14 +481,14 @@ fn a_snapshot_replaces_everybody_the_chats_and_the_marks() {
         receipts: vec![ReadReceiptEvent {
             conversation_id: "general".into(),
             member_id: LENA.into(),
-            up_to_seq: 5,
+            up_to_server_sequence_id: 5,
             ..Default::default()
         }],
     });
 
     let (changes, touched, _) = applied(&mut store, &view, vec![envelope(1, ready)]);
     assert!(touched.in_step, "a snapshot is where the client is in step");
-    let [Change::MemberList(members), Change::ConversationList(chats)] = &changes[..] else {
+    let [Told::MemberList(members), Told::ConversationList(chats)] = &changes[..] else {
         panic!("everybody and the chats are told of: {changes:?}");
     };
     assert_eq!(members.len(), 2);
@@ -557,7 +556,7 @@ fn a_chat_told_of_again_is_replaced_and_a_chat_gone_is_taken_away() {
             }),
         )],
     );
-    let [Change::ConversationUpdated(one)] = &changes[..] else {
+    let [Told::ConversationUpdated(one)] = &changes[..] else {
         panic!("the chat is told of: {changes:?}");
     };
     assert!(one.preference(Preference::Favorite));
@@ -577,7 +576,7 @@ fn a_chat_told_of_again_is_replaced_and_a_chat_gone_is_taken_away() {
             }),
         )],
     );
-    assert!(matches!(&changes[..], [Change::ConversationRemoved(id)] if id == "random"));
+    assert!(matches!(&changes[..], [Told::ConversationRemoved(id)] if id == "random"));
     assert_eq!(
         store
             .read(|db| conversation::get(db, "random"))
@@ -587,7 +586,7 @@ fn a_chat_told_of_again_is_replaced_and_a_chat_gone_is_taken_away() {
 }
 
 #[test]
-fn a_member_whose_presence_changed_is_told_of_as_they_are_now() {
+fn a_member_whose_presence_changed_is_told_of_by_who_they_are_and_kept_as_they_are_now() {
     let mut store = Store::memory(ME, "artek-2026").expect("a cache");
     let view = opened(&mut store);
     let away = Event::PresenceChanged(PresenceChangedEvent {
@@ -595,10 +594,16 @@ fn a_member_whose_presence_changed_is_told_of_as_they_are_now() {
         presence: Presence::Away.into(),
     });
     let (changes, _, _) = applied(&mut store, &view, vec![envelope(1, away)]);
-    let [Change::MemberUpdated(member)] = &changes[..] else {
-        panic!("the member is told of: {changes:?}");
-    };
-    assert_eq!(member.presence, KeptPresence::Away);
+    // Who Lena is, the core knows already: the event only says where she is now.
+    assert_eq!(
+        changes,
+        [Told::PresenceChanged {
+            member_id: LENA.into(),
+            presence: KeptPresence::Away
+        }]
+    );
+    let kept = store.read(|db| member::get(db, LENA)).expect("read");
+    assert_eq!(kept.map(|kept| kept.presence), Some(KeptPresence::Away));
 }
 
 #[test]
@@ -628,7 +633,7 @@ fn an_echo_of_a_message_of_the_members_for_a_chat_the_cache_let_go_keeps_nothing
         conversation_id: "random".into(),
         client_message_id: "key-1".into(),
         author_id: ME.into(),
-        seq: 1,
+        server_sequence_id: 1,
         created_ms: 5,
         ..Default::default()
     };
@@ -668,7 +673,7 @@ fn a_member_told_of_again_is_told_of_as_they_are_now() {
         &view,
         vec![envelope(1, told_of(Some(new_chief)))],
     );
-    let [Change::MemberUpdated(member)] = &changes[..] else {
+    let [Told::MemberUpdated(member)] = &changes[..] else {
         panic!("the member is told of: {changes:?}")
     };
     assert_eq!(member.title, "Chief of everything");
@@ -696,7 +701,7 @@ fn an_event_that_says_nothing_changes_nothing_and_the_stream_goes_on() {
                 Event::MessageUpdated(MessageUpdatedEvent { message: None }),
             ),
             EventEnvelope {
-                seq: 3,
+                server_sequence_id: 3,
                 event: None,
             },
         ],

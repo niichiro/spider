@@ -8,10 +8,10 @@ service Messages {
   // Repeating a call with the same `client_message_id` returns the message
   // the first call created.
   rpc SendMessage(SendMessageRequest) returns (Message);
-  // Up to `limit` top-level messages before `before_seq`, oldest first; an
-  // empty `before_seq` starts from the newest.
+  // Up to `limit` top-level messages before `before_server_sequence_id`, oldest first; an
+  // empty `before_server_sequence_id` starts from the newest.
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
-  // Up to `limit` replies before `before_seq`, oldest first, with the root.
+  // Up to `limit` replies before `before_server_sequence_id`, oldest first, with the root.
   rpc ListReplies(ListRepliesRequest) returns (ListRepliesResponse);
   rpc EditMessage(EditMessageRequest) returns (Message);
   rpc DeleteMessage(DeleteMessageRequest) returns (DeleteMessageResponse);
@@ -30,7 +30,7 @@ message SendMessageRequest {
 
 message ListMessagesRequest {
   string conversation_id = 1;
-  uint64 before_seq = 2;
+  uint64 before_server_sequence_id = 2;
   uint32 limit = 3;
 }
 
@@ -42,7 +42,7 @@ message ListMessagesResponse {
 
 message ListRepliesRequest {
   string root_id = 1;
-  uint64 before_seq = 2;
+  uint64 before_server_sequence_id = 2;
   uint32 limit = 3;
 }
 

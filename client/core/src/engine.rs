@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::{path::PathBuf, time::Duration};
 
@@ -11,31 +12,90 @@ use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 use crate::cache::{Cache, Store};
-use crate::core::{Core, Tell, ToCore};
+use crate::core::{Core, PAGE, Tell, ToCore};
 use crate::error::Error;
-use crate::events::{Flow, Touched, apply};
+use crate::events::{Flow, Told, Touched, apply};
 use crate::link::{Backoff, ServerLink};
+use crate::mentions;
 use crate::model::{Conversation, Member, Message, Preference, SignInError, Workspace, moment};
-use crate::remote::{Access, Api, FetchedPage, Remote, Tokens};
+use crate::presenter::{sign_in_error, typing_line, workspace};
+use crate::remote::{Access, Api, Failure, FetchedPage, Reason, Remote, Tokens};
+use crate::screen::Screen;
 use crate::session::{self, Session};
 use crate::view::{ChatOrThread, Shown, TypingDue, TypingToTell, View};
 use crate::wire;
-use crate::{Change, Chat, Command, Failure, Page, Password, Reason, Thread};
+use crate::{Change, Command, Password};
 
 const REFRESH_AHEAD: SignedDuration = SignedDuration::from_secs(60);
 /// The least time between two renewals too: a token that lives no longer than [`REFRESH_AHEAD`] would otherwise be renewed in a loop.
 const REFRESH_RETRY: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     /// The server, as an `http://` address.
     pub server: String,
     pub data_dir: PathBuf,
+    /// The color a mention is shown in, `0xRRGGBB`.
+    pub mention_color: u32,
 }
 
+/// The account of a member that is in: its session and its cache.
 struct SignedIn<C: Cache> {
     session: Session,
     cache: C,
+}
+
+/// The account as the engine holds it.
+enum Account<C: Cache> {
+    /// Nobody is in.
+    Out,
+    In(SignedIn<C>),
+    /// The member signed out, and the UI is out already. What is still with the server is waited for and kept in
+    /// the cache; then the server is told of the sign-out — if it listened when the member left.
+    Leaving {
+        signed: SignedIn<C>,
+        server_listens: bool,
+    },
+}
+
+impl<C: Cache> Account<C> {
+    fn is_out(&self) -> bool {
+        matches!(self, Self::Out)
+    }
+
+    fn is_leaving(&self) -> bool {
+        matches!(self, Self::Leaving { .. })
+    }
+
+    /// Of whoever's account the engine holds, leaving included: the cache and the session are there.
+    fn held(&self) -> Option<&SignedIn<C>> {
+        match self {
+            Self::Out => None,
+            Self::In(signed) | Self::Leaving { signed, .. } => Some(signed),
+        }
+    }
+
+    fn held_mut(&mut self) -> Option<&mut SignedIn<C>> {
+        match self {
+            Self::Out => None,
+            Self::In(signed) | Self::Leaving { signed, .. } => Some(signed),
+        }
+    }
+
+    /// Of a member that is in and not on their way out.
+    fn signed(&self) -> Option<&SignedIn<C>> {
+        match self {
+            Self::In(signed) => Some(signed),
+            Self::Out | Self::Leaving { .. } => None,
+        }
+    }
+
+    fn signed_mut(&mut self) -> Option<&mut SignedIn<C>> {
+        match self {
+            Self::In(signed) => Some(signed),
+            Self::Out | Self::Leaving { .. } => None,
+        }
+    }
 }
 
 /// A call to the server, made apart from the engine: the engine goes on, and hears of the answer in
@@ -59,7 +119,7 @@ enum Request {
     /// A page before the oldest one the cache holds.
     OlderChat {
         conversation_id: String,
-        before_seq: u64,
+        before_server_sequence_id: u64,
     },
     /// The last page of the replies: it takes the place of what is shown.
     Replies {
@@ -67,7 +127,7 @@ enum Request {
     },
     OlderReplies {
         root_id: String,
-        before_seq: u64,
+        before_server_sequence_id: u64,
     },
     SetReaction {
         message_id: String,
@@ -88,7 +148,7 @@ enum Request {
     },
     MarkRead {
         place: ChatOrThread,
-        up_to_seq: u64,
+        up_to_server_sequence_id: u64,
     },
 }
 
@@ -104,12 +164,22 @@ enum Outcome {
 }
 
 struct Answer {
-    /// The session the call was made in: it is heard only if it is still the one there is.
-    session: u64,
     /// Made once more after the session was renewed: a second refusal is final.
     again: bool,
     request: Request,
     result: Result<Outcome, Failure>,
+}
+
+/// What is asked of the server and not answered yet. What would be asked for again is the same call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Asked {
+    /// A message is with the server: the next one waits for it, in the order they came.
+    Message,
+    OlderChat,
+    OlderReplies,
+    /// The chat is loaded anew: what the stream brings waits meanwhile ([`Engine::stream_may_come`]).
+    Chat(String),
+    Replies(String),
 }
 
 impl Request {
@@ -121,8 +191,20 @@ impl Request {
         )
     }
 
+    /// What this call holds until it is answered.
+    fn asked(&self) -> Option<Asked> {
+        Some(match self {
+            Request::Send(_) => Asked::Message,
+            Request::Chat { conversation_id } => Asked::Chat(conversation_id.clone()),
+            Request::OlderChat { .. } => Asked::OlderChat,
+            Request::Replies { root_id } => Asked::Replies(root_id.clone()),
+            Request::OlderReplies { .. } => Asked::OlderReplies,
+            _ => return None,
+        })
+    }
+
     async fn ask<R: Remote>(&self, remote: &R, token: &str) -> Result<Outcome, Failure> {
-        let page = crate::PAGE as u32;
+        let page = PAGE as u32;
         Ok(match self {
             Request::Workspaces => Outcome::Workspaces(remote.workspaces().await?),
             Request::SignIn {
@@ -147,10 +229,10 @@ impl Request {
             }
             Request::OlderChat {
                 conversation_id,
-                before_seq,
+                before_server_sequence_id,
             } => Outcome::Page(
                 remote
-                    .chat(token, conversation_id, *before_seq, page)
+                    .chat(token, conversation_id, *before_server_sequence_id, page)
                     .await?,
             ),
             Request::Replies { root_id } => {
@@ -158,8 +240,12 @@ impl Request {
             }
             Request::OlderReplies {
                 root_id,
-                before_seq,
-            } => Outcome::Page(remote.replies(token, root_id, *before_seq, page).await?),
+                before_server_sequence_id,
+            } => Outcome::Page(
+                remote
+                    .replies(token, root_id, *before_server_sequence_id, page)
+                    .await?,
+            ),
             Request::SetReaction {
                 message_id,
                 emoji,
@@ -193,13 +279,16 @@ impl Request {
             Request::OpenDirect { partner_id } => {
                 Outcome::Conversation(remote.open_direct(token, partner_id).await?)
             }
-            Request::MarkRead { place, up_to_seq } => {
+            Request::MarkRead {
+                place,
+                up_to_server_sequence_id,
+            } => {
                 remote
                     .mark_read(
                         token,
                         &place.conversation_id,
                         place.thread_root_id.as_deref(),
-                        *up_to_seq,
+                        *up_to_server_sequence_id,
                     )
                     .await?;
                 Outcome::Done
@@ -211,9 +300,11 @@ impl Request {
 struct Engine<R: Remote, C: Cache> {
     options: Options,
     remote: Arc<R>,
-    signed_in: Option<SignedIn<C>>,
+    account: Account<C>,
     workspaces: Vec<Workspace>,
     view: View,
+    /// What the UI is shown, as rows.
+    screen: Screen,
     link: ServerLink,
     /// When to send what waits again.
     retry_at: Option<Instant>,
@@ -221,34 +312,18 @@ struct Engine<R: Remote, C: Cache> {
     token_refresh_at: Option<Instant>,
     /// The calls on their way; each comes back in [`Engine::on_answer`].
     requests: JoinSet<Answer>,
-    /// Grows whenever the member signs in or out: what was asked in another session than the one there is is not heard.
-    generation: u64,
-    /// How many times the UI moved elsewhere: a direct chat asked for is not opened over a later move.
-    moves: u64,
+    /// What the calls on their way hold: asked for again, it would be the same call.
+    asked: HashSet<Asked>,
     /// Commands that came while the session was being opened or closed: done once it is there, in the order they came.
     waiting_for_the_session: Vec<Command>,
-    on_its_way: OnItsWay,
+    with_server: WithServer,
 }
 
 /// What is with the server and what waits on it. All of it belongs to the session, and is let go of when the session changes.
 #[derive(Default)]
-struct OnItsWay {
-    /// A message is with the server: the next one waits for it, in the order they came.
-    message: bool,
-    older_chat: bool,
-    older_replies: bool,
-    /// The chat loaded anew: what the stream brings waits meanwhile ([`Engine::stream_may_come`]).
-    chat_loading: Option<String>,
-    /// The UI moved to a chat or a thread that is still on its way: who types there is told of as it is
-    /// shown, for the showing wipes what was told of before ([`Engine::log_came`], [`Engine::replies_came`]).
-    typing_after_showing: bool,
-    replies_loading: Option<String>,
+struct WithServer {
     /// The sign-in is with the server: commands that come meanwhile wait for it.
     signing_in: bool,
-    /// The sign-out is with the server: what is asked of meanwhile waits until the member is out.
-    signing_out: bool,
-    /// The move the UI was on when a direct chat was asked for.
-    direct: Option<u64>,
     /// One tell of typing is with the server at a time, in the order they came; the rest wait.
     typing: Option<(ChatOrThread, bool)>,
     typing_waiting: Vec<(ChatOrThread, bool)>,
@@ -266,22 +341,6 @@ struct Renewal {
     waiting: Vec<(Request, bool)>,
 }
 
-impl OnItsWay {
-    /// The load of this chat ended; of another one, still on its way, the stream keeps waiting.
-    fn chat_load_ended(&mut self, conversation_id: &str) {
-        if self.chat_loading.as_deref() == Some(conversation_id) {
-            self.chat_loading = None;
-        }
-    }
-
-    /// The load of this thread's replies ended; of another thread's, still on its way, the stream keeps waiting.
-    fn replies_load_ended(&mut self, root_id: &str) {
-        if self.replies_loading.as_deref() == Some(root_id) {
-            self.replies_loading = None;
-        }
-    }
-}
-
 /// The engine as this application has it: the server over gRPC, the cache in SQLite.
 impl Engine<Api, Store> {
     fn new(options: Options) -> Result<Self, Error> {
@@ -290,46 +349,47 @@ impl Engine<Api, Store> {
         // A session kept for another server opens nothing on this one.
         let saved =
             session::load(&options.data_dir)?.filter(|saved| saved.server == options.server);
-        let signed_in = match saved {
-            Some(session) => Some(SignedIn {
+        let account = match saved {
+            Some(session) => Account::In(SignedIn {
                 cache: open_cache(&options.data_dir, &session)?,
                 session,
             }),
-            None => None,
+            None => Account::Out,
         };
+        let screen = Screen::new(options.mention_color);
         Ok(Self {
             remote: Arc::new(remote),
-            signed_in,
+            account,
             workspaces: Vec::new(),
             view: View::default(),
+            screen,
             link: ServerLink::default(),
             retry_at: None,
             retry_after: Backoff::default(),
             token_refresh_at: None,
             requests: JoinSet::new(),
-            generation: 0,
-            moves: 0,
+            asked: HashSet::new(),
             waiting_for_the_session: Vec::new(),
-            on_its_way: OnItsWay::default(),
+            with_server: WithServer::default(),
             options,
         })
     }
 }
 
-pub(super) enum FromStream {
+enum FromStream {
     Opened,
     Event(Box<v1::EventEnvelope>),
     /// The stream ended: with what went wrong, when anything did.
     Ended(Option<Failure>),
 }
 
-pub(super) async fn pump<R: Remote>(
+async fn pump<R: Remote>(
     remote: Arc<R>,
     token: String,
-    after_seq: u64,
+    after_server_sequence_id: u64,
     to_core: UnboundedSender<FromStream>,
 ) {
-    let events = match remote.event_stream(&token, after_seq).await {
+    let events = match remote.event_stream(&token, after_server_sequence_id).await {
         Ok(events) => events,
         Err(failure) => {
             let _ = to_core.send(FromStream::Ended(Some(failure)));
@@ -360,14 +420,12 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        match self.signed_in.is_some() {
-            true => self.on_signed_in(None, events, emit),
-            false => {
-                emit(Change::SignedOut);
-                self.look_for_server(emit);
-                Ok(())
-            }
+        if self.account.is_out() {
+            emit(Change::SignedOut);
+            self.look_for_server(emit);
+            return Ok(());
         }
+        self.on_signed_in(None, events, emit)
     }
 
     /// From where the cache stands: a snapshot when it never got an event, the last one it got otherwise.
@@ -379,13 +437,19 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(token) = self.token() else {
             return Ok(());
         };
-        let after_seq = self.cache().account()?.stream_seq;
+        let after_server_sequence_id = self.cache().account()?.server_sequence_id;
         let (sent, received) = mpsc::unbounded_channel();
         // What the stream before would have brought is not waited for.
-        let task = tokio::spawn(pump(self.remote.clone(), token, after_seq, sent)).abort_handle();
+        let task = tokio::spawn(pump(
+            self.remote.clone(),
+            token,
+            after_server_sequence_id,
+            sent,
+        ))
+        .abort_handle();
         self.link.opening_stream(task, emit);
         *events = received;
-        tracing::debug!(from = after_seq, "the stream is opened");
+        tracing::debug!(from = after_server_sequence_id, "the stream is opened");
         Ok(())
     }
 
@@ -446,9 +510,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     ) -> Result<(), Error> {
         let now = Instant::now();
         if self.link.due(now) {
-            match self.signed_in.is_some() {
-                true => self.connect(events, emit)?,
-                false => self.look_for_server(emit),
+            if self.account.is_out() {
+                self.look_for_server(emit);
+            } else {
+                self.connect(events, emit)?;
             }
         }
         if self.token_refresh_at.is_some_and(|at| at <= now) {
@@ -462,6 +527,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         // Typing indicators go out on their own.
         if self.view.drop_expired_typing(now) {
             self.show_typing(emit);
+        }
+        // Time labels of what is shown stand differently on the minute.
+        if self.screen.relabel_at().is_some_and(|at| at <= now) {
+            self.screen.relabel(emit);
         }
         self.tell_typing_due(now);
         for place in self.view.marks_due(now) {
@@ -478,6 +547,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             self.view.next_mark(),
             self.view.next_typing_out(),
             self.view.next_keystroke_check(),
+            self.screen.relabel_at(),
         ]
         .into_iter()
         .flatten()
@@ -491,35 +561,31 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn cache(&self) -> &C {
-        &self
-            .signed_in
-            .as_ref()
-            .expect("a session opens a cache")
-            .cache
+        &self.account.held().expect("a session opens a cache").cache
     }
 
     fn cache_mut(&mut self) -> &mut C {
         &mut self
-            .signed_in
-            .as_mut()
+            .account
+            .held_mut()
             .expect("a session opens a cache")
             .cache
     }
 
     fn user(&self) -> Option<String> {
-        self.signed_in
-            .as_ref()
+        self.account
+            .held()
             .map(|signed| signed.session.user_id.clone())
     }
 
     fn token(&self) -> Option<String> {
-        self.signed_in
-            .as_ref()
+        self.account
+            .held()
             .map(|signed| signed.session.access_token.clone())
     }
 
     fn sign_in(&mut self, workspace_id: String, email: String, password: Password) {
-        self.on_its_way.signing_in = true;
+        self.with_server.signing_in = true;
         self.call(
             Request::SignIn {
                 workspace_id,
@@ -575,8 +641,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             tracing::error!(%error, "the session could not be kept");
         }
         let cache = open_cache(&self.options.data_dir, &session)?;
+        self.account = Account::In(SignedIn { session, cache });
         self.session_changed();
-        self.signed_in = Some(SignedIn { session, cache });
         self.on_signed_in(Some((access.me, access.workspace.name)), events, emit)?;
         // What came too early is done now, as the member is in.
         for command in std::mem::take(&mut self.waiting_for_the_session) {
@@ -586,7 +652,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     /// The session is open: the UI is put into the workspace as the cache holds it, and the stream opens.
-    pub(super) fn on_signed_in(
+    fn on_signed_in(
         &mut self,
         signed_in_as: Option<(Member, String)>,
         events: &mut UnboundedReceiver<FromStream>,
@@ -620,39 +686,79 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 cache.conversations()?,
             ))
         })?;
-        emit(Change::SignedIn { me, workspace });
-        emit(Change::MemberList(members));
-        emit(Change::ConversationList(chats));
+        self.screen.signed_out();
+        emit(self.screen.signed_in(me, &workspace));
+        self.screen.members_listed(&members, emit);
+        self.screen.conversations_listed(chats, emit);
         if let Some(conversation_id) = open {
             self.view.open = Some(Shown {
-                conversation_id,
+                conversation_id: conversation_id.clone(),
                 thread_root_id: None,
             });
-            self.show_chat(emit)?;
+            self.show_chat_of(&conversation_id, emit)?;
         }
         self.plan_token_refresh();
         self.connect(events, emit)
     }
 
+    /// The member is out at once. What is still with the server is waited for and kept in the cache; the server
+    /// is told last, while its token lives for what was asked before.
     fn sign_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
-        if self.on_its_way.signing_out {
+        if self.account.is_leaving() {
             return Ok(());
         }
-        // The server is told first while it listens: the member is signed out as soon as it heard, or could not.
-        if self.link.in_step() && self.token().is_some() {
-            self.on_its_way.signing_out = true;
+        let Account::In(signed) = std::mem::replace(&mut self.account, Account::Out) else {
+            // Nobody is in: said all the same, and the server is looked for again.
+            emit(Change::SignedOut);
+            self.look_for_server(emit);
+            return Ok(());
+        };
+        let server_listens = self.link.in_step();
+        // The stream and the timers are of the session: they end here.
+        self.link.close_stream();
+        self.retry_at = None;
+        self.token_refresh_at = None;
+        // Nothing that waited for a renewed token is made: the token ends with the session.
+        self.with_server.renewal = None;
+        self.with_server.typing_waiting.clear();
+        self.view = View::default();
+        self.screen.signed_out();
+        self.forget_the_session_on_the_disk();
+        emit(Change::SignedOut);
+        self.account = Account::Leaving {
+            signed,
+            server_listens,
+        };
+        self.tell_the_server_of_the_sign_out(emit)
+    }
+
+    /// The file of the session is for the next start: without it the next start asks for a sign-in.
+    fn forget_the_session_on_the_disk(&self) {
+        if let Err(error) = session::clear(&self.options.data_dir) {
+            tracing::error!(%error, "the data folder still knows the session");
+        }
+    }
+
+    /// Once nothing is with the server any more, the member that is leaving is let go of: the server is told,
+    /// if it listened when they left, or could not have been.
+    fn tell_the_server_of_the_sign_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        let Account::Leaving { server_listens, .. } = self.account else {
+            return Ok(());
+        };
+        if !self.requests.is_empty() {
+            return Ok(());
+        }
+        if server_listens {
             self.call(Request::SignOut, false);
             return Ok(());
         }
         self.signed_out(emit)
     }
 
+    /// The member is out for good: what came while they were leaving is done now.
     fn signed_out(&mut self, emit: Tell<'_>) -> Result<(), Error> {
-        // What came while the member was leaving is done once they left.
         let waiting = std::mem::take(&mut self.waiting_for_the_session);
         self.on_signed_out();
-        self.view = View::default();
-        emit(Change::SignedOut);
         self.look_for_server(emit);
         for command in waiting {
             self.on_command(command, emit)?;
@@ -660,54 +766,57 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
+    /// The session is let go of: nothing asked under it is heard, and the cache is closed. Its file stays:
+    /// what was not sent yet waits in it for the next time this account is in.
     fn on_signed_out(&mut self) {
         self.link.stream_stopped();
         self.retry_at = None;
         self.token_refresh_at = None;
         self.session_changed();
         self.waiting_for_the_session.clear();
-        let Some(signed) = self.signed_in.take() else {
-            return;
-        };
-        // The cache is closed before its file is taken away: Windows holds
-        // on to a file that is open.
-        let SignedIn { session, cache } = signed;
-        drop(cache);
-        // What the folder keeps by mistake is mended by the next sign-in.
-        if let Err(error) = session::clear(&self.options.data_dir)
-            .and_then(|()| session.remove_cache(&self.options.data_dir))
-        {
-            tracing::error!(%error, "the data folder still knows the session");
-        }
+        self.account = Account::Out;
     }
 
     /// Nothing asked under the session there was is heard, and nothing waits on the server any more.
     fn session_changed(&mut self) {
-        self.generation += 1;
-        self.on_its_way = OnItsWay::default();
+        // The calls on their way go with the set that holds them: an answer that is late comes to nobody.
+        self.requests = JoinSet::new();
+        self.asked.clear();
+        self.with_server = WithServer::default();
     }
 
-    pub(super) fn session_expired(&mut self, emit: Tell<'_>) {
+    fn session_expired(&mut self, emit: Tell<'_>) {
         tracing::info!("the session is over: the server would not keep it alive");
+        self.forget_the_session_on_the_disk();
         self.on_signed_out();
         self.view = View::default();
+        self.screen.signed_out();
         emit(Change::SignedOut);
-        emit(Change::SignInFailed(SignInError::SessionExpired));
-        emit(Change::Workspaces(self.workspaces.clone()));
+        let reason = SignInError::SessionExpired;
+        emit(Change::SignInFailed {
+            reason: reason.clone(),
+            text: sign_in_error(&reason),
+        });
+        self.tell_workspaces(emit);
+    }
+
+    fn tell_workspaces(&self, emit: Tell<'_>) {
+        let rows = self.workspaces.iter().map(workspace).collect();
+        emit(Change::Workspaces(rows));
     }
 
     /// One renewal at a time: what needs it is noted on the one on its way, or starts one.
     fn renew(&mut self, note: impl FnOnce(&mut Renewal)) {
-        if self.on_its_way.renewal.is_none() {
-            self.on_its_way.renewal = Some(Renewal::default());
+        if self.with_server.renewal.is_none() {
+            self.with_server.renewal = Some(Renewal::default());
             let refresh_token = self
-                .signed_in
-                .as_ref()
+                .account
+                .held()
                 .map(|signed| signed.session.refresh_token.clone())
                 .unwrap_or_default();
             self.call(Request::Refresh { refresh_token }, false);
         }
-        if let Some(renewal) = self.on_its_way.renewal.as_mut() {
+        if let Some(renewal) = self.with_server.renewal.as_mut() {
             note(renewal);
         }
     }
@@ -718,7 +827,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        let Some(renewal) = self.on_its_way.renewal.take() else {
+        let Some(renewal) = self.with_server.renewal.take() else {
             return Ok(());
         };
         let failure = match result {
@@ -758,7 +867,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn tokens_renewed(&mut self, tokens: Tokens) {
-        let Some(signed) = self.signed_in.as_mut() else {
+        let Some(signed) = self.account.signed_mut() else {
             return;
         };
         signed.session.access_token = tokens.access_token;
@@ -773,23 +882,36 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     /// Starts a call apart from the engine; its answer comes back in [`Engine::on_answer`]. Nothing here waits for the server.
     fn call(&mut self, request: Request, again: bool) {
+        // Nothing goes to the server once the member is leaving, but the word of it.
+        if self.account.is_leaving() && !matches!(request, Request::SignOut) {
+            return;
+        }
+        // Held from now on, while the call may wait for a token: asked for again, it would be the same call.
+        if let Some(asked) = request.asked() {
+            self.asked.insert(asked);
+        }
         // The token is being renewed: the call goes with the new one.
-        if request.signed() && self.on_its_way.renewal.is_some() {
+        if request.signed() && self.with_server.renewal.is_some() {
             self.renew(|renewal| renewal.waiting.push((request, again)));
             return;
         }
         let remote = self.remote.clone();
         let token = self.token().unwrap_or_default();
-        let session = self.generation;
         self.requests.spawn(async move {
             let result = request.ask(&*remote, &token).await;
             Answer {
-                session,
                 again,
                 request,
                 result,
             }
         });
+    }
+
+    /// The call is answered, or refused for good: what it held can be asked for again.
+    fn settled(&mut self, request: &Request) {
+        if let Some(asked) = request.asked() {
+            self.asked.remove(&asked);
+        }
     }
 
     fn on_answer(
@@ -803,29 +925,31 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             tracing::debug!("a call to the server ended without an answer");
             return Ok(());
         };
-        // Asked in a session there is no more: the member signed in or out meanwhile.
-        if answer.session != self.generation {
-            return Ok(());
-        }
+        let Answer {
+            again,
+            request,
+            result,
+        } = answer;
         // The server refused the token: the session is renewed and the call made once more.
         let refused = matches!(
-            &answer.result,
+            &result,
             Err(failure)
-                if !answer.again
-                    && answer.request.signed()
+                if !again
+                    && request.signed()
                     && failure.reason() == Some(Reason::Unauthenticated)
         );
-        if refused {
-            self.renew(|renewal| renewal.waiting.push((answer.request, false)));
+        // The session of a member that is leaving is not renewed: it ends with them.
+        if refused && !self.account.is_leaving() {
+            self.renew(|renewal| renewal.waiting.push((request, false)));
             return Ok(());
         }
-        let Answer {
-            request, result, ..
-        } = answer;
-        match result {
+        let settled = match result {
             Ok(outcome) => self.answered(request, outcome, events, emit),
             Err(failure) => self.refused(request, &failure, events, emit),
-        }
+        };
+        // What was with the server may have been the last of it.
+        self.tell_the_server_of_the_sign_out(emit)?;
+        settled
     }
 
     /// What a call brought is put where it belongs.
@@ -836,10 +960,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
+        self.settled(&request);
         match (request, outcome) {
             (Request::Workspaces, Outcome::Workspaces(workspaces)) => {
                 self.workspaces = workspaces;
-                emit(Change::Workspaces(self.workspaces.clone()));
+                self.tell_workspaces(emit);
                 self.link.signed_in(emit);
             }
             (Request::SignIn { .. }, Outcome::SignedIn(access)) => {
@@ -850,7 +975,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             }
             (Request::SignOut, Outcome::Done) => return self.signed_out(emit),
             (Request::Send(message), Outcome::Sent(row)) => {
-                self.on_its_way.message = false;
                 self.retry_after.reset();
                 self.accepted_by_server(row, &message.id, message.is_reply(), emit)?;
                 self.send_pending()?;
@@ -896,6 +1020,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
+        self.settled(&request);
         match request {
             Request::Workspaces => {
                 tracing::debug!(%failure, "the server is not reached");
@@ -906,13 +1031,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 email,
                 ..
             } => {
-                self.on_its_way.signing_in = false;
+                self.with_server.signing_in = false;
                 self.waiting_for_the_session.clear();
-                emit(Change::SignInFailed(self.sign_in_error(
-                    failure,
-                    &workspace_id,
-                    &email,
-                )));
+                let reason = self.sign_in_error(failure, &workspace_id, &email);
+                let text = sign_in_error(&reason);
+                emit(Change::SignInFailed { reason, text });
                 // The server went while the member sat at the sign-in: it is
                 // looked for again, as when it was not there at the start.
                 if failure.server_not_reached() {
@@ -928,20 +1051,16 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 return self.message_refused(*message, failure, emit);
             }
             Request::Chat { conversation_id } => {
-                self.on_its_way.chat_load_ended(&conversation_id);
                 // Asked for again when the stream is back.
                 tracing::debug!(%failure, chat = %conversation_id, "the log was not brought");
             }
             Request::OlderChat { .. } => {
-                self.on_its_way.older_chat = false;
                 tracing::debug!(%failure, "no older messages were brought");
             }
-            Request::Replies { root_id } => {
-                self.on_its_way.replies_load_ended(&root_id);
+            Request::Replies { .. } => {
                 tracing::debug!(%failure, "the replies were not brought");
             }
             Request::OlderReplies { .. } => {
-                self.on_its_way.older_replies = false;
                 tracing::debug!(%failure, "no older replies were brought");
             }
             Request::SetReaction { .. } => {
@@ -959,7 +1078,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 tracing::debug!(%failure, "the preference was not set");
             }
             Request::OpenDirect { .. } => {
-                self.on_its_way.direct = None;
+                self.view.direct_refused();
                 tracing::debug!(%failure, "the direct chat was not opened");
             }
             Request::MarkRead { .. } => {
@@ -970,7 +1089,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     fn plan_token_refresh(&mut self) {
-        self.token_refresh_at = self.signed_in.as_ref().and_then(|signed| {
+        self.token_refresh_at = self.account.signed().and_then(|signed| {
             // A token that lives no longer than the head start would be due at once, and at once again:
             // it is left to die, and the first call that finds it dead trades the session in.
             let wait = signed.session.refresh_in(Timestamp::now(), REFRESH_AHEAD);
@@ -983,13 +1102,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     fn on_command(&mut self, command: Command, emit: Tell<'_>) -> Result<(), Error> {
         // While the session is being opened or closed, a command waits for it and is not lost.
-        let changing = self.on_its_way.signing_in || self.on_its_way.signing_out;
+        let changing = self.with_server.signing_in || self.account.is_leaving();
         if changing && !matches!(command, Command::SignOut) {
             self.waiting_for_the_session.push(command);
             return Ok(());
         }
         // Nothing of the workspace is asked of a client that is signed out.
-        if self.signed_in.is_none() && !matches!(command, Command::SignIn { .. }) {
+        if self.account.is_out() && !matches!(command, Command::SignIn { .. }) {
             return Ok(());
         }
         match command {
@@ -999,18 +1118,9 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 password,
             } => self.sign_in(workspace_id, email, password),
             Command::SignOut => self.sign_out(emit)?,
-            Command::OpenConversation { id } => {
-                self.moves += 1;
-                self.open_conversation(&id, emit)?;
-            }
-            Command::ShowThread { root_id } => {
-                self.moves += 1;
-                self.show_thread(&root_id, emit)?;
-            }
-            Command::HideThread => {
-                self.moves += 1;
-                self.hide_thread(emit)?;
-            }
+            Command::OpenConversation { id } => self.open_conversation(&id, emit)?,
+            Command::ShowThread { root_id } => self.show_thread(&root_id, emit)?,
+            Command::HideThread => self.hide_thread(emit)?,
             Command::LoadOlder => self.load_older()?,
             Command::LoadOlderReplies => self.load_older_replies()?,
             Command::Send {
@@ -1022,18 +1132,11 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             }
             Command::Retry { message_id } => self.retry(&message_id, emit)?,
             Command::Discard { message_id } => self.discard(&message_id, emit)?,
-            Command::SetReaction {
-                message_id,
-                emoji,
-                active,
-            } => self.react(message_id, emoji, active),
-            Command::SetPreference {
+            Command::ToggleReaction { message_id, emoji } => self.react(message_id, emoji),
+            Command::TogglePreference {
                 conversation_id,
                 preference,
-                value,
-            } => {
-                self.set_preference(conversation_id, preference, value)?;
-            }
+            } => self.toggle_preference(conversation_id, preference)?,
             Command::OpenDirect { partner_id } => self.open_direct(partner_id)?,
             Command::Reading {
                 thread_root_id,
@@ -1051,7 +1154,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    pub(super) fn open_conversation(&mut self, id: &str, emit: Tell<'_>) -> Result<(), Error> {
+    fn open_conversation(&mut self, id: &str, emit: Tell<'_>) -> Result<(), Error> {
         let same = self
             .view
             .open
@@ -1067,19 +1170,17 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if let Some(place) = stopped {
             self.tell_typing_now(place, false);
         }
+        self.screen.thread_closed(emit);
         self.cache_mut().set_open_conversation(Some(id))?;
         // Offline, or not yet in step, the chat is what the cache holds; the
         // server is asked for it once the stream is back. Asked for, it is
         // shown as it comes.
         let loaded = self.cache().chat_loaded(id)?;
         if self.link.in_step() && !loaded {
-            self.on_its_way.typing_after_showing = true;
             self.load_chat(id)?;
             return Ok(());
         }
-        self.show_chat(emit)?;
-        self.show_typing(emit);
-        Ok(())
+        self.show_chat_of(id, emit)
     }
 
     fn show_thread(&mut self, root: &str, emit: Tell<'_>) -> Result<(), Error> {
@@ -1105,31 +1206,29 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         let loaded = self.cache().replies_loaded(root)?;
         if self.link.in_step() && !loaded {
-            self.on_its_way.typing_after_showing = true;
             self.load_replies(root)?;
             return Ok(());
         }
-        self.show_cached_thread(emit)?;
-        self.show_typing(emit);
-        Ok(())
+        self.show_thread_of(root, emit)
     }
 
     fn hide_thread(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         if let Some(place) = self.view.thread_closed() {
             self.tell_typing_now(place, false);
         }
+        self.screen.thread_closed(emit);
         self.show_typing(emit);
         Ok(())
     }
 
-    pub(super) fn send(
+    fn send(
         &mut self,
         conversation_id: String,
         thread_root_id: Option<String>,
         text: String,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        let text = text.trim().to_owned();
+        let text = text.trim();
         let Some(me) = self.user().filter(|_| !text.is_empty()) else {
             return Ok(());
         };
@@ -1147,7 +1246,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             thread_root_id,
             &me,
             Timestamp::now(),
-            text,
+            mentions::tokenized(text, self.screen.members()),
         );
         self.cache_mut().keep_message(&pending)?;
         let touched = Touched {
@@ -1160,14 +1259,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     }
 
     /// One message is with the server at a time, the oldest first; its answer sends the next.
-    pub(super) fn send_pending(&mut self) -> Result<(), Error> {
-        if !self.link.in_step() || self.on_its_way.message {
+    fn send_pending(&mut self) -> Result<(), Error> {
+        if !self.link.in_step() || self.asked.contains(&Asked::Message) {
             return Ok(());
         }
         let Some(next) = self.cache().next_pending()? else {
             return Ok(());
         };
-        self.on_its_way.message = true;
         self.call(Request::Send(Box::new(next)), false);
         Ok(())
     }
@@ -1179,7 +1277,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         failure: &Failure,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.message = false;
         let key = message.id.clone();
         if failure.session_over() {
             return Ok(());
@@ -1260,20 +1357,22 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     /// One page is asked for at a time: asked for again, it would be the same page.
     fn load_older(&mut self) -> Result<(), Error> {
-        if !self.link.in_step() || self.on_its_way.older_chat {
+        if !self.link.in_step() || self.asked.contains(&Asked::OlderChat) {
             return Ok(());
         }
         let Some(open) = self.view.open.clone() else {
             return Ok(());
         };
-        let Some(before_seq) = self.cache().oldest_seq(&open.conversation_id, None)? else {
+        let Some(before_server_sequence_id) = self
+            .cache()
+            .oldest_server_sequence_id(&open.conversation_id, None)?
+        else {
             return Ok(());
         };
-        self.on_its_way.older_chat = true;
         self.call(
             Request::OlderChat {
                 conversation_id: open.conversation_id,
-                before_seq,
+                before_server_sequence_id,
             },
             false,
         );
@@ -1286,32 +1385,21 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.older_chat = false;
         self.cache_mut().in_transaction(|cache| {
             for row in &page.messages {
                 cache.keep_message(row)?;
             }
             cache.set_has_older(&conversation_id, page.has_older)
         })?;
-        // Told of where the chat is still the open one; elsewhere the page
+        // Told of where the chat is the open one; elsewhere the page
         // waits in the cache for when the chat is opened.
-        if self
-            .view
-            .open
-            .as_ref()
-            .is_some_and(|open| open.conversation_id == conversation_id)
-        {
-            emit(Change::ChatPrepended(Box::new(Page {
-                messages: page.messages,
-                has_older: page.has_older,
-            })));
-        }
+        self.show_page_of(&conversation_id, page.messages, page.has_older, emit);
         Ok(())
     }
 
     /// One page is asked for at a time: asked for again, it would be the same page.
     fn load_older_replies(&mut self) -> Result<(), Error> {
-        if !self.link.in_step() || self.on_its_way.older_replies {
+        if !self.link.in_step() || self.asked.contains(&Asked::OlderReplies) {
             return Ok(());
         }
         let Some(open) = self.view.open.clone() else {
@@ -1320,17 +1408,16 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(root) = open.thread_root_id else {
             return Ok(());
         };
-        let Some(before_seq) = self
+        let Some(before_server_sequence_id) = self
             .cache()
-            .oldest_seq(&open.conversation_id, Some(&root))?
+            .oldest_server_sequence_id(&open.conversation_id, Some(&root))?
         else {
             return Ok(());
         };
-        self.on_its_way.older_replies = true;
         self.call(
             Request::OlderReplies {
                 root_id: root,
-                before_seq,
+                before_server_sequence_id,
             },
             false,
         );
@@ -1343,34 +1430,30 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.older_replies = false;
         self.cache_mut().in_transaction(|cache| {
             for row in &page.messages {
                 cache.keep_message(row)?;
             }
             cache.set_has_older_replies(&root_id, page.has_older)
         })?;
-        let shown = self
-            .view
-            .open
-            .as_ref()
-            .and_then(|open| open.thread_root_id.as_deref())
-            == Some(root_id.as_str());
-        if shown {
-            emit(Change::ThreadPrepended(Box::new(Page {
-                messages: page.messages,
-                has_older: page.has_older,
-            })));
-        }
+        self.show_replies_page_of(&root_id, page.messages, page.has_older, emit);
         Ok(())
     }
 
     /// The UI hears of it from the stream, like of every reaction.
-    fn react(&mut self, message_id: String, emoji: String, active: bool) {
+    fn react(&mut self, message_id: String, emoji: String) {
         if !self.link.in_step() {
             tracing::debug!("offline: the reaction is not told of");
             return;
         }
+        // The member's reaction is put on a message that is shown, or taken off.
+        let Some(active) = self
+            .screen
+            .reaction_on(&message_id, &emoji)
+            .map(|mine| !mine)
+        else {
+            return;
+        };
         self.call(
             Request::SetReaction {
                 message_id,
@@ -1381,15 +1464,18 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         );
     }
 
-    fn set_preference(
+    /// The preference of a chat stands as the member knows the chat: it is turned over.
+    fn toggle_preference(
         &mut self,
         conversation_id: String,
         preference: Preference,
-        value: bool,
     ) -> Result<(), Error> {
         if !self.link.in_step() {
             return Ok(());
         }
+        let Some(value) = self.screen.toggled(&conversation_id, preference) else {
+            return Ok(());
+        };
         self.call(
             Request::SetPreference {
                 conversation_id,
@@ -1416,7 +1502,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         self.cache_mut().keep_conversation(&conversation)?;
         // The server tells of it in the stream as well; telling now is only sooner.
-        emit(Change::ConversationUpdated(conversation));
+        self.screen.conversation_updated(conversation, emit);
         Ok(())
     }
 
@@ -1424,7 +1510,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if !self.link.in_step() {
             return Ok(());
         }
-        self.on_its_way.direct = Some(self.moves);
+        self.view.wants_direct(partner_id.clone());
         self.call(Request::OpenDirect { partner_id }, false);
         Ok(())
     }
@@ -1440,9 +1526,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 told
             }
         };
-        emit(Change::ConversationUpdated(conversation));
-        // The member went elsewhere meanwhile: they stay where they went.
-        if self.on_its_way.direct.take() == Some(self.moves) {
+        let wants = self.view.direct_came(conversation.partner_id.as_deref());
+        self.screen.conversation_updated(conversation, emit);
+        // The member may have gone elsewhere meanwhile: then they stay where they went.
+        if wants {
             self.open_conversation(&id, emit)?;
         }
         Ok(())
@@ -1471,35 +1558,35 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     /// Notes what the others are to be told; of one place the latest is told.
     fn ask_typing(&mut self, place: ChatOrThread, typing: bool) {
         match self
-            .on_its_way
+            .with_server
             .typing_waiting
             .iter_mut()
             .find(|(at, _)| *at == place)
         {
             Some(waiting) => waiting.1 = typing,
-            None => self.on_its_way.typing_waiting.push((place, typing)),
+            None => self.with_server.typing_waiting.push((place, typing)),
         }
     }
 
     /// Starts the next tell when none is with the server; where the server does not listen, nothing is told.
     fn typing_next(&mut self) {
-        if self.on_its_way.typing.is_some() {
+        if self.with_server.typing.is_some() {
             return;
         }
         if !self.link.in_step() {
             // The others could not be told: the next beat tells them, or the stream coming back.
-            for (place, typing) in self.on_its_way.typing_waiting.drain(..) {
+            for (place, typing) in self.with_server.typing_waiting.drain(..) {
                 if typing {
                     self.view.typing_not_told_at(&place);
                 }
             }
             return;
         }
-        let Some((place, typing)) = self.on_its_way.typing_waiting.first().cloned() else {
+        let Some((place, typing)) = self.with_server.typing_waiting.first().cloned() else {
             return;
         };
-        self.on_its_way.typing_waiting.remove(0);
-        self.on_its_way.typing = Some((place.clone(), typing));
+        self.with_server.typing_waiting.remove(0);
+        self.with_server.typing = Some((place.clone(), typing));
         self.call(Request::SetTyping { place, typing }, false);
     }
 
@@ -1512,7 +1599,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     /// The beat of typing: what waited goes, then what the view says is due.
     fn tell_typing_due(&mut self, now: Instant) {
         self.typing_next();
-        if self.on_its_way.typing.is_some() {
+        if self.with_server.typing.is_some() {
             return;
         }
         let Some(typing) = self.view.typing_due(now) else {
@@ -1528,7 +1615,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
     /// The server answered the last tell: the next one goes.
     fn typing_answered(&mut self) {
-        self.on_its_way.typing = None;
+        self.with_server.typing = None;
         self.typing_next();
     }
 
@@ -1536,36 +1623,40 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         if !self.link.in_step() {
             return Ok(());
         }
-        let Ok(Some(up_to_seq)) = self
+        let Ok(Some(up_to_server_sequence_id)) = self
             .cache()
-            .newest_seq(&place.conversation_id, place.thread_root_id.as_deref())
+            .newest_server_sequence_id(&place.conversation_id, place.thread_root_id.as_deref())
         else {
             return Ok(());
         };
         self.call(
             Request::MarkRead {
                 place: place.clone(),
-                up_to_seq,
+                up_to_server_sequence_id,
             },
             false,
         );
         Ok(())
     }
 
-    pub(super) fn show_chat(&mut self, emit: Tell<'_>) -> Result<(), Error> {
-        let Some(open) = self.view.open.clone() else {
+    /// The open chat as the cache holds it.
+    fn show_chat(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        let Some(conversation_id) = self
+            .view
+            .open
+            .as_ref()
+            .map(|open| open.conversation_id.clone())
+        else {
             return Ok(());
         };
-        let (messages, has_older) = self.cache().chat(&open.conversation_id)?;
-        emit(Change::ChatOpened(Box::new(Chat {
-            conversation_id: open.conversation_id,
-            messages,
-            has_older,
-        })));
+        let (messages, has_older) = self.cache().chat(&conversation_id)?;
+        self.screen
+            .chat_opened(&conversation_id, messages, has_older, emit);
         Ok(())
     }
 
-    pub(super) fn show_cached_thread(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+    /// The thread beside the open chat as the cache holds it.
+    fn show_cached_thread(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         let Some(root) = self
             .view
             .open
@@ -1577,26 +1668,83 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let Some(root_row) = self.cache().message(&root)? else {
             return Ok(());
         };
-        let thread = self
-            .cache()
-            .replies(&root)?
-            .map(|(replies, has_older)| Thread {
-                root: root_row,
-                replies,
-                has_older,
-            });
-        if let Some(thread) = thread {
-            emit(Change::ThreadOpened(Box::new(thread)));
+        if let Some((replies, has_older)) = self.cache().replies(&root)? {
+            self.screen
+                .thread_opened(root_row, replies, has_older, emit);
         }
         Ok(())
     }
 
-    pub(super) fn load_chat(&mut self, conversation_id: &str) -> Result<(), Error> {
-        // Already asked for: the answer shows it.
-        if self.on_its_way.chat_loading.as_deref() == Some(conversation_id) {
+    /// The open chat, when it is this one: shown as it stands, then whoever types there —
+    /// the showing of a chat wipes what was told of the typing before.
+    fn show_chat_of(&mut self, conversation_id: &str, emit: Tell<'_>) -> Result<(), Error> {
+        if !self.shows_chat(conversation_id) {
             return Ok(());
         }
-        self.on_its_way.chat_loading = Some(conversation_id.to_owned());
+        self.show_chat(emit)?;
+        self.show_typing(emit);
+        Ok(())
+    }
+
+    /// The open thread, when it is this one: shown as it stands, then whoever types there.
+    fn show_thread_of(&mut self, root: &str, emit: Tell<'_>) -> Result<(), Error> {
+        if !self.shows_thread(root) {
+            return Ok(());
+        }
+        self.show_cached_thread(emit)?;
+        self.show_typing(emit);
+        Ok(())
+    }
+
+    /// A page older than what is shown, put on top of it — where it is the open chat.
+    fn show_page_of(
+        &mut self,
+        conversation_id: &str,
+        older: Vec<Message>,
+        has_older: bool,
+        emit: Tell<'_>,
+    ) {
+        if self.shows_chat(conversation_id) {
+            self.screen.chat_prepended(older, has_older, emit);
+        }
+    }
+
+    /// The same for the replies of the open thread.
+    fn show_replies_page_of(
+        &mut self,
+        root: &str,
+        older: Vec<Message>,
+        has_older: bool,
+        emit: Tell<'_>,
+    ) {
+        if self.shows_thread(root) {
+            self.screen.thread_prepended(older, has_older, emit);
+        }
+    }
+
+    fn shows_chat(&self, conversation_id: &str) -> bool {
+        self.view
+            .open
+            .as_ref()
+            .is_some_and(|open| open.conversation_id == conversation_id)
+    }
+
+    fn shows_thread(&self, root: &str) -> bool {
+        self.view
+            .open
+            .as_ref()
+            .and_then(|open| open.thread_root_id.as_deref())
+            == Some(root)
+    }
+
+    fn load_chat(&mut self, conversation_id: &str) -> Result<(), Error> {
+        // Asked for already: the answer shows it.
+        if self
+            .asked
+            .contains(&Asked::Chat(conversation_id.to_owned()))
+        {
+            return Ok(());
+        }
         self.call(
             Request::Chat {
                 conversation_id: conversation_id.to_owned(),
@@ -1612,7 +1760,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.chat_load_ended(&conversation_id);
         self.cache_mut().in_transaction(|cache| {
             // What came later than the page stays: a message of the member's own, taken meanwhile.
             cache.clear_chat(&conversation_id, newest_in(&page.messages))?;
@@ -1621,49 +1768,37 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             }
             cache.mark_chat_loaded(&conversation_id, page.has_older)
         })?;
-        // Shown where the chat is still the open one.
-        if self
+        self.show_chat_of(&conversation_id, emit)?;
+        self.settle_the_open_thread(emit)
+    }
+
+    /// The chat was replaced in the cache. The root of the open thread may have gone with what was replaced:
+    /// the thread is let go of, as when the UI closes it. A thread whose replies are not there is asked for now:
+    /// its root came with the chat.
+    fn settle_the_open_thread(&mut self, emit: Tell<'_>) -> Result<(), Error> {
+        let Some(root) = self
             .view
             .open
             .as_ref()
-            .is_some_and(|open| open.conversation_id == conversation_id)
-        {
-            self.show_chat(emit)?;
-            if std::mem::take(&mut self.on_its_way.typing_after_showing) {
-                self.show_typing(emit);
+            .and_then(|open| open.thread_root_id.clone())
+        else {
+            return Ok(());
+        };
+        if self.cache().message(&root)?.is_none() {
+            if let Some(place) = self.view.thread_closed() {
+                self.tell_typing_now(place, false);
             }
-            // The root of the open thread went with what the page replaced: the thread is let go of, as when the UI closes it.
-            if let Some(root) = self
-                .view
-                .open
-                .as_ref()
-                .and_then(|open| open.thread_root_id.clone())
-                && self.cache().message(&root)?.is_none()
-            {
-                if let Some(place) = self.view.thread_closed() {
-                    self.tell_typing_now(place, false);
-                }
-                emit(Change::ThreadClosed);
-            }
-            // A thread still open whose replies are not there is asked for now: its root came with the chat.
-            if let Some(root) = self
-                .view
-                .open
-                .as_ref()
-                .and_then(|open| open.thread_root_id.clone())
-                && !self.cache().replies_loaded(&root)?
-            {
-                self.load_replies(&root)?;
-            }
+            self.screen.thread_closed(emit);
+        } else if !self.cache().replies_loaded(&root)? {
+            self.load_replies(&root)?;
         }
         Ok(())
     }
 
-    pub(super) fn load_replies(&mut self, root: &str) -> Result<(), Error> {
-        if self.on_its_way.replies_loading.as_deref() == Some(root) {
+    fn load_replies(&mut self, root: &str) -> Result<(), Error> {
+        if self.asked.contains(&Asked::Replies(root.to_owned())) {
             return Ok(());
         }
-        self.on_its_way.replies_loading = Some(root.to_owned());
         self.call(
             Request::Replies {
                 root_id: root.to_owned(),
@@ -1679,7 +1814,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         page: FetchedPage,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
-        self.on_its_way.replies_load_ended(&root);
         self.cache_mut().in_transaction(|cache| {
             // The root is told of as the caller sees it; only if the cache holds it.
             if let Some(told) = &page.root
@@ -1694,23 +1828,12 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             cache.set_replies_loaded(&root)?;
             cache.set_has_older_replies(&root, page.has_older)
         })?;
-        let shown = self
-            .view
-            .open
-            .as_ref()
-            .and_then(|open| open.thread_root_id.as_deref())
-            == Some(root.as_str());
-        if shown {
-            self.show_cached_thread(emit)?;
-            if std::mem::take(&mut self.on_its_way.typing_after_showing) {
-                self.show_typing(emit);
-            }
-        }
-        Ok(())
+        self.show_thread_of(&root, emit)
     }
 
-    /// What was touched is told of as it stands, oldest first.
-    pub(super) fn show_touched(&self, touched: &Touched, emit: Tell<'_>) {
+    /// What was touched is shown as it stands: only the rows that came out
+    /// different are told of.
+    fn show_touched(&mut self, touched: &Touched, emit: Tell<'_>) {
         let Some(open) = self.view.open.as_ref() else {
             return;
         };
@@ -1718,10 +1841,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             row.conversation_id == open.conversation_id && row.thread_root_id.is_none()
         });
         if !in_chat.is_empty() || !touched.chat_gone.is_empty() {
-            emit(Change::ChatChanged {
-                upserted: in_chat,
-                removed: touched.chat_gone.clone(),
-            });
+            self.screen
+                .chat_touched(in_chat, touched.chat_gone.clone(), emit);
         }
         let Some(root) = open.thread_root_id.as_deref() else {
             return;
@@ -1731,14 +1852,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                 && (row.thread_root_id.as_deref() == Some(root) || row.id == root)
         });
         if !in_thread.is_empty() || !touched.thread_gone.is_empty() {
-            emit(Change::ThreadChanged {
-                upserted: in_thread,
-                removed: touched.thread_gone.clone(),
-            });
+            self.screen
+                .thread_touched(in_thread, touched.thread_gone.clone(), emit);
         }
     }
 
-    pub(super) fn show_typing(&self, emit: Tell<'_>) {
+    /// Who types in the open chat and in the open thread, each as one line.
+    fn show_typing(&self, emit: Tell<'_>) {
         let Some(open) = self.view.open.as_ref() else {
             return;
         };
@@ -1746,37 +1866,53 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         let mut places = vec![open.chat()];
         places.extend(open.thread());
         for place in places {
-            let members = self.view.typing_in(&place, now);
+            let verb = if place.thread_root_id.is_some() {
+                "replying"
+            } else {
+                "typing"
+            };
+            let line = self.typing_line(&self.view.typing_in(&place, now), verb);
             emit(Change::Typing {
                 thread_root_id: place.thread_root_id,
-                members,
+                line,
             });
         }
     }
 
-    pub(super) fn apply(
+    /// The names of who types, as the member knows them; who is not known is not named.
+    fn typing_line(&self, who: &[String], verb: &str) -> String {
+        let names: Vec<&str> = who
+            .iter()
+            .filter_map(|id| self.screen.member(id))
+            .map(|member| member.name.as_str())
+            .collect();
+        typing_line(&names, verb)
+    }
+
+    fn apply(
         &mut self,
         batch: Vec<v1::EventEnvelope>,
         events: &mut UnboundedReceiver<FromStream>,
         emit: Tell<'_>,
     ) -> Result<(), Error> {
         let me = self.user().unwrap_or_default();
-        let mut changes = Vec::new();
+        let mut told = Vec::new();
         let mut touched = Touched::default();
         let mut over = false;
-        if let Some(signed) = self.signed_in.as_mut() {
+        if let Some(signed) = self.account.signed_mut() {
             signed.cache.in_transaction(|cache| {
-                let mut position = cache.account()?.stream_seq;
+                let mut position = cache.account()?.server_sequence_id;
                 for envelope in &batch {
                     // A snapshot is where a stream from zero starts, wherever
                     // the member's events stand.
                     if matches!(envelope.event, Some(Event::Ready(_))) {
-                        position = envelope.seq.saturating_sub(1);
+                        position = envelope.server_sequence_id.saturating_sub(1);
                     }
-                    // The stream has no gaps: one means the client does not
-                    // have what came before it.
-                    let flow = if envelope.seq == position + 1 {
-                        apply(&self.view, &me, cache, envelope, &mut changes, &mut touched)?
+                    // The numbers of what the member is not told lie between: what
+                    // comes is applied once its number is past the last one. One that
+                    // is not means the client does not have what came before it.
+                    let flow = if envelope.server_sequence_id > position {
+                        apply(&self.view, &me, cache, envelope, &mut told, &mut touched)?
                     } else {
                         Flow::StartOver
                     };
@@ -1785,13 +1921,13 @@ impl<R: Remote, C: Cache> Engine<R, C> {
                         // what is still on its way is the member's and stays.
                         cache.drop_accepted()?;
                         cache.unload_chats()?;
-                        cache.set_stream_seq(0)?;
+                        cache.set_server_sequence_id(0)?;
                         over = true;
                         return Ok(());
                     }
-                    position = envelope.seq;
+                    position = envelope.server_sequence_id;
                 }
-                cache.set_stream_seq(position)
+                cache.set_server_sequence_id(position)
             })?;
         }
         let open = self
@@ -1799,14 +1935,23 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             .open
             .as_ref()
             .map(|open| open.conversation_id.as_str());
-        let took_the_open = changes.iter().any(
-            |change| matches!(change, Change::ConversationRemoved(id) if Some(id.as_str()) == open),
-        );
-        for change in changes {
-            if let Change::MemberUpdated(member) = &change {
-                self.view.member_updated(member);
+        let took_the_open = told
+            .iter()
+            .any(|told| matches!(told, Told::ConversationRemoved(id) if Some(id.as_str()) == open));
+        for told in told {
+            match told {
+                Told::MemberList(members) => self.screen.members_listed(&members, emit),
+                Told::MemberUpdated(member) => self.screen.member_updated(member, emit),
+                Told::PresenceChanged {
+                    member_id,
+                    presence,
+                } => self.screen.presence_changed(&member_id, presence, emit),
+                Told::ConversationList(list) => self.screen.conversations_listed(list, emit),
+                Told::ConversationUpdated(conversation) => {
+                    self.screen.conversation_updated(conversation, emit)
+                }
+                Told::ConversationRemoved(id) => self.screen.conversation_removed(&id, emit),
             }
-            emit(change);
         }
         if over {
             tracing::info!("too much came without being seen: the cache is asked for anew");
@@ -1817,7 +1962,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             _ => None,
         }) {
             self.workspaces = ready.workspaces.iter().map(wire::workspace).collect();
-            emit(Change::Workspaces(self.workspaces.clone()));
+            self.tell_workspaces(emit);
         }
         self.show_touched(&touched, emit);
         let now = Instant::now();
@@ -1831,13 +1976,8 @@ impl<R: Remote, C: Cache> Engine<R, C> {
             let Some(until) = now.checked_add(left) else {
                 continue;
             };
-            // Read once as they begin; kept, and told of as they are, until they stop.
-            let member = match self.view.typing_who(&who) {
-                Some(known) => Some(known),
-                None => self.cache().member(&who)?,
-            };
-            if let Some(member) = member {
-                self.view.typing_came(place, member, until);
+            if self.screen.member(&who).is_some() {
+                self.view.typing_came(place, who, until);
             }
         }
         if typing {
@@ -1848,8 +1988,9 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         }
         // The member came in with nothing open: the first channel is.
         if self.view.open.is_none()
-            && let Some(first) = self.first_channel()?
+            && let Some(first) = self.screen.first_channel()
         {
+            let first = first.to_owned();
             self.view.open = Some(Shown {
                 conversation_id: first.clone(),
                 thread_root_id: None,
@@ -1867,15 +2008,6 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         Ok(())
     }
 
-    fn first_channel(&self) -> Result<Option<String>, Error> {
-        Ok(self
-            .cache()
-            .conversations()?
-            .into_iter()
-            .find(|chat| chat.kind == crate::model::ConversationKind::Channel)
-            .map(|chat| chat.id))
-    }
-
     /// A chat the cache no longer lists is not open any more, whatever was open in it: the first channel takes its place.
     fn restore_open_chat(&mut self, emit: Tell<'_>) -> Result<(), Error> {
         let Some(id) = self
@@ -1886,17 +2018,18 @@ impl<R: Remote, C: Cache> Engine<R, C> {
         else {
             return Ok(());
         };
-        let listed = self.cache().conversation(&id)?.is_some();
-        if listed {
+        if self.screen.knows(&id) {
             return Ok(());
         }
         tracing::debug!(chat = %id, "the open chat is gone");
         self.view.open = None;
-        match self.first_channel()? {
-            Some(first) => self.open_conversation(&first, emit),
+        let first = self.screen.first_channel().map(ToOwned::to_owned);
+        match first.as_deref() {
+            Some(first) => self.open_conversation(first, emit),
             None => {
                 // Nothing takes its place: the next start opens nothing either.
                 self.cache_mut().set_open_conversation(None)?;
+                self.screen.chat_closed(emit);
                 Ok(())
             }
         }
@@ -1905,7 +2038,10 @@ impl<R: Remote, C: Cache> Engine<R, C> {
     /// While a chat is loaded anew, what the stream brings waits: the page takes the place of what is shown,
     /// and what came after it on the server is to be applied after it here.
     fn stream_may_come(&self) -> bool {
-        self.on_its_way.chat_loading.is_none() && self.on_its_way.replies_loading.is_none()
+        !self
+            .asked
+            .iter()
+            .any(|asked| matches!(asked, Asked::Chat(_) | Asked::Replies(_)))
     }
 
     /// The stream brought the client in step: what could not be asked for until now is.
@@ -1934,7 +2070,7 @@ impl<R: Remote, C: Cache> Engine<R, C> {
 
 fn of_open_place(rows: &[Message], is_shown: impl Fn(&Message) -> bool) -> Vec<Message> {
     let mut rows: Vec<Message> = rows.iter().filter(|row| is_shown(row)).cloned().collect();
-    rows.sort_by_key(|row| row.seq);
+    rows.sort_by_key(|row| row.server_sequence_id);
     rows
 }
 
@@ -1977,9 +2113,12 @@ pub fn start(
     Ok(Box::new(ToCore { commands }))
 }
 
-/// The seq of the newest in a page; nothing, when the page is empty.
+/// The server_sequence_id of the newest in a page; nothing, when the page is empty.
 fn newest_in(messages: &[Message]) -> u64 {
-    messages.last().and_then(|row| row.seq).unwrap_or(0)
+    messages
+        .last()
+        .and_then(|row| row.server_sequence_id)
+        .unwrap_or(0)
 }
 
 pub async fn run(
@@ -1997,20 +2136,28 @@ pub async fn run(
         if let Some(due) = engine.next_wakeup() {
             wakeup.as_mut().reset(due);
         }
+        // The UI of a member that is leaving is out already: nothing of the workspace is told of until they are out
+        // for good.
+        let silent = |_: Change| {};
+        let tell: Tell<'_> = if engine.account.is_leaving() {
+            &silent
+        } else {
+            emit
+        };
         tokio::select! {
             _ = &mut wakeup, if engine.next_wakeup().is_some() => {
-                engine.on_wakeup(&mut events, emit)?;
+                engine.on_wakeup(&mut events, tell)?;
             }
             message = events.recv(), if engine.link.open() && engine.stream_may_come() => {
-                engine.on_stream(message, &mut events, emit)?;
+                engine.on_stream(message, &mut events, tell)?;
             }
             // An empty set would answer `None` at once, and the loop would spin.
             answer = engine.requests.join_next(), if !engine.requests.is_empty() => {
-                engine.on_answer(answer, &mut events, emit)?;
+                engine.on_answer(answer, &mut events, tell)?;
             }
             command = commands.recv() => match command {
                 None => break,
-                Some(command) => engine.on_command(command, emit)?,
+                Some(command) => engine.on_command(command, tell)?,
             },
         }
     }

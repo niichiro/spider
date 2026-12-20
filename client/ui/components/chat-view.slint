@@ -158,8 +158,14 @@ export component ChatView inherits Rectangle {
     changed end-on-screen => { Actions.set-reading("", root.end-on-screen); }
 
     // The window leaves Escape to an open list, so it has to know about it;
-    // a freshly built chat has none.
-    init => { Typing.chat-mention-open = false; }
+    // a freshly built chat has none. A view made anew for a chat that is open
+    // already — one kept by the cache, shown as the member comes in — starts at
+    // the end of it and reads it from there: `changed conversation-id` is not
+    // told of the value a view starts with.
+    init => {
+        Typing.chat-mention-open = false;
+        if (root.conversation-id != "") { Actions.set-reading("", true); }
+    }
     changed mention-open => { Typing.chat-mention-open = root.mention-open; }
 
     VerticalLayout {

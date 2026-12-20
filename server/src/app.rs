@@ -9,14 +9,12 @@ use jiff::Timestamp;
 use spider_proto::spider::v1::{
     Message, RefreshResponse, SignInRequest, SignInResponse, Workspace,
 };
-use tokio::sync::watch;
 use tokio::time::sleep;
 use tonic_reflection::server::Builder as Reflection;
 
 use crate::auth::{Attempts, AuthContext, AuthLayer, Sessions};
 use crate::error::Error;
 use crate::grpc;
-use crate::mock::{DemoAccount, demo_accounts};
 use crate::mock::{
     World, passwords,
     world::{FollowUp, Replay, Subscription, now, workspace_view},
@@ -56,20 +54,10 @@ pub enum StartError {
     Serve(#[from] io::Error),
 }
 
-/// An answer the server can be told to hold back: so a slow way is made for a client that is to go on meanwhile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Held {
-    Message,
-    Workspaces,
-    SignOut,
-}
-
-pub struct State {
+struct State {
     world: Mutex<World>,
     sessions: Arc<Sessions>,
     attempts: Attempts,
-    /// The kinds of answer that wait before they go.
-    answers_held: watch::Sender<Vec<Held>>,
 }
 
 impl State {
@@ -92,13 +80,8 @@ impl App {
                 world: Mutex::new(World::seeded(now())),
                 sessions: Arc::new(Sessions::new(config.access_ttl, config.refresh_ttl)),
                 attempts: Attempts::default(),
-                answers_held: watch::channel(Vec::new()).0,
             }),
         }
-    }
-
-    pub fn demo_accounts(&self) -> Vec<DemoAccount> {
-        demo_accounts()
     }
 
     pub fn list_workspaces(&self) -> Vec<Workspace> {
@@ -107,35 +90,6 @@ impl App {
 
     pub fn with_world<T>(&self, call: impl FnOnce(&mut World) -> T) -> T {
         self.state.with_world(call)
-    }
-
-    /// From now on this kind of answer waits until it is let go. The world is
-    /// not held meanwhile: what others do goes on.
-    pub fn hold(&self, answer: Held) {
-        self.state.answers_held.send_if_modified(|held| {
-            if held.contains(&answer) {
-                return false;
-            }
-            held.push(answer);
-            true
-        });
-    }
-
-    pub fn release(&self, answer: Held) {
-        self.state.answers_held.send_if_modified(|held| {
-            let was = held.contains(&answer);
-            held.retain(|one| *one != answer);
-            was
-        });
-    }
-
-    pub(crate) async fn until_released(&self, answer: Held) {
-        let mut held = self.state.answers_held.subscribe();
-        while held.borrow_and_update().contains(&answer) {
-            if held.changed().await.is_err() {
-                return;
-            }
-        }
     }
 
     pub fn sign_in(&self, request: &SignInRequest) -> Result<SignInResponse, Error> {
@@ -224,9 +178,9 @@ impl App {
         Ok(sent.message)
     }
 
-    pub fn subscribe(&self, caller: &AuthContext, after_seq: u64) -> Subscription {
+    pub fn subscribe(&self, caller: &AuthContext, after_server_sequence_id: u64) -> Subscription {
         self.state
-            .with_world(|world| world.subscribe(caller, after_seq))
+            .with_world(|world| world.subscribe(caller, after_server_sequence_id))
     }
 
     /// Ends the replay in `member`'s stream with a mark.
@@ -238,6 +192,11 @@ impl App {
     pub fn events_after(&self, member: &str, position: u64) -> Replay {
         self.state
             .with_world(|world| world.events_after(member, position))
+    }
+
+    /// How far the server got: the number of what it sent last.
+    pub fn got_to(&self) -> u64 {
+        self.state.with_world(|world| world.got_to())
     }
 
     /// Tells `member` they are too far behind to catch up by replay; gives the position told.
@@ -278,19 +237,6 @@ pub async fn serve(config: Config) -> Result<(), StartError> {
     axum::serve(listener, router.into_make_service())
         .await
         .map_err(StartError::Serve)
-}
-
-/// On a free port of this process; for tests and tools.
-pub async fn start_in_background(config: Config) -> Result<(SocketAddr, App), StartError> {
-    let (app, router) = build(&config)?;
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router.into_make_service()).await {
-            tracing::error!(%error, "the server stopped");
-        }
-    });
-    Ok((addr, app))
 }
 
 fn is_email(text: &str) -> bool {
@@ -338,7 +284,8 @@ async fn perform_follow_up(state: Arc<State>, follow_up: FollowUp) {
             &follow_up.member,
             &follow_up.conversation,
             &follow_up.thread_root_id,
-            follow_up.up_to_seq,
+            follow_up.up_to_server_sequence_id,
+            None,
         )
     });
     let Some(answer) = follow_up.answer else {

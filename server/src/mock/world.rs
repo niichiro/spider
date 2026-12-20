@@ -10,9 +10,10 @@ use spider_proto::spider::v1::{
     ReadyEvent, ResyncRequiredEvent, TypingEvent, event_envelope::Event,
 };
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use super::seed;
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, RequestStamp};
 use crate::error::Error;
 
 /// A moment or a duration, in milliseconds since the Unix epoch.
@@ -78,7 +79,8 @@ pub struct EventLog {
     changed: watch::Sender<u64>,
     /// Oldest first; at most `EVENT_BUFFER`.
     ring: VecDeque<Arc<EventEnvelope>>,
-    last_seq: u64,
+    /// The number of the last event that made room; from it back nothing is kept.
+    evicted: u64,
 }
 
 impl EventLog {
@@ -86,9 +88,29 @@ impl EventLog {
         Self {
             changed: watch::channel(0).0,
             ring: VecDeque::new(),
-            last_seq: 0,
+            evicted: 0,
         }
     }
+}
+
+/// What a request changes: requests of different areas never stand in each other's way.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Area {
+    Text(String),
+    Deletion(String),
+    Reaction {
+        message: String,
+        emoji: String,
+    },
+    ReadUpTo {
+        conversation: String,
+        thread: String,
+    },
+    Preference {
+        conversation: String,
+        preference: Preference,
+    },
+    Presence,
 }
 
 /// What a member who is not at the keyboard does with a message that reached them.
@@ -98,7 +120,7 @@ pub struct FollowUp {
     pub conversation: String,
     /// The thread the message is in; empty for the chat itself.
     pub thread_root_id: String,
-    pub up_to_seq: u64,
+    pub up_to_server_sequence_id: u64,
     pub answer: Option<Answer>,
 }
 
@@ -157,8 +179,13 @@ pub struct World {
     participants: HashMap<String, Vec<String>>,
     /// Thread root id → who replied in it, in the order of their first reply.
     repliers: HashMap<String, Vec<String>>,
-    /// Conversation id → the position of its newest message.
-    last_seq: HashMap<String, u64>,
+    /// The number of what the server sends next. One for all: a message and the event that tells of it share it.
+    server_sequence: u64,
+    /// (member, what a request changes) → the stamp of the last request applied there.
+    stamps: HashMap<(String, Area), RequestStamp>,
+    /// The sessions whose requests were applied, oldest first: of two, the
+    /// newer wins whatever the numbers.
+    sessions: Vec<Uuid>,
     /// (chat, member) → the newest message of the chat the member has read.
     conversation_reads: HashMap<(String, String), u64>,
     /// (thread root, member) → the newest reply of the thread the member has read.
@@ -184,9 +211,10 @@ impl World {
         let mut order: Vec<usize> = (0..messages.len()).collect();
         order.sort_by_key(|&index| messages[index].created_ms);
 
-        let mut last_seq: HashMap<String, u64> = HashMap::new();
         let mut recipients = HashMap::new();
         let mut participants: HashMap<String, Vec<String>> = HashMap::new();
+        // The history takes the numbers first, in the order it was written.
+        let mut server_sequence = 0;
         for index in &order {
             let message = &mut messages[*index];
             let conversation = conversation_in(&conversations, &message.conversation_id)
@@ -197,9 +225,8 @@ impl World {
                 .filter_map(|id| members.iter().find(|member| &member.id == id))
                 .collect();
             message.mention_user_ids = mentioned_in(&message.text, &names);
-            let seq = last_seq.entry(conversation.id.clone()).or_default();
-            *seq += 1;
-            message.seq = *seq;
+            server_sequence += 1;
+            message.server_sequence_id = server_sequence;
 
             let (root, mut others) = if message.thread_root_id.is_empty() {
                 (message.id.clone(), conversation.member_ids.clone())
@@ -244,7 +271,9 @@ impl World {
             recipients,
             participants,
             repliers,
-            last_seq,
+            server_sequence,
+            stamps: HashMap::new(),
+            sessions: Vec::new(),
             conversation_reads: HashMap::new(),
             thread_reads: HashMap::new(),
             logs: HashMap::new(),
@@ -262,7 +291,7 @@ impl World {
     /// Everybody has read everything, except for the chats Pavel left unread.
     fn seed_reads(&mut self, now: Millis) {
         for conversation in &self.conversations {
-            let up_to = self.newest_seq(&conversation.id, "");
+            let up_to = self.newest_server_sequence_id(&conversation.id, "");
             for member in &conversation.member_ids {
                 self.conversation_reads
                     .insert((conversation.id.clone(), member.clone()), up_to);
@@ -278,7 +307,7 @@ impl World {
                         && message.thread_root_id.is_empty()
                         && message.created_ms <= left_at
                 })
-                .map(|message| message.seq)
+                .map(|message| message.server_sequence_id)
                 .max()
                 .unwrap_or(0);
             self.conversation_reads
@@ -291,7 +320,7 @@ impl World {
             .map(|(root, authors)| (root.clone(), authors.clone()))
             .collect();
         for (root, authors) in threads {
-            let up_to = self.newest_seq("", &root);
+            let up_to = self.newest_server_sequence_id("", &root);
             for author in authors {
                 self.thread_reads.insert((root.clone(), author), up_to);
             }
@@ -386,7 +415,7 @@ impl World {
     }
 
     /// Zero when there is none.
-    fn newest_seq(&self, conversation: &str, root: &str) -> u64 {
+    fn newest_server_sequence_id(&self, conversation: &str, root: &str) -> u64 {
         self.messages
             .iter()
             .filter(|message| match root.is_empty() {
@@ -395,19 +424,19 @@ impl World {
                 }
                 false => message.id == root || message.thread_root_id == root,
             })
-            .map(|message| message.seq)
+            .map(|message| message.server_sequence_id)
             .max()
             .unwrap_or(0)
     }
 
-    fn conversation_read_seq(&self, conversation: &str, member: &str) -> u64 {
+    fn conversation_read_server_sequence_id(&self, conversation: &str, member: &str) -> u64 {
         self.conversation_reads
             .get(&(conversation.into(), member.into()))
             .copied()
             .unwrap_or(0)
     }
 
-    fn thread_read_seq(&self, root: &str, member: &str) -> u64 {
+    fn thread_read_server_sequence_id(&self, root: &str, member: &str) -> u64 {
         self.thread_reads
             .get(&(root.into(), member.into()))
             .copied()
@@ -423,20 +452,22 @@ impl World {
         if !takes_part {
             return 0;
         }
-        let read = self.thread_read_seq(root, viewer);
+        let read = self.thread_read_server_sequence_id(root, viewer);
         let unread = self
             .messages
             .iter()
             // What the viewer wrote themselves is nothing new to them.
             .filter(|message| {
-                message.thread_root_id == root && message.author_id != viewer && message.seq > read
+                message.thread_root_id == root
+                    && message.author_id != viewer
+                    && message.server_sequence_id > read
             })
             .count();
         u32::try_from(unread).unwrap_or(u32::MAX)
     }
 
     fn conversation_state(&self, viewer: &str, conversation: &Conversation) -> ConversationState {
-        let read = self.conversation_read_seq(&conversation.id, viewer);
+        let read = self.conversation_read_server_sequence_id(&conversation.id, viewer);
         let mut unread = 0;
         let mut mentions = 0;
         for message in &self.messages {
@@ -448,12 +479,12 @@ impl World {
             let reply = !message.thread_root_id.is_empty();
             let read_up_to = match reply {
                 false => read,
-                true => self.thread_read_seq(&message.thread_root_id, viewer),
+                true => self.thread_read_server_sequence_id(&message.thread_root_id, viewer),
             };
-            if !reply && message.seq > read {
+            if !reply && message.server_sequence_id > read {
                 unread += 1;
             }
-            if message.seq > read_up_to
+            if message.server_sequence_id > read_up_to
                 && message
                     .mention_user_ids
                     .iter()
@@ -465,7 +496,7 @@ impl World {
         ConversationState {
             favorite: conversation.favorited.iter().any(|id| id == viewer),
             muted: conversation.muted.iter().any(|id| id == viewer),
-            last_read_seq: read,
+            last_read_server_sequence_id: read,
             unread_count: unread,
             mention_count: mentions,
         }
@@ -499,7 +530,7 @@ impl World {
             partner_id: partner.map_or_else(String::new, |partner| partner.id.clone()),
             member_ids: conversation.member_ids.clone(),
             is_private: conversation.is_private,
-            last_seq: self.newest_seq(&conversation.id, ""),
+            last_server_sequence_id: self.newest_server_sequence_id(&conversation.id, ""),
             last_message_at_ms: self
                 .messages
                 .iter()
@@ -517,7 +548,8 @@ impl World {
         let mut presented = message.clone();
         if message.thread_root_id.is_empty() {
             presented.unread_replies = self.unread_replies(viewer, &message.id);
-            presented.thread_last_read_seq = self.thread_read_seq(&message.id, viewer);
+            presented.thread_last_read_server_sequence_id =
+                self.thread_read_server_sequence_id(&message.id, viewer);
         }
         presented.recipient_ids = match message.author_id == viewer {
             true => self
@@ -622,31 +654,41 @@ impl World {
         conversation_id: &str,
         preference: Preference,
         value: bool,
+        stamp: Option<&RequestStamp>,
     ) -> Result<v1::Conversation, Error> {
         self.require_conversation(conversation_id, &context.user_id)?;
-        let conversation = self
-            .conversations
-            .iter_mut()
-            .find(|conversation| conversation.id == conversation_id)
-            .expect("a chat that was just checked");
-        let list = match preference {
-            Preference::Favorite => &mut conversation.favorited,
-            Preference::Muted => &mut conversation.muted,
-            Preference::Unspecified => return Err(Error::InvalidArgument("unknown preference")),
-        };
-        let me = &context.user_id;
-        match value {
-            true => {
-                if !list.contains(me) {
-                    list.push(me.clone());
-                }
-            }
-            false => list.retain(|id| id != me),
+        let me = context.user_id.as_str();
+        if preference == Preference::Unspecified {
+            return Err(Error::InvalidArgument("unknown preference"));
         }
-        self.tell_conversation_updated(conversation_id, me);
+        let area = Area::Preference {
+            conversation: conversation_id.to_owned(),
+            preference,
+        };
+        if self.takes_effect(me, area, stamp) {
+            let conversation = self
+                .conversations
+                .iter_mut()
+                .find(|conversation| conversation.id == conversation_id)
+                .expect("a chat that was just checked");
+            // Muted is the only one left once Unspecified was refused.
+            let list = match preference {
+                Preference::Favorite => &mut conversation.favorited,
+                _ => &mut conversation.muted,
+            };
+            match value {
+                true => {
+                    if !list.iter().any(|id| id == me) {
+                        list.push(me.to_owned());
+                    }
+                }
+                false => list.retain(|id| id != me),
+            }
+            self.tell_conversation_updated(conversation_id, me);
+        }
         let conversation = self
             .conversation(conversation_id)
-            .expect("a chat that was just changed");
+            .expect("a chat that was just checked");
         Ok(self.conversation_view(conversation, me))
     }
 
@@ -680,6 +722,43 @@ impl World {
         Ok(())
     }
 
+    /// Whether the request is one to go by. Of a member and an area the
+    /// greatest number of the newest session wins: what comes again under a
+    /// number that was had, or under an older one, changes nothing. A request
+    /// without a number goes as before.
+    fn takes_effect(&mut self, member: &str, area: Area, stamp: Option<&RequestStamp>) -> bool {
+        let Some(stamp) = stamp else {
+            return true;
+        };
+        let key = (member.to_owned(), area);
+        let had = self.stamps.get(&key).is_some_and(|known| {
+            (
+                self.session_order(known.session_id),
+                known.client_sequence_id,
+            ) >= (
+                self.session_order(stamp.session_id),
+                stamp.client_sequence_id,
+            )
+        });
+        if had {
+            return false;
+        }
+        if !self.sessions.contains(&stamp.session_id) {
+            self.sessions.push(stamp.session_id);
+        }
+        self.stamps.insert(key, stamp.clone());
+        true
+    }
+
+    /// Where a session stands among the ones whose requests were applied; one
+    /// that did not count yet stands last.
+    fn session_order(&self, session_id: Uuid) -> usize {
+        self.sessions
+            .iter()
+            .position(|known| *known == session_id)
+            .unwrap_or(self.sessions.len())
+    }
+
     /// A cursor never moves back.
     pub fn mark_read(
         &mut self,
@@ -687,6 +766,7 @@ impl World {
         conversation_id: &str,
         thread_root_id: &str,
         up_to: u64,
+        stamp: Option<&RequestStamp>,
     ) -> Result<(), Error> {
         self.require_conversation(conversation_id, member)?;
         let in_thread = !thread_root_id.is_empty();
@@ -697,7 +777,17 @@ impl World {
             false => "",
             true => thread_root_id,
         };
-        let up_to = up_to.min(self.newest_seq(conversation_id, place));
+        let up_to = up_to.min(self.newest_server_sequence_id(conversation_id, place));
+        if !self.takes_effect(
+            member,
+            Area::ReadUpTo {
+                conversation: conversation_id.to_owned(),
+                thread: thread_root_id.to_owned(),
+            },
+            stamp,
+        ) {
+            return Ok(());
+        }
         let (reads, key) = match in_thread {
             false => (&mut self.conversation_reads, conversation_id),
             true => (&mut self.thread_reads, thread_root_id),
@@ -714,7 +804,7 @@ impl World {
             conversation_id: conversation_id.to_owned(),
             thread_root_id: thread_root_id.to_owned(),
             member_id: member.to_owned(),
-            up_to_seq: up_to,
+            up_to_server_sequence_id: up_to,
         });
         self.tell_conversation(conversation_id, |_, _| Some(receipt.clone()));
         self.tell_conversation_updated(conversation_id, member);
@@ -797,8 +887,8 @@ impl World {
         client_message_id: &str,
         text: String,
     ) -> (String, Vec<FollowUp>) {
-        let seq = self.last_seq.get(conversation_id).copied().unwrap_or(0) + 1;
-        self.last_seq.insert(conversation_id.to_owned(), seq);
+        // The message and the event that tells of it go under one number.
+        let number = self.next_number();
         self.next_message_number += 1;
         let id = format!("m{}", self.next_message_number);
         let conversation = self
@@ -828,7 +918,7 @@ impl World {
             conversation_id: conversation_id.to_owned(),
             thread_root_id: thread_root_id.to_owned(),
             author_id: author.to_owned(),
-            seq,
+            server_sequence_id: number,
             created_ms,
             text,
             mention_user_ids: mentions,
@@ -848,7 +938,7 @@ impl World {
         }
 
         let new_id = id.clone();
-        self.tell_conversation(conversation_id, move |world, viewer| {
+        self.deliver(&conversation.member_ids, number, move |world, viewer| {
             Some(Event::MessageNew(MessageNewEvent {
                 message: world.presented_message(&new_id, viewer),
             }))
@@ -891,7 +981,7 @@ impl World {
                 member: member.clone(),
                 conversation: conversation_id.to_owned(),
                 thread_root_id: thread_root_id.to_owned(),
-                up_to_seq: seq,
+                up_to_server_sequence_id: number,
                 answer,
             });
         }
@@ -915,7 +1005,7 @@ impl World {
         &self,
         viewer: &str,
         conversation_id: &str,
-        before_seq: u64,
+        before_server_sequence_id: u64,
         limit: usize,
     ) -> Result<MessagePage, Error> {
         self.require_conversation(conversation_id, viewer)?;
@@ -925,7 +1015,8 @@ impl World {
             .filter(|message| {
                 message.conversation_id == conversation_id
                     && message.thread_root_id.is_empty()
-                    && (before_seq == 0 || message.seq < before_seq)
+                    && (before_server_sequence_id == 0
+                        || message.server_sequence_id < before_server_sequence_id)
             })
             .collect();
         let (messages, has_older) = self.page(viewer, matching, limit);
@@ -940,7 +1031,7 @@ impl World {
         &self,
         viewer: &str,
         root_id: &str,
-        before_seq: u64,
+        before_server_sequence_id: u64,
         limit: usize,
     ) -> Result<ThreadPage, Error> {
         let root = self.message(root_id).ok_or(Error::NotFound("message"))?;
@@ -953,7 +1044,9 @@ impl World {
             .messages
             .iter()
             .filter(|message| {
-                message.thread_root_id == root_id && (before_seq == 0 || message.seq < before_seq)
+                message.thread_root_id == root_id
+                    && (before_server_sequence_id == 0
+                        || message.server_sequence_id < before_server_sequence_id)
             })
             .collect();
         let (replies, has_older) = self.page(viewer, matching, limit);
@@ -983,6 +1076,7 @@ impl World {
         context: &AuthContext,
         message_id: &str,
         text: String,
+        stamp: Option<&RequestStamp>,
     ) -> Result<Message, Error> {
         if text.trim().is_empty() {
             return Err(Error::InvalidArgument("the text is empty"));
@@ -991,6 +1085,12 @@ impl World {
         let conversation_id = message.conversation_id.clone();
         if message.author_id != context.user_id {
             return Err(Error::Forbidden);
+        }
+        if !self.takes_effect(&context.user_id, Area::Text(message_id.to_owned()), stamp) {
+            // The message as it stands: what was asked for is not what the member wants now.
+            return self
+                .presented_message(message_id, &context.user_id)
+                .ok_or(Error::NotFound("message"));
         }
         let member_ids: Vec<String> = self
             .conversation(&conversation_id)
@@ -1022,16 +1122,33 @@ impl World {
     }
 
     /// The text goes; the message keeps its place.
-    pub fn delete_message(&mut self, context: &AuthContext, message_id: &str) -> Result<(), Error> {
+    pub fn delete_message(
+        &mut self,
+        context: &AuthContext,
+        message_id: &str,
+        stamp: Option<&RequestStamp>,
+    ) -> Result<(), Error> {
         let message = self.message(message_id).ok_or(Error::NotFound("message"))?;
         if message.author_id != context.user_id {
             return Err(Error::Forbidden);
         }
+        let (conversation_id, thread_root_id, number) = (
+            message.conversation_id.clone(),
+            message.thread_root_id.clone(),
+            message.server_sequence_id,
+        );
+        if !self.takes_effect(
+            &context.user_id,
+            Area::Deletion(message_id.to_owned()),
+            stamp,
+        ) {
+            return Ok(());
+        }
         let deleted = MessageDeletedEvent {
             id: message_id.to_owned(),
-            conversation_id: message.conversation_id.clone(),
-            thread_root_id: message.thread_root_id.clone(),
-            seq: message.seq,
+            conversation_id,
+            thread_root_id,
+            server_sequence_id: number,
         };
         let message = self
             .messages
@@ -1056,6 +1173,7 @@ impl World {
         message_id: &str,
         emoji: &str,
         active: bool,
+        stamp: Option<&RequestStamp>,
     ) -> Result<(), Error> {
         if emoji.is_empty() {
             return Err(Error::InvalidArgument("the emoji is empty"));
@@ -1066,6 +1184,16 @@ impl World {
             .conversation_id
             .clone();
         self.require_conversation(&conversation_id, viewer)?;
+        if !self.takes_effect(
+            viewer,
+            Area::Reaction {
+                message: message_id.to_owned(),
+                emoji: emoji.to_owned(),
+            },
+            stamp,
+        ) {
+            return Ok(());
+        }
         let message = self
             .messages
             .iter_mut()
@@ -1126,22 +1254,61 @@ impl World {
         Ok(())
     }
 
-    /// Gives the position it was put at.
+    /// Puts `event` into the log of `member` under the next number; gives the number.
     pub(super) fn publish(&mut self, member: &str, event: Event) -> u64 {
+        let number = self.next_number();
+        self.keep(member, number, event);
+        number
+    }
+
+    /// The number of what comes next: an event or a message, whoever it is for.
+    fn next_number(&mut self) -> u64 {
+        self.server_sequence += 1;
+        self.server_sequence
+    }
+
+    /// How far the server got.
+    pub fn got_to(&self) -> u64 {
+        self.server_sequence
+    }
+
+    /// Puts what `make` gives each of them into their logs, all under the next number.
+    fn tell(&mut self, members: &[String], make: impl Fn(&Self, &str) -> Option<Event>) {
+        let number = self.next_number();
+        self.deliver(members, number, make);
+    }
+
+    /// Under `number`: one event, told to whoever gets it.
+    fn deliver(
+        &mut self,
+        members: &[String],
+        number: u64,
+        make: impl Fn(&Self, &str) -> Option<Event>,
+    ) {
+        for member in members {
+            if let Some(event) = make(self, member) {
+                self.keep(member, number, event);
+            }
+        }
+    }
+
+    /// One event, under its number, in the log of `member`.
+    fn keep(&mut self, member: &str, number: u64, event: Event) {
         let log = self
             .logs
             .entry(member.to_owned())
             .or_insert_with(EventLog::new);
-        log.last_seq += 1;
         log.ring.push_back(Arc::new(EventEnvelope {
-            seq: log.last_seq,
+            server_sequence_id: number,
             event: Some(event),
         }));
-        if log.ring.len() > EVENT_BUFFER {
-            log.ring.pop_front();
+        while log.ring.len() > EVENT_BUFFER {
+            log.evicted = log
+                .ring
+                .pop_front()
+                .map_or(log.evicted, |gone| gone.server_sequence_id);
         }
-        log.changed.send_replace(log.last_seq);
-        log.last_seq
+        log.changed.send_replace(number);
     }
 
     /// Tells everybody in the chat what `make` gives for them, or nothing.
@@ -1154,25 +1321,7 @@ impl World {
             return;
         };
         let members = conversation.member_ids.clone();
-        for member in members {
-            if let Some(event) = make(self, &member) {
-                self.publish(&member, event);
-            }
-        }
-    }
-
-    fn tell_workspace(&mut self, workspace_id: &str, event: Event) {
-        let Some(workspace) = self
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.id == workspace_id)
-        else {
-            return;
-        };
-        let members = workspace.member_ids.clone();
-        for member in members {
-            self.publish(&member, event.clone());
-        }
+        self.tell(&members, make);
     }
 
     /// Tells `member` how the chat stands for them, in their stream.
@@ -1199,7 +1348,7 @@ impl World {
         self.next_stream_id += 1;
         let id = self.next_stream_id;
         self.streams.insert(member.to_owned(), id);
-        let _ = self.set_presence(member, Presence::Active);
+        let _ = self.set_presence(member, Presence::Active, None);
         id
     }
 
@@ -1207,34 +1356,47 @@ impl World {
     pub fn stream_closed(&mut self, member: &str, id: u64) {
         if self.streams.get(member) == Some(&id) {
             self.streams.remove(member);
-            let _ = self.set_presence(member, Presence::Away);
+            let _ = self.set_presence(member, Presence::Away, None);
         }
     }
 
-    pub fn set_presence(&mut self, member: &str, presence: Presence) -> Result<(), Error> {
+    pub fn set_presence(
+        &mut self,
+        member: &str,
+        presence: Presence,
+        stamp: Option<&RequestStamp>,
+    ) -> Result<(), Error> {
         let index = self
             .members
             .iter()
             .position(|known| known.id == member)
             .ok_or(Error::NotFound("member"))?;
+        if !self.takes_effect(member, Area::Presence, stamp) {
+            return Ok(());
+        }
         let presence = i32::from(presence);
         if self.members[index].presence == presence {
             return Ok(());
         }
         self.members[index].presence = presence;
-        let workspaces: Vec<String> = self
+        // Whoever shares a workspace with them hears of it, once.
+        let mut told: Vec<String> = Vec::new();
+        for workspace in self
             .workspaces
             .iter()
             .filter(|workspace| workspace.member_ids.iter().any(|id| id == member))
-            .map(|workspace| workspace.id.clone())
-            .collect();
+        {
+            for other in &workspace.member_ids {
+                if !told.contains(other) {
+                    told.push(other.clone());
+                }
+            }
+        }
         let event = Event::PresenceChanged(PresenceChangedEvent {
             member_id: member.to_owned(),
             presence,
         });
-        for workspace_id in workspaces {
-            self.tell_workspace(&workspace_id, event.clone());
-        }
+        self.tell(&told, move |_, _| Some(event.clone()));
         Ok(())
     }
 
@@ -1264,55 +1426,64 @@ impl World {
         let mut receipts = Vec::new();
         for conversation in &conversations {
             for other in &conversation.member_ids {
-                let up_to_seq = self.conversation_read_seq(&conversation.id, other);
-                if other != member && up_to_seq > 0 {
+                let up_to_server_sequence_id =
+                    self.conversation_read_server_sequence_id(&conversation.id, other);
+                if other != member && up_to_server_sequence_id > 0 {
                     receipts.push(ReadReceiptEvent {
                         conversation_id: conversation.id.clone(),
                         thread_root_id: String::new(),
                         member_id: other.clone(),
-                        up_to_seq,
+                        up_to_server_sequence_id,
                     });
                 }
             }
         }
-        for ((root, other), up_to_seq) in &self.thread_reads {
+        for ((root, other), up_to_server_sequence_id) in &self.thread_reads {
             let in_chat = self.message(root).is_some_and(|root| {
                 conversations
                     .iter()
                     .any(|conversation| conversation.id == root.conversation_id)
             });
-            if other != member && *up_to_seq > 0 && in_chat {
+            if other != member && *up_to_server_sequence_id > 0 && in_chat {
                 receipts.push(ReadReceiptEvent {
                     conversation_id: self
                         .message(root)
                         .map_or_else(String::new, |root| root.conversation_id.clone()),
                     thread_root_id: root.clone(),
                     member_id: other.clone(),
-                    up_to_seq: *up_to_seq,
+                    up_to_server_sequence_id: *up_to_server_sequence_id,
                 });
             }
         }
         receipts
     }
 
-    /// From a snapshot when `after_seq` is zero; otherwise after that position, or from a `ResyncRequired` when it is too far back.
-    pub fn subscribe(&mut self, context: &AuthContext, after_seq: u64) -> Subscription {
+    /// From a snapshot when the member stands nowhere; otherwise after where they stand, or from a
+    /// `ResyncRequired` when what came after it is no longer kept.
+    pub fn subscribe(
+        &mut self,
+        context: &AuthContext,
+        after_server_sequence_id: u64,
+    ) -> Subscription {
         let member = context.user_id.as_str();
-        let log = self
-            .logs
-            .entry(member.to_owned())
-            .or_insert_with(EventLog::new);
-        let changed = log.changed.subscribe();
-        let last_seq = log.last_seq;
-        let too_far_back = after_seq > last_seq || after_seq + (EVENT_BUFFER as u64) < last_seq;
-        let (start, from_snapshot) = if after_seq == 0 {
+        let (changed, evicted) = {
+            let log = self
+                .logs
+                .entry(member.to_owned())
+                .or_insert_with(EventLog::new);
+            (log.changed.subscribe(), log.evicted)
+        };
+        // Or where the server never got.
+        let too_far_back =
+            after_server_sequence_id > self.server_sequence || evicted > after_server_sequence_id;
+        let (start, from_snapshot) = if after_server_sequence_id == 0 {
             let ready = self.ready(context);
             (self.publish(member, Event::Ready(ready)) - 1, true)
         } else if too_far_back {
             let told = self.publish(member, Event::ResyncRequired(ResyncRequiredEvent {}));
             (told - 1, false)
         } else {
-            (after_seq, false)
+            (after_server_sequence_id, false)
         };
         let id = self.stream_opened(member);
         Subscription {
@@ -1339,14 +1510,12 @@ impl World {
                 lost: false,
             };
         };
-        let lost = log
-            .ring
-            .front()
-            .is_some_and(|oldest| oldest.seq > position + 1);
+        // What came after the position made room: the member cannot be brought up to date by replay.
+        let lost = log.evicted > position;
         let events = log
             .ring
             .iter()
-            .filter(|envelope| envelope.seq > position)
+            .filter(|envelope| envelope.server_sequence_id > position)
             .cloned()
             .collect();
         Replay { events, lost }

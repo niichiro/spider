@@ -12,6 +12,9 @@ pub(super) const WORKSPACE: &str = "artek-2026";
 pub(super) const LAST_MESSAGE: Point = (520.0, 660.0);
 /// The "Add reaction" button of the toolbar that shows up in that message.
 pub(super) const TOOLBAR_REACTION: Point = (1180.0, 658.0);
+/// The "Discard" button ahead of the two the toolbar of a message that was
+/// not sent has as well. Its row is found on the picture, so only `x` is fixed.
+pub(super) const TOOLBAR_DISCARD_X: f32 = 1152.0;
 /// The top of the toolbar: the icon of its first button.
 pub(super) const TOOLBAR_EDGE: Region = (1170, 646, 50, 8);
 /// A strip of the composer that the reaction picker covers when it is open.
@@ -69,10 +72,14 @@ pub(super) const HIGHLIGHT: u32 = 0xe8f5fa;
 pub(super) const SELECTION: u32 = 0xb8d0e3;
 /// White: the badges of the sidebar.
 pub(super) const WHITE: u32 = 0xffffff;
+/// `#e01e5a`, the danger of the theme: the sign of a message that was not sent.
+pub(super) const DANGER: u32 = 0xe01e5a;
 
 // In the WIDE window while a chat is open on its own: what the backend does on its own.
 /// The right edge of the chat from below the date rule on: where the status of my own messages sits.
 pub(super) const STATUS_EDGE: Region = (1240, 84, 22, 600);
+/// The whole of the chat below the date rule.
+pub(super) const CHAT_AREA: Region = (0, 84, 1280, 600);
 /// The line of who is typing, under the chat at its left. Nothing
 /// else is ever written there.
 pub(super) const TYPING_NOTICE: Region = (252, 682, 160, 17);

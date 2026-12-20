@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use spider_proto::failure::reason_of;
+use spider_proto::spider::v1::event_envelope::Event;
 use spider_proto::spider::v1::{
     EventEnvelope, Reason, SignInRequest, StreamEventsRequest, auth_client::AuthClient,
     events_client::EventsClient,
@@ -10,6 +11,7 @@ use spider_server::{App, Config};
 use tonic::codec::Streaming;
 use tonic::metadata::MetadataValue;
 use tonic::{Request, Status};
+use uuid::Uuid;
 
 pub mod world;
 
@@ -24,7 +26,7 @@ pub struct Server {
 }
 
 pub async fn server() -> Server {
-    let (addr, app) = spider_server::start_in_background(Config::default())
+    let (addr, app, _holds) = spider_harness::start_in_background(Config::default())
         .await
         .expect("the server starts");
     Server {
@@ -62,15 +64,35 @@ pub fn authorized<T>(message: T, who: &AuthContext) -> Request<T> {
     request
 }
 
+/// The request of a member with what the client stamps every request with:
+/// the `number`-th request of the `session`-th run of the program.
+pub fn stamped<T>(message: T, who: &AuthContext, session: u128, number: u64) -> Request<T> {
+    let mut request = authorized(message, who);
+    request.metadata_mut().insert(
+        "client-session-id",
+        MetadataValue::try_from(Uuid::from_u128(session).to_string()).expect("a header value"),
+    );
+    request.metadata_mut().insert(
+        "client-sequence-id",
+        MetadataValue::try_from(number.to_string()).expect("a header value"),
+    );
+    request
+}
+
 pub async fn stream(
     server: &Server,
     who: &AuthContext,
-    after_seq: u64,
+    after_server_sequence_id: u64,
 ) -> Streaming<EventEnvelope> {
     EventsClient::connect(server.endpoint.clone())
         .await
         .expect("the server is reachable")
-        .stream_events(authorized(StreamEventsRequest { after_seq }, who))
+        .stream_events(authorized(
+            StreamEventsRequest {
+                after_server_sequence_id,
+            },
+            who,
+        ))
         .await
         .expect("the stream opens")
         .into_inner()
@@ -83,6 +105,29 @@ pub async fn next(events: &mut Streaming<EventEnvelope>) -> EventEnvelope {
         .expect("the stream went quiet")
         .expect("the stream lives")
         .expect("an event")
+}
+
+/// What comes on the stream up to the message `text` in `chat`, it included.
+pub async fn up_to(
+    events: &mut Streaming<EventEnvelope>,
+    chat: &str,
+    text: &str,
+) -> Vec<EventEnvelope> {
+    let mut told = Vec::new();
+    loop {
+        let envelope = next(events).await;
+        let arrived = matches!(
+            &envelope.event,
+            Some(Event::MessageNew(new))
+                if new.message.as_ref().is_some_and(|message| {
+                    message.conversation_id == chat && message.text == text
+                })
+        );
+        told.push(envelope);
+        if arrived {
+            return told;
+        }
+    }
 }
 
 pub fn reason(status: &Status) -> Reason {

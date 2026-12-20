@@ -12,7 +12,7 @@ fn a_reply_joins_the_thread_of_its_root() {
     let root = root_of(&world, "general", "Moving the client");
     let reply = post(&mut world, "general", &root.id, "On it.");
     assert_eq!(reply.thread_root_id, root.id);
-    assert!(reply.seq > root.seq);
+    assert!(reply.server_sequence_id > root.server_sequence_id);
 
     let after = root_of(&world, "general", "Moving the client");
     assert_eq!(after.reply_count, root.reply_count + 1);
@@ -33,11 +33,11 @@ fn only_the_author_edits_or_deletes() {
     let root = root_of(&world, "general", "Moving the client");
     let marina = signed_in(MARINA, MAIN);
     assert_eq!(
-        world.edit_message(&marina, &root.id, "Mine now.".to_owned()),
+        world.edit_message(&marina, &root.id, "Mine now.".to_owned(), None),
         Err(Error::Forbidden)
     );
     assert_eq!(
-        world.delete_message(&marina, &root.id),
+        world.delete_message(&marina, &root.id, None),
         Err(Error::Forbidden)
     );
 }
@@ -46,7 +46,7 @@ fn an_edited_message_is_told_to_everybody() {
     let mut world = World::seeded(now());
     let mine = post(&mut world, "general", "", "Standup at five.");
     let edited = world
-        .edit_message(&me(), &mine.id, "Standup at **5:15**.".to_owned())
+        .edit_message(&me(), &mine.id, "Standup at **5:15**.".to_owned(), None)
         .expect("the author");
     assert_eq!(edited.text, "Standup at **5:15**.");
     assert!(edited.edited_ms >= edited.created_ms);
@@ -67,18 +67,20 @@ fn an_edited_message_is_told_to_everybody() {
 fn a_deleted_message_keeps_its_place() {
     let mut world = World::seeded(now());
     let mine = post(&mut world, "general", "", "Written too soon.");
-    world.delete_message(&me(), &mine.id).expect("the author");
+    world
+        .delete_message(&me(), &mine.id, None)
+        .expect("the author");
     let page = world
         .list_messages(LENA, "general", 0, 100)
         .expect("a member");
     let last = page.messages.last().expect("the message is still there");
     assert_eq!(last.id, mine.id);
-    assert_eq!(last.seq, mine.seq);
+    assert_eq!(last.server_sequence_id, mine.server_sequence_id);
     assert!(last.deleted);
     assert!(last.text.is_empty());
 
     assert!(told(&world, LENA).into_iter().any(
-        |event| matches!(event, Event::MessageDeleted(deleted) if deleted.id == mine.id && deleted.seq == mine.seq)
+        |event| matches!(event, Event::MessageDeleted(deleted) if deleted.id == mine.id && deleted.server_sequence_id == mine.server_sequence_id)
     ));
 }
 #[test]
@@ -87,7 +89,7 @@ fn a_reaction_is_set_not_toggled() {
     let mine = post(&mut world, "general", "", "Release is out.");
     let react = |world: &mut World, active| {
         world
-            .set_reaction(LENA, &mine.id, "🔥", active)
+            .set_reaction(LENA, &mine.id, "🔥", active, None)
             .expect("a member")
     };
     react(&mut world, true);
@@ -111,7 +113,7 @@ fn a_reaction_is_set_not_toggled() {
     // Whoever is not in the chat does not react in it.
     let private = post(&mut world, "eng", "", "Private note.");
     assert_eq!(
-        world.set_reaction(LENA, &private.id, "🔥", true),
+        world.set_reaction(LENA, &private.id, "🔥", true, None),
         Err(Error::Forbidden)
     );
     let told: Vec<bool> = told(&world, ME)
@@ -150,12 +152,19 @@ fn pages_of_history_go_oldest_first_and_say_whether_more_wait() {
     let newest = world.list_messages(ME, "general", 0, 2).expect("a member");
     assert!(newest.has_older);
     assert_eq!(newest.messages.len(), 2);
-    assert!(newest.messages[0].seq < newest.messages[1].seq);
+    assert!(newest.messages[0].server_sequence_id < newest.messages[1].server_sequence_id);
     let older = world
-        .list_messages(ME, "general", newest.messages[0].seq, 100)
+        .list_messages(ME, "general", newest.messages[0].server_sequence_id, 100)
         .expect("a member");
     assert!(!older.has_older);
-    assert!(older.messages.last().expect("the page before").seq < newest.messages[0].seq);
+    assert!(
+        older
+            .messages
+            .last()
+            .expect("the page before")
+            .server_sequence_id
+            < newest.messages[0].server_sequence_id
+    );
     // Only the chat itself: replies wait in their threads.
     assert!(
         older
@@ -197,12 +206,12 @@ fn a_message_with_nothing_in_it_is_not_sent_nor_edited_nor_is_an_emoji() {
     );
     assert_eq!(
         world
-            .edit_message(&me(), &root.id, String::new())
+            .edit_message(&me(), &root.id, String::new(), None)
             .map(|_| ()),
         Err(Error::InvalidArgument("the text is empty"))
     );
     assert_eq!(
-        world.set_reaction(ME, &root.id, "", true),
+        world.set_reaction(ME, &root.id, "", true, None),
         Err(Error::InvalidArgument("the emoji is empty"))
     );
 }
@@ -269,27 +278,27 @@ fn a_reaction_gathers_whoever_leaves_it_and_goes_with_the_last_of_them() {
             .map(|reaction| reaction.user_ids.clone())
     };
     world
-        .set_reaction(LENA, &mine.id, "🔥", true)
+        .set_reaction(LENA, &mine.id, "🔥", true, None)
         .expect("Lena reacts");
     // Setting what is set already changes nothing; another joins the same one.
     world
-        .set_reaction(LENA, &mine.id, "🔥", true)
+        .set_reaction(LENA, &mine.id, "🔥", true, None)
         .expect("again");
     world
-        .set_reaction(TIMUR, &mine.id, "🔥", true)
+        .set_reaction(TIMUR, &mine.id, "🔥", true, None)
         .expect("Timur too");
     assert_eq!(who(&world), Some(vec!["lena".into(), "timur".into()]));
     // Taking off who is not on changes nothing; one leaves, the other stays.
     world
-        .set_reaction(MARINA, &mine.id, "🔥", false)
+        .set_reaction(MARINA, &mine.id, "🔥", false, None)
         .expect("nothing to take off");
     world
-        .set_reaction(LENA, &mine.id, "🔥", false)
+        .set_reaction(LENA, &mine.id, "🔥", false, None)
         .expect("Lena takes hers off");
     assert_eq!(who(&world), Some(vec!["timur".into()]));
     // With the last of them the reaction goes.
     world
-        .set_reaction(TIMUR, &mine.id, "🔥", false)
+        .set_reaction(TIMUR, &mine.id, "🔥", false, None)
         .expect("Timur takes his off");
     assert_eq!(who(&world), None);
 }

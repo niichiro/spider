@@ -1,5 +1,5 @@
 [workspace]
-members = ["client", "client/core", "proto", "server"]
+members = ["client", "client/core", "harness", "proto", "server"]
 # At the root, plain `cargo build`, `cargo test` and `cargo run --example` keep
 # working on the client alone, as they did before the server arrived.
 default-members = ["client"]

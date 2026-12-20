@@ -21,15 +21,16 @@ use spider_proto::spider::v1::{
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::{Stream, wrappers::ReceiverStream};
+use tonic::metadata::MetadataValue;
 use tonic::service::RoutesBuilder;
 use tonic::{Request, Response, Status};
 
-use crate::auth::{AuthContext, require_auth};
+use crate::App;
+use crate::auth::{AuthContext, require_auth, stamp};
 use crate::error::Error;
 use crate::mock::world::{Subscription, TYPING_WINDOW, now};
-use crate::{App, Held};
 
-pub fn services(app: &App) -> RoutesBuilder {
+pub(super) fn services(app: &App) -> RoutesBuilder {
     let mut routes = RoutesBuilder::default();
     routes
         .add_service(AuthServer::new(AuthApi { app: app.clone() }))
@@ -46,8 +47,22 @@ fn caller<T>(request: &Request<T>) -> Result<AuthContext, Status> {
     require_auth(request).cloned().map_err(Status::from)
 }
 
-pub struct AuthApi {
-    pub(super) app: App,
+/// The header that says how far the server got when it answered.
+const GOT_TO: &str = "server-sequence-id";
+
+/// The answer, saying how far the server got when it was made: everything
+/// numbered up to it was decided by then.
+fn answered<T>(app: &App, answer: T) -> Response<T> {
+    let mut response = Response::new(answer);
+    // A number is always a header value; were it not, the client is merely not told.
+    if let Ok(number) = MetadataValue::try_from(app.got_to().to_string()) {
+        response.metadata_mut().insert(GOT_TO, number);
+    }
+    response
+}
+
+struct AuthApi {
+    app: App,
 }
 
 #[tonic::async_trait]
@@ -56,11 +71,12 @@ impl Auth for AuthApi {
         &self,
         _request: Request<ListWorkspacesRequest>,
     ) -> Result<Response<ListWorkspacesResponse>, Status> {
-        let answer = ListWorkspacesResponse {
-            workspaces: self.app.list_workspaces(),
-        };
-        self.app.until_released(Held::Workspaces).await;
-        Ok(Response::new(answer))
+        Ok(answered(
+            &self.app,
+            ListWorkspacesResponse {
+                workspaces: self.app.list_workspaces(),
+            },
+        ))
     }
 
     async fn sign_in(
@@ -69,7 +85,7 @@ impl Auth for AuthApi {
     ) -> Result<Response<SignInResponse>, Status> {
         self.app
             .sign_in(&request.into_inner())
-            .map(Response::new)
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -79,7 +95,7 @@ impl Auth for AuthApi {
     ) -> Result<Response<RefreshResponse>, Status> {
         self.app
             .refresh(&request.into_inner().refresh_token)
-            .map(Response::new)
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -88,15 +104,13 @@ impl Auth for AuthApi {
         request: Request<SignOutRequest>,
     ) -> Result<Response<SignOutResponse>, Status> {
         let caller = caller(&request)?;
-        // Held before it is done: the session lives until the answer goes.
-        self.app.until_released(Held::SignOut).await;
         self.app.sign_out(&caller.access_token);
-        Ok(Response::new(SignOutResponse {}))
+        Ok(answered(&self.app, SignOutResponse {}))
     }
 }
 
-pub struct UsersApi {
-    pub(super) app: App,
+struct UsersApi {
+    app: App,
 }
 
 #[tonic::async_trait]
@@ -106,7 +120,7 @@ impl Users for UsersApi {
         let id = request.into_inner().user_id;
         self.app
             .with_world(|world| world.member_in(&caller, &id))
-            .map(Response::new)
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -119,7 +133,7 @@ impl Users for UsersApi {
             .app
             .with_world(|world| world.list_members(&caller))
             .map_err(Status::from)?;
-        Ok(Response::new(ListMembersResponse { members }))
+        Ok(answered(&self.app, ListMembersResponse { members }))
     }
 
     async fn set_presence(
@@ -127,18 +141,19 @@ impl Users for UsersApi {
         request: Request<SetPresenceRequest>,
     ) -> Result<Response<SetPresenceResponse>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let presence = Presence::try_from(request.into_inner().presence)
             .map_err(|_| Error::InvalidArgument("unknown presence"))
             .map_err(Status::from)?;
         self.app
-            .with_world(|world| world.set_presence(&caller.user_id, presence))
+            .with_world(|world| world.set_presence(&caller.user_id, presence, stamp.as_ref()))
             .map_err(Status::from)?;
-        Ok(Response::new(SetPresenceResponse {}))
+        Ok(answered(&self.app, SetPresenceResponse {}))
     }
 }
 
-pub struct ConversationsApi {
-    pub(super) app: App,
+struct ConversationsApi {
+    app: App,
 }
 
 #[tonic::async_trait]
@@ -152,7 +167,10 @@ impl Conversations for ConversationsApi {
             .app
             .with_world(|world| world.list_conversations(&caller))
             .map_err(Status::from)?;
-        Ok(Response::new(ListConversationsResponse { conversations }))
+        Ok(answered(
+            &self.app,
+            ListConversationsResponse { conversations },
+        ))
     }
 
     async fn open_direct(
@@ -162,7 +180,7 @@ impl Conversations for ConversationsApi {
         let caller = caller(&request)?;
         self.app
             .with_world(|world| world.open_direct(&caller, &request.into_inner().user_id))
-            .map(Response::new)
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -171,15 +189,22 @@ impl Conversations for ConversationsApi {
         request: Request<SetPreferenceRequest>,
     ) -> Result<Response<Conversation>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let request = request.into_inner();
         let preference = Preference::try_from(request.preference)
             .map_err(|_| Error::InvalidArgument("unknown preference"))
             .map_err(Status::from)?;
         self.app
             .with_world(|world| {
-                world.set_preference(&caller, &request.conversation_id, preference, request.value)
+                world.set_preference(
+                    &caller,
+                    &request.conversation_id,
+                    preference,
+                    request.value,
+                    stamp.as_ref(),
+                )
             })
-            .map(Response::new)
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -188,6 +213,7 @@ impl Conversations for ConversationsApi {
         request: Request<MarkReadRequest>,
     ) -> Result<Response<MarkReadResponse>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let request = request.into_inner();
         self.app
             .with_world(|world| {
@@ -195,11 +221,12 @@ impl Conversations for ConversationsApi {
                     &caller.user_id,
                     &request.conversation_id,
                     &request.thread_root_id,
-                    request.up_to_seq,
+                    request.up_to_server_sequence_id,
+                    stamp.as_ref(),
                 )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(MarkReadResponse {}))
+        Ok(answered(&self.app, MarkReadResponse {}))
     }
 
     async fn leave_conversation(
@@ -212,12 +239,12 @@ impl Conversations for ConversationsApi {
                 world.leave_conversation(&caller, &request.into_inner().conversation_id)
             })
             .map_err(Status::from)?;
-        Ok(Response::new(LeaveConversationResponse {}))
+        Ok(answered(&self.app, LeaveConversationResponse {}))
     }
 }
 
-pub struct MessagesApi {
-    pub(super) app: App,
+struct MessagesApi {
+    app: App,
 }
 
 #[tonic::async_trait]
@@ -228,15 +255,16 @@ impl Messages for MessagesApi {
     ) -> Result<Response<Message>, Status> {
         let caller = caller(&request)?;
         let request = request.into_inner();
-        let answer = self.app.send_message(
-            &caller,
-            &request.conversation_id,
-            &request.thread_root_id,
-            &request.client_message_id,
-            request.text,
-        );
-        self.app.until_released(Held::Message).await;
-        answer.map(Response::new).map_err(Status::from)
+        self.app
+            .send_message(
+                &caller,
+                &request.conversation_id,
+                &request.thread_root_id,
+                &request.client_message_id,
+                request.text,
+            )
+            .map(|answer| answered(&self.app, answer))
+            .map_err(Status::from)
     }
 
     async fn list_messages(
@@ -252,15 +280,18 @@ impl Messages for MessagesApi {
                 world.list_messages(
                     &caller.user_id,
                     &request.conversation_id,
-                    request.before_seq,
+                    request.before_server_sequence_id,
                     limit,
                 )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(ListMessagesResponse {
-            messages: page.messages,
-            has_more: page.has_older,
-        }))
+        Ok(answered(
+            &self.app,
+            ListMessagesResponse {
+                messages: page.messages,
+                has_more: page.has_older,
+            },
+        ))
     }
 
     async fn list_replies(
@@ -273,14 +304,22 @@ impl Messages for MessagesApi {
             .app
             .with_world(|world| {
                 let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
-                world.list_replies(&caller.user_id, &request.root_id, request.before_seq, limit)
+                world.list_replies(
+                    &caller.user_id,
+                    &request.root_id,
+                    request.before_server_sequence_id,
+                    limit,
+                )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(ListRepliesResponse {
-            root: Some(page.root),
-            replies: page.replies,
-            has_more: page.has_older,
-        }))
+        Ok(answered(
+            &self.app,
+            ListRepliesResponse {
+                root: Some(page.root),
+                replies: page.replies,
+                has_more: page.has_older,
+            },
+        ))
     }
 
     async fn edit_message(
@@ -288,10 +327,13 @@ impl Messages for MessagesApi {
         request: Request<EditMessageRequest>,
     ) -> Result<Response<Message>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let request = request.into_inner();
         self.app
-            .with_world(|world| world.edit_message(&caller, &request.message_id, request.text))
-            .map(Response::new)
+            .with_world(|world| {
+                world.edit_message(&caller, &request.message_id, request.text, stamp.as_ref())
+            })
+            .map(|answer| answered(&self.app, answer))
             .map_err(Status::from)
     }
 
@@ -300,11 +342,12 @@ impl Messages for MessagesApi {
         request: Request<DeleteMessageRequest>,
     ) -> Result<Response<DeleteMessageResponse>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let request = request.into_inner();
         self.app
-            .with_world(|world| world.delete_message(&caller, &request.message_id))
+            .with_world(|world| world.delete_message(&caller, &request.message_id, stamp.as_ref()))
             .map_err(Status::from)?;
-        Ok(Response::new(DeleteMessageResponse {}))
+        Ok(answered(&self.app, DeleteMessageResponse {}))
     }
 
     async fn set_reaction(
@@ -312,6 +355,7 @@ impl Messages for MessagesApi {
         request: Request<SetReactionRequest>,
     ) -> Result<Response<SetReactionResponse>, Status> {
         let caller = caller(&request)?;
+        let stamp = stamp(&request);
         let request = request.into_inner();
         self.app
             .with_world(|world| {
@@ -320,10 +364,11 @@ impl Messages for MessagesApi {
                     &request.message_id,
                     &request.emoji,
                     request.active,
+                    stamp.as_ref(),
                 )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(SetReactionResponse {}))
+        Ok(answered(&self.app, SetReactionResponse {}))
     }
 
     async fn set_typing(
@@ -348,14 +393,14 @@ impl Messages for MessagesApi {
                 )
             })
             .map_err(Status::from)?;
-        Ok(Response::new(SetTypingResponse {}))
+        Ok(answered(&self.app, SetTypingResponse {}))
     }
 }
 
 const QUEUE: usize = 64;
 
-pub struct EventsApi {
-    pub(super) app: App,
+struct EventsApi {
+    app: App,
 }
 
 #[tonic::async_trait]
@@ -367,13 +412,13 @@ impl Events for EventsApi {
         request: Request<StreamEventsRequest>,
     ) -> Result<Response<Self::StreamEventsStream>, Status> {
         let caller = caller(&request)?;
-        let after_seq = request.into_inner().after_seq;
+        let after_server_sequence_id = request.into_inner().after_server_sequence_id;
         let Subscription {
             changed,
             start,
             from_snapshot,
             id,
-        } = self.app.subscribe(&caller, after_seq);
+        } = self.app.subscribe(&caller, after_server_sequence_id);
         if !from_snapshot {
             // The replay ends with a mark: a stream that has nothing to
             // replay would otherwise not say so.
@@ -422,7 +467,7 @@ async fn forward_events(
             if !open {
                 break;
             }
-            position = event.seq;
+            position = event.server_sequence_id;
         }
         if !open || changed.changed().await.is_err() {
             break;
@@ -431,7 +476,7 @@ async fn forward_events(
 }
 
 /// However it ends, the member is away from the keyboard from then on, and nothing is read for it.
-pub struct EventStream {
+struct EventStream {
     events: ReceiverStream<Result<EventEnvelope, Status>>,
     app: App,
     member: String,
